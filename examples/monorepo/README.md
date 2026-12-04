@@ -21,6 +21,13 @@ has no tailess plugin and does not scan the package. One line in
 package's [`styles.css`](./packages/ui/styles.css) brings both halves: its bundle as an
 `@source`, and the file `tailess emit` writes at the package's build.
 
+**The design system's own Storybook** is where it gets worked on. Storybook's Vite builder
+loads a project's `vite.config` by itself, but `packages/ui` has none — it builds with
+tsup — so [`.storybook/main.ts`](./packages/ui/.storybook/main.ts) adds the two plugins in
+`viteFinal`. The stylesheet is [`.storybook/preview.css`](./packages/ui/.storybook/preview.css),
+`@import "tailwindcss"` and nothing else: the package is Storybook's root, so both the
+plugin and Tailwind scan it without being told where.
+
 The example installs tailess from the repository, and `dist/` is not committed, so build
 the package at the repository root first:
 
@@ -28,6 +35,7 @@ the package at the repository root first:
 npm ci && npm run build      # at the repository root
 cd examples/monorepo
 npm install                  # every workspace
-npm run verify               # builds ui, then both apps; checks both stylesheets
-npm run smoke                # web's dev server, edited in packages/ui until the stylesheet follows
+npm run verify               # builds ui, both apps and Storybook; checks all three stylesheets
+npm run smoke                # web's dev server, then Storybook's, edited in packages/ui
+npm run storybook -w @acme/ui
 ```

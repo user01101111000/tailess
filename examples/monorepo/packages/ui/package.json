@@ -7,9 +7,16 @@
     ".": "./dist/index.js",
     "./styles.css": "./styles.css"
   },
-  "files": ["dist", "styles.css"],
+  "files": [
+    "dist",
+    "styles.css"
+  ],
   "scripts": {
-    "build": "tsup src/index.ts --no-config --format esm --external react --external tailess && tailess emit --content src --out dist/tailess.css"
+    "build": "tsup src/index.ts --no-config --format esm --external react --external tailess && tailess emit --content src --out dist/tailess.css",
+    "storybook": "storybook dev --port 6006 --host 127.0.0.1 --ci",
+    "build-storybook": "storybook build",
+    "check": "node verify-storybook.mjs",
+    "smoke": "node ../../../../scripts/hmr-smoke.mjs --url http://127.0.0.1:6006/iframe.html --css .storybook/preview.css --expect hover:bg-violet-800 --edit src/button.styles.ts --new-file src/hmr-probe.ts -- node ../../node_modules/storybook/dist/bin/dispatcher.js dev --port 6006 --host 127.0.0.1 --ci"
   },
   "dependencies": {
     "tailess": "file:../../../.."
@@ -18,9 +25,15 @@
     "react": "^19.0.0"
   },
   "devDependencies": {
+    "@storybook/react-vite": "^11.0.2",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.2.0",
     "react": "^19.2.0",
+    "react-dom": "^19.3.1",
+    "storybook": "^11.0.2",
+    "tailwindcss": "^4.3.5",
     "tsup": "^8.5.1",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1"
   }
 }

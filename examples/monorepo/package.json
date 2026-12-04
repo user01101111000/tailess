@@ -2,11 +2,14 @@
   "name": "tailess-example-monorepo",
   "private": true,
   "version": "0.0.0",
-  "workspaces": ["packages/*", "apps/*"],
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
-    "build": "npm run build -w @acme/ui && npm run build -w web && npm run build -w consumer",
-    "check": "npm run check -w web && npm run check -w consumer",
+    "build": "npm run build -w @acme/ui && npm run build -w web && npm run build -w consumer && npm run build-storybook -w @acme/ui",
+    "check": "npm run check -w web && npm run check -w consumer && npm run check -w @acme/ui",
     "verify": "npm run build && npm run check",
-    "smoke": "npm run smoke -w web"
+    "smoke": "npm run smoke -w web && npm run smoke -w @acme/ui"
   }
 }
