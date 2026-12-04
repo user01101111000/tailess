@@ -21,6 +21,7 @@ interface FakeRule {
 
 interface FakeSheet {
   cssRules: FakeRule[];
+  href?: string | null;
 }
 
 function rule(selectorText: string, declarations: Record<string, string> = {}): FakeRule {
@@ -29,14 +30,46 @@ function rule(selectorText: string, declarations: Record<string, string> = {}): 
 
 const marker = rule(":root", { "--tailess": "1" });
 
-/** A stylesheet from another origin, which the browser will not let a script read. */
-function foreign(): FakeSheet {
+/**
+ * A stylesheet from another origin, which the browser will not let a script read. With an
+ * `href` it came from a `<link>`, and can be fetched; without one it is an `@import`'s.
+ */
+function foreign(href: string | null = null): FakeSheet {
   return {
+    href,
     get cssRules(): FakeRule[] {
       throw new Error("SecurityError: cannot access rules");
     },
   };
 }
+
+/** A constructed stylesheet that understands the flat CSS these tests fetch. */
+class ConstructedSheet {
+  cssRules: FakeRule[] = [];
+  replaceSync(text: string): void {
+    this.cssRules = [...text.matchAll(/([^{}]+)\{([^}]*)\}/g)].map(([, selector, body]) => {
+      const declarations: Record<string, string> = {};
+      for (const pair of (body ?? "").split(";")) {
+        const [name = "", ...value] = pair.split(":");
+        if (name.trim() !== "") declarations[name.trim()] = value.join(":").trim();
+      }
+      return rule((selector ?? "").trim(), declarations);
+    });
+  }
+}
+
+/** `fetch`, answering with `css` — or with `answer`, to control when and how. */
+function serve(css: string, answer?: () => Promise<unknown>) {
+  const request = vi.fn(
+    answer ?? (() => Promise.resolve({ ok: true, text: () => Promise.resolve(css) })),
+  );
+  vi.stubGlobal("fetch", request);
+  vi.stubGlobal("CSSStyleSheet", ConstructedSheet);
+  return request;
+}
+
+/** Tailwind's output as the Vite dev server sends it: the marker and one variant rule. */
+const remoteCss = ":root{--tailess:1}.md\\:p-4{padding:1rem}";
 
 /** `CSS.escape` as the CSSOM spec defines it — which is how a browser serializes a class. */
 function cssEscape(value: string): string {
@@ -110,9 +143,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Start the check; `configured` is whether `configure()` set a merge or keys here. */
-function start(configured = false): void {
-  watch("--tailess", warn as (message: string) => void, firstTime, () => configured);
+/**
+ * Start the check. `configured` is whether `configure()` set a merge or keys here, and
+ * `built` whether this browser has built a class — whether not all of the page was rendered
+ * on the server.
+ */
+function start(configured = false, built: () => boolean = () => true): void {
+  watch("--tailess", warn as (message: string) => void, firstTime, () => configured, built);
 }
 
 describe("the configure() the build saw", () => {
@@ -141,6 +178,34 @@ describe("the configure() the build saw", () => {
     page([{ cssRules: [marker] }], []);
     start(false);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("is quiet on a page whose every class was built on the server", async () => {
+    // checkStyles() on an Astro page or a page of server components: nothing in this
+    // browser merges or builds a class, so a missing configure() gets nothing wrong.
+    page([{ cssRules: [marker] }], [], { "--tailess-configure": "1" });
+    start(false, () => false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("is reported once this browser builds a class after all", async () => {
+    // A client component arriving later — a navigation to a page that has one.
+    let built = false;
+    const { changed } = page([{ cssRules: [marker] }], [], { "--tailess-configure": "1" });
+    start(false, () => built);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(warn).not.toHaveBeenCalled();
+
+    built = true;
+    changed();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0]?.[0])).toContain("has not run in this browser");
+
+    changed();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(warn).toHaveBeenCalledOnce();
   });
 });
 
@@ -207,6 +272,86 @@ describe("a class on the page with no rule", () => {
   });
 });
 
+describe("a stylesheet from another origin", () => {
+  // Laravel serves Tailwind's output from the Vite dev server, on another port. The page
+  // may not read that sheet's rules, so no sheet it could read carried the marker, and the
+  // check had nothing to prove on every Laravel page. It may fetch the file, though:
+  // Vite answers a localhost origin, and Laravel's plugin adds the app's.
+  const link = "http://[::1]:5173/resources/css/app.css";
+
+  it("is fetched and read, so a class it has no rule for is named", async () => {
+    const request = serve(remoteCss);
+    page([foreign(link)], [["md:p-4"], ["md:p-7"]]);
+    start();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    // As a `<link>` asks for it: Vite answers the same path with a JS module otherwise.
+    expect(request).toHaveBeenCalledWith(link, { headers: { accept: "text/css" } });
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0]?.[0])).toContain('"md:p-7"');
+    expect(String(warn.mock.calls[0]?.[0])).not.toContain("md:p-4");
+  });
+
+  it("is fetched once, not on every check", async () => {
+    const request = serve(remoteCss);
+    const { changed } = page([foreign(link)], [["md:p-4"]]);
+    start();
+    await vi.advanceTimersByTimeAsync(3000);
+    changed();
+    await vi.advanceTimersByTimeAsync(3000);
+    changed("childList");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(request).toHaveBeenCalledOnce();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("reads past an @import at the top of what it fetched", async () => {
+    // Tailwind keeps a web font's `@import url(…)` first in its output. A constructed sheet
+    // refuses `@import`, so it is taken out before the text is parsed.
+    serve(`@import url("https://fonts.example/css?family=Inter");${remoteCss}`);
+    page([foreign(link)], [["md:p-4"], ["md:p-7"]]);
+    start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0]?.[0])).toContain('"md:p-7"');
+  });
+
+  it("reports nothing while the request is out, and starts the clock once it is back", async () => {
+    let answer: (value: unknown) => void = () => {};
+    serve(remoteCss, () => new Promise((resolve) => (answer = resolve)));
+    page([foreign(link)], [["md:p-4"], ["md:p-7"]]);
+    start();
+    // Well past the five seconds a class gets: the sheet may still hold its rule.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(warn).not.toHaveBeenCalled();
+
+    answer({ ok: true, text: () => Promise.resolve(remoteCss) });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(warn).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it("stays quiet when the server refuses the request, and does not ask again", async () => {
+    const request = serve(remoteCss, () => Promise.reject(new TypeError("Failed to fetch")));
+    const { changed } = page([foreign(link)], [["md:p-7"]]);
+    start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    changed();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(warn).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("stays quiet when the server answers with an error", async () => {
+    serve(remoteCss, () => Promise.resolve({ ok: false, text: () => Promise.resolve("") }));
+    page([foreign(link)], [["md:p-7"]]);
+    start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
 describe("staying quiet", () => {
   it("finds a rule in every shape Tailwind writes one", async () => {
     const shapes: Array<[string, string]> = [
@@ -264,8 +409,8 @@ describe("staying quiet", () => {
   });
 
   it("has nothing to prove when no stylesheet it can read carries the marker", async () => {
-    // Integration missing — which the marker check reports — or Tailwind's output served
-    // from another origin, as Laravel serves it from the Vite dev server.
+    // Integration missing — which the marker check reports — or Tailwind's output in a
+    // sheet from another origin with no address to fetch it from.
     page([foreign(), { cssRules: [rule(".card")] }], [["md:p-7"]]);
     start();
     await vi.advanceTimersByTimeAsync(10_000);

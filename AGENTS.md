@@ -43,7 +43,9 @@ the rules; do not lean on the check to catch you.
 In development the browser covers what the gate cannot: a variant class on the page with
 no CSS rule prints `[tailess] No CSS rule for "…"` to the console a few seconds after it
 renders. It only knows what was rendered, so it is a last line, not a reason to write the
-shapes above.
+shapes above. It starts once tailess builds a class in the browser; where every call runs
+on the server (Next.js server components, Astro), call `checkStyles()` from
+`instrumentation-client.ts` or a layout `<script>`.
 
 ## Working on this repository
 

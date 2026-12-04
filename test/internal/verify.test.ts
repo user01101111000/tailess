@@ -168,8 +168,12 @@ describe("the check that each class on the page has a rule", () => {
       expect.any(Function),
       expect.any(Function),
       expect.any(Function),
+      expect.any(Function),
     );
     expect(warn).not.toHaveBeenCalled();
+    // A class was built here, which is what started it.
+    const built = watch.mock.calls[0]?.[4] as () => boolean;
+    expect(built()).toBe(true);
   });
 
   it("is not loaded while the integration is missing, which is reported instead", async () => {
@@ -181,6 +185,78 @@ describe("the check that each class on the page has a rule", () => {
   it("is not loaded where there is no CSS.escape to match a class with", async () => {
     const watch = await start("1", false);
     expect(watch).not.toHaveBeenCalled();
+  });
+});
+
+describe("checkStyles(), for a page whose every call ran on the server", () => {
+  // A Next.js server component or an Astro page builds its classes on the server. No
+  // browser reaches `withPrefix` there, so neither check started — not even the one that
+  // says the integration is missing.
+  async function load() {
+    vi.resetModules();
+    const { checkStyles } = await import("../../src/internal/verify.js");
+    const { withPrefix } = await import("../../src/utils/prefix.js");
+    return { checkStyles, withPrefix };
+  }
+
+  afterEach(() => {
+    vi.doUnmock("../../src/internal/rules.js");
+  });
+
+  it("reports a missing integration with no class built in the browser", async () => {
+    setupDom("");
+    const { checkStyles } = await load();
+    checkStyles();
+    await vi.runAllTimersAsync();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0]?.[0])).toContain("doesn't include tailess' generated classes");
+  });
+
+  it("starts the class check once the marker shows the integration is wired", async () => {
+    const watch = vi.fn();
+    vi.doMock("../../src/internal/rules.js", () => ({ watch }));
+    setupDom("1");
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    const { checkStyles, withPrefix } = await load();
+    checkStyles();
+    await vi.runAllTimersAsync();
+    await vi.dynamicImportSettled();
+    expect(watch).toHaveBeenCalledOnce();
+    expect(warn).not.toHaveBeenCalled();
+
+    // No class built in this browser yet, so the configure() check holds its tongue —
+    // until one is.
+    const built = watch.mock.calls[0]?.[4] as () => boolean;
+    expect(built()).toBe(false);
+    withPrefix("md", "text-lg");
+    expect(built()).toBe(true);
+  });
+
+  it("starts them once, however often it is called, and with classes built as well", async () => {
+    setupDom("");
+    const { checkStyles, withPrefix } = await load();
+    checkStyles();
+    checkStyles();
+    withPrefix("md", "text-lg");
+    await vi.runAllTimersAsync();
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it("does nothing on the server, and still starts in the browser after", async () => {
+    const { checkStyles } = await load();
+    checkStyles(); // no window, no document
+    await vi.runAllTimersAsync();
+    expect(warn).not.toHaveBeenCalled();
+
+    setupDom("");
+    checkStyles();
+    await vi.runAllTimersAsync();
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it("is exported from the package", async () => {
+    const api = await import("../../src/index.js");
+    expect(api.checkStyles).toBeTypeOf("function");
   });
 });
 
