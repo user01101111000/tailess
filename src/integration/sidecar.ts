@@ -86,7 +86,11 @@ export async function writeAtomically(path: string, text: string): Promise<void>
     await writeFile(temporary, text, "utf8");
     await renameWithRetry(temporary, path);
   } catch (error) {
-    await rm(temporary, { force: true }).catch(() => {});
+    try {
+      await rm(temporary, { force: true });
+    } catch {
+      // Left behind is better than masking the error that matters.
+    }
     throw error;
   }
 }

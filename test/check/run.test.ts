@@ -944,6 +944,26 @@ describe("tailess emit --watch", () => {
     await until(() => holds("xl:gap-9"));
   });
 
+  it("runs until Ctrl+C when it was given no signal, as from the binary", async () => {
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4" })`);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const before = { int: process.listeners("SIGINT"), term: process.listeners("SIGTERM") };
+    const watching = run({ ...base(dir), command: "emit", out: target(), watch: true });
+    await until(() => holds("md:p-4"));
+    // What Ctrl+C calls: the listener it added, and not every other one in this process.
+    const added = (signal: "SIGINT" | "SIGTERM") =>
+      process
+        .listeners(signal)
+        .filter((listener) => !before[signal === "SIGINT" ? "int" : "term"].includes(listener));
+    const [stop] = added("SIGINT");
+    expect(stop).toBeTypeOf("function");
+    stop?.("SIGINT");
+    expect(await watching).toBe(0);
+    for (const signal of ["SIGINT", "SIGTERM"] as const) {
+      for (const listener of added(signal)) process.removeListener(signal, listener);
+    }
+  });
+
   it("leaves the file alone when nothing it builds changed", async () => {
     // Every write is a rebuild for whatever watches the file.
     await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4" })`);

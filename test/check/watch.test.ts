@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type SourceWatch, watchSources } from "../../src/check/watch.js";
 import { normalizeExtensions, skippedEverywhere } from "../../src/extract/collect.js";
 
@@ -64,6 +64,53 @@ describe("the source watch behind emit --watch", () => {
     await writeFile(join(dir, "src", ".tailess.1.1.tmp"), "");
     await pause(300);
     expect(calls).toBe(0);
+  });
+
+  it("rescans when a folder is removed, and stops watching it", async () => {
+    // On Windows the removed folder's own watch reports it by its full path, over and over;
+    // each report put the rescan off again, and it never ran.
+    await mkdir(join(dir, "src", "gone"), { recursive: true });
+    await writeFile(join(dir, "src", "gone", "a.tsx"), `ss({ md: "p-4" })`);
+    await start();
+    await rm(join(dir, "src", "gone"), { recursive: true, force: true });
+    await until(() => calls > 0);
+    // Quiet afterwards: no watch is left on it to keep reporting.
+    const after = calls;
+    await pause(700);
+    expect(calls).toBe(after);
+  });
+
+  it("follows a linked folder to where it points", async () => {
+    // The scan reads through a link; a watch that did not would miss every save there.
+    const elsewhere = await mkdtemp(join(tmpdir(), "tailess-watch-elsewhere-"));
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await symlink(elsewhere, join(dir, "src", "linked"), "junction");
+      await start();
+      await writeFile(join(elsewhere, "a.tsx"), `ss({ md: "p-4" })`);
+      await until(() => calls > 0);
+    } finally {
+      await watching?.close();
+      watching = undefined;
+      await rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps watching after a refresh fails, and says so", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    await mkdir(join(dir, "src"), { recursive: true });
+    watching = await watchSources([dir], skippedEverywhere(), normalizeExtensions(), async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("the file went away mid-read");
+    });
+    await writeFile(join(dir, "src", "a.tsx"), `ss({ md: "p-4" })`);
+    await until(() => calls === 1);
+    await until(() => said.mock.calls.length > 0);
+    expect(String(said.mock.calls[0]?.[0])).toContain("could not refresh");
+
+    await writeFile(join(dir, "src", "b.tsx"), `ss({ md: "p-6" })`);
+    await until(() => calls === 2);
+    said.mockRestore();
   });
 
   it("settles a burst of saves into one rescan", async () => {
