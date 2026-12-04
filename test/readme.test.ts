@@ -241,6 +241,7 @@ describe("every example in the README", () => {
         json: true,
         max: 0,
         out: undefined,
+        watch: false,
         write: false,
       });
       expect(code).toBe(0);
@@ -295,6 +296,7 @@ describe("every example in the README", () => {
         json: false,
         max: 20,
         out: undefined,
+        watch: false,
         write: false,
       });
       expect(code).toBe(1);

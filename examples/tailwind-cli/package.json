@@ -1,0 +1,19 @@
+{
+  "name": "tailess-example-tailwind-cli",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "tailess emit --content src --out src/tailess.css && tailwindcss -i src/app.css -o dist/app.css",
+    "dev": "node dev.mjs",
+    "verify": "npm run build && node verify-css.mjs",
+    "smoke": "node ../../scripts/hmr-smoke.mjs --file dist/app.css --expect md:p-10 --edit src/card.styles.js --new-file src/hmr-probe.js -- node dev.mjs"
+  },
+  "dependencies": {
+    "tailess": "file:../.."
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "tailwindcss": "^4.3.5"
+  }
+}

@@ -140,7 +140,10 @@ node ../../scripts/hmr-smoke.mjs --url http://127.0.0.1:5180/ --css src/app.css 
 
 The SvelteKit, Nuxt, React Router and Astro apps beside it carry the same probe as
 `npm run smoke`, and `npm run verify` for the build and the gate — what CI's `frameworks`
-job runs in each.
+job runs in each. So do `examples/monorepo`, whose smoke also edits the design system
+under its Storybook, and `examples/tailwind-cli`, whose probe reads the stylesheet
+`tailwindcss --watch=always` writes beside `tailess emit --watch` (`--file` rather than
+`--url`, since nothing serves it).
 
 **Touching the types?** CI checks them on TypeScript 7 as well, which reports a call no
 overload accepts against the last overload alone, so the order of `variants()`'s overloads

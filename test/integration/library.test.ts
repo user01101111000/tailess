@@ -73,6 +73,7 @@ export const plain = "underline decoration-wavy";
     json: false,
     max: 20,
     out: join(ui, "dist", "tailess.css"),
+    watch: false,
     write: false,
   });
   expect(code).toBe(0);

@@ -16,6 +16,8 @@
  *
  *   --url       the page, which is also how the probe knows the server is up. An address,
  *               not `localhost`, so the probe and the server cannot resolve it differently.
+ *   --file      instead of --url: the stylesheet on disk, for a build that serves nothing —
+ *               `tailwindcss --watch` writing its output beside `tailess emit --watch`.
  *   --css       the stylesheet to read, relative to `--url`. Without it, every
  *               `<link rel="stylesheet">` in the page is read, which is how Next serves one.
  *               No leading slash: Git Bash rewrites `/src/app.css` into a Windows path
@@ -46,8 +48,9 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const usage =
-  "usage: node hmr-smoke.mjs --url <url> [--css <path>] --expect <class> --edit <file> " +
-  "--new-file <file> [--startup-timeout <seconds>] [--timeout <seconds>] -- <command...>";
+  "usage: node hmr-smoke.mjs (--url <url> [--css <path>] | --file <path>) --expect <class> " +
+  "--edit <file> --new-file <file> [--startup-timeout <seconds>] [--timeout <seconds>] " +
+  "-- <command...>";
 
 /** Exits 2: the probe was set up wrong, so it has proved nothing either way. */
 function unusable(message) {
@@ -66,12 +69,14 @@ function parse(argv) {
     }
     flags[own[i].slice(2)] = own[i + 1];
   }
-  for (const name of ["url", "expect", "edit", "new-file"]) {
+  for (const name of ["expect", "edit", "new-file"]) {
     if (!flags[name]) unusable(`--${name} is required\n${usage}`);
   }
+  if (!flags.url === !flags.file) unusable(`give --url or --file, one of them\n${usage}`);
   if (command.length === 0) unusable(`no dev server command after "--"\n${usage}`);
   return {
     url: flags.url,
+    file: flags.file,
     css: flags.css,
     expect: flags.expect,
     edit: flags.edit,
@@ -116,8 +121,9 @@ async function get(url) {
   return response.text();
 }
 
-/** The stylesheet the page is served with right now. */
-async function stylesheet({ url, css }) {
+/** The stylesheet the page is served with right now — or, with `--file`, the one on disk. */
+async function stylesheet({ url, file, css }) {
+  if (file) return readFileSync(file, "utf8");
   if (css) return get(new URL(css, url));
   const html = await get(url);
   const hrefs = [...html.matchAll(/<link\b[^>]*>/g)]
@@ -239,9 +245,12 @@ if (!/import\s*\{[^}]*\bss\b[^}]*\}\s*from\s*["']tailess["']/.test(original)) {
 if (existsSync(options.newFile)) {
   unusable(`${options.newFile} exists; --new-file has to be a path nothing uses`);
 }
-if (await answers(options.url)) {
+if (options.url && (await answers(options.url))) {
   unusable(`something already answers at ${options.url}, and it would be probed instead`);
 }
+// What an earlier build left there would answer for the dev command, which then proves
+// nothing about whether it writes the file at all.
+if (options.file) rmSync(options.file, { force: true });
 
 console.log(`$ ${options.command.join(" ")}`);
 const server = start(options.command);

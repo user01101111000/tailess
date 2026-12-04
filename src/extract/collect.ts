@@ -88,6 +88,18 @@ export const defaultIgnore = [
 const outputDirs = new Set(["dist", "build", "out", "coverage"]);
 
 /**
+ * The directory names the scan skips at any depth: {@link defaultIgnore} without the
+ * position-sensitive {@link outputDirs}, plus the project's own `ignore`. What the scan
+ * starts from, and what `tailess emit --watch` leaves unwatched — the two agreeing is what
+ * keeps a watched file from being one the scan never reads, and the reverse.
+ */
+export function skippedEverywhere(extra: Iterable<string> = []): Set<string> {
+  const skipped = new Set<string>(defaultIgnore.filter((name) => !outputDirs.has(name)));
+  for (const name of extra) skipped.add(name);
+  return skipped;
+}
+
+/**
  * Both optional fields are spelled `| undefined` because that is what the callers
  * hand over: each plugin forwards its own `options.extensions` straight through, and
  * those are optional too. Under `exactOptionalPropertyTypes` a bare `?:` means
@@ -396,8 +408,7 @@ async function run(options: CollectOptions): Promise<CollectResult> {
   const extensions = normalizeExtensions(options.extensions);
   // The output names are position-sensitive, unless the project names one itself — then
   // it is skipped wherever it is, like every other entry it lists.
-  const ignore = new Set<string>(defaultIgnore.filter((name) => !outputDirs.has(name)));
-  for (const dir of options.ignore ?? []) ignore.add(dir);
+  const ignore = skippedEverywhere(options.ignore ?? []);
 
   const roots = [...new Set(options.roots.map((p) => resolve(p)))];
   const walked: string[] = [];

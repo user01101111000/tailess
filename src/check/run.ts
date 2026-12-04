@@ -3,11 +3,12 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { collect } from "../extract/collect.js";
+import { collect, normalizeExtensions, skippedEverywhere } from "../extract/collect.js";
 import { maskLiterals } from "../extract/scan.js";
 import { isTailwindEntry, resolveWithNode, tailwindPrefixIn } from "../integration/entry.js";
 import { buildPrelude } from "../integration/inject.js";
 import { reportDiagnostics } from "../integration/report.js";
+import { writeAtomically } from "../integration/sidecar.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 import { hasRule } from "../internal/selector.js";
 import { type Command, commands, jsonResult } from "./result.js";
@@ -19,6 +20,7 @@ import {
   utilityList,
   utilitySentinel,
 } from "./verify.js";
+import { watchSources } from "./watch.js";
 
 /**
  * `tailess check` — compile the project for real and prove every class the runtime
@@ -47,6 +49,8 @@ export interface Options {
   max: number;
   /** Where `emit` writes its stylesheet. */
   out: string | undefined;
+  /** Keep `emit`'s `out` up to date as the source changes, until stopped. */
+  watch: boolean;
   /** Let `init` actually change the config, rather than only showing the edit. */
   write: boolean;
 }
@@ -77,6 +81,7 @@ const scoped: Record<string, Options["command"][]> = {
   "--strict": ["check"],
   "--max": ["check"],
   "--out": ["emit"],
+  "--watch": ["emit"],
   "--write": ["init"],
 };
 
@@ -98,6 +103,7 @@ export function parse(argv: readonly string[]): Options | "help" | "version" {
   let out: string | undefined;
   let strict = false;
   let json = false;
+  let watch = false;
   let write = false;
   let max = 20;
   // `tailess check …` and a bare `tailess …` are the same thing; `emit` is the one
@@ -123,6 +129,10 @@ export function parse(argv: readonly string[]): Options | "help" | "version" {
     }
     if (arg === "--json") {
       json = true;
+      continue;
+    }
+    if (arg === "--watch") {
+      watch = true;
       continue;
     }
     if (arg === "--max") {
@@ -180,6 +190,14 @@ export function parse(argv: readonly string[]): Options | "help" | "version" {
       );
     }
   }
+  // What `--watch` keeps up to date is a file: on stdout there would be one stylesheet
+  // after another, and with `--json` a candidate list that nothing imports.
+  if (watch && out === undefined) {
+    throw new UsageError("--watch keeps a file up to date, so it needs --out <file>");
+  }
+  if (watch && json) {
+    throw new UsageError("--watch writes the stylesheet, so it does not combine with --json");
+  }
 
   return {
     command,
@@ -193,6 +211,7 @@ export function parse(argv: readonly string[]): Options | "help" | "version" {
     write,
     max,
     out,
+    watch,
   };
 }
 
@@ -217,6 +236,8 @@ export const help = `tailess — prove every class tailess builds has CSS behind
                         what is produced: the candidate list, not the stylesheet — so
                         with --out the file holds that list and stdout holds an ack.
   --out <file>          where to write. (emit only)
+  --watch               keep --out up to date as the source changes, until stopped.
+                        (emit only)
   --write               let init change the config. Without it, it only shows the
                         edit it would make.
   --version, -v         print the version and exit.
@@ -634,8 +655,66 @@ function scanOptions(options: Options, roots: string[]) {
   };
 }
 
+/** "N runtime-built classes from M files", for each stylesheet `emit` writes. */
+function emitted(classes: readonly string[], files: readonly string[]): string {
+  return (
+    `[tailess] ${classes.length} runtime-built class${classes.length === 1 ? "" : "es"} ` +
+    `from ${files.length} file${files.length === 1 ? "" : "s"}`
+  );
+}
+
+/** Aborted on Ctrl+C or a terminate signal: how long `emit --watch` runs from the binary. */
+function untilStopped(): AbortSignal {
+  const controller = new AbortController();
+  const stop = (): void => controller.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  return controller.signal;
+}
+
+/**
+ * `tailess emit --watch` — keep the stylesheet at `path` up to date until `signal` aborts.
+ *
+ * For a host that compiles Tailwind with no PostCSS chain and no tailess plugin — Tailwind's
+ * own CLI, Bun, Rspack's native CSS. Their watchers rebuild when a stylesheet the entry
+ * imports changes, and nothing changed this one: a class written after `emit` ran had no
+ * rule until someone ran it again. The file is rewritten only when the list changed, since
+ * every write is a rebuild, and by renaming over it, so a watcher never reads half of it.
+ */
+async function keepEmitting(
+  options: Options,
+  roots: string[],
+  path: string,
+  first: string,
+  signal: AbortSignal,
+): Promise<number> {
+  const where = relative(options.cwd, path) || path;
+  let written = first;
+  const watcher = await watchSources(
+    roots,
+    skippedEverywhere(options.ignore),
+    normalizeExtensions(options.extensions.length ? options.extensions : undefined),
+    async () => {
+      const { classes, files, configures } = await collect(scanOptions(options, roots));
+      const css = buildPrelude(classes, { configures });
+      if (css === written) return;
+      await writeAtomically(path, css);
+      written = css;
+      console.log(`${emitted(classes, files)} written to ${where}.`);
+    },
+  );
+  console.log("[tailess] watching for changes. Stop with Ctrl+C.");
+  if (!signal.aborted) {
+    await new Promise<void>((resolve) => {
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  }
+  await watcher.close();
+  return 0;
+}
+
 /** `tailess emit` — write the stylesheet the plugins would have injected. */
-async function runEmit(options: Options): Promise<number> {
+async function runEmit(options: Options, signal?: AbortSignal): Promise<number> {
   const roots = rootsFor(options);
   const { classes, files, sources, configures } = await collect({
     ...scanOptions(options, roots),
@@ -695,9 +774,7 @@ async function runEmit(options: Options): Promise<number> {
   }
 
   const css = buildPrelude(classes, { configures });
-  const note =
-    `[tailess] ${classes.length} runtime-built class${classes.length === 1 ? "" : "es"} ` +
-    `from ${files.length} file${files.length === 1 ? "" : "s"}`;
+  const note = emitted(classes, files);
 
   if (options.out === undefined) {
     // The stylesheet on stdout so it can be piped; the note on stderr so it is not
@@ -708,9 +785,11 @@ async function runEmit(options: Options): Promise<number> {
   }
 
   const path = isAbsolute(options.out) ? options.out : resolve(options.cwd, options.out);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, css, "utf8");
+  // Renamed over, not written in place: a `tailwindcss --watch` reading it mid-write would
+  // build from half a list.
+  await writeAtomically(path, css);
   console.log(`${note} written to ${relative(options.cwd, path) || path}.`);
+  if (options.watch) return keepEmitting(options, roots, path, css, signal ?? untilStopped());
   return 0;
 }
 
@@ -947,8 +1026,12 @@ async function runCheck(options: Options): Promise<number> {
   return finish(1, summary);
 }
 
-export async function run(options: Options): Promise<number> {
-  if (options.command === "emit") return runEmit(options);
+/**
+ * Run a parsed command. `signal` is what stops `emit --watch`; without one it runs until
+ * Ctrl+C or a terminate signal, which is what the binary wants.
+ */
+export async function run(options: Options, signal?: AbortSignal): Promise<number> {
+  if (options.command === "emit") return runEmit(options, signal);
   if (options.command === "doctor") return runDoctor(options.cwd, options.json);
   if (options.command === "init") return runInit(options.cwd, options.write, options.json);
   return runCheck(options);

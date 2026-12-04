@@ -69,6 +69,32 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
   }
 }
 
+let serial = 0;
+
+/**
+ * Write `text` to `path` by writing beside it and renaming over it. Rename is atomic, so
+ * Tailwind reading the file concurrently — a dev server, or `tailwindcss --watch` reading
+ * what `tailess emit --watch` keeps up to date — sees either the old list or the new one,
+ * never a truncated file mid-write.
+ */
+export async function writeAtomically(path: string, text: string): Promise<void> {
+  const directory = dirname(path);
+  await mkdir(directory, { recursive: true });
+  serial += 1;
+  const temporary = join(directory, `.tailess.${process.pid}.${serial}.tmp`);
+  try {
+    await writeFile(temporary, text, "utf8");
+    await renameWithRetry(temporary, path);
+  } catch (error) {
+    try {
+      await rm(temporary, { force: true });
+    } catch {
+      // Left behind is better than masking the error that matters.
+    }
+    throw error;
+  }
+}
+
 /**
  * Create a sidecar writer rooted at `cacheDir`.
  *
@@ -78,7 +104,6 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
  */
 export function createSidecar(cacheDir: string, scope?: string): Sidecar {
   const path = join(resolve(cacheDir), "tailess", ...(scope ? [scope] : []), "tailess.css");
-  let serial = 0;
 
   /**
    * Refreshes are serialized. Both integrations can ask for one from several
@@ -89,21 +114,7 @@ export function createSidecar(cacheDir: string, scope?: string): Sidecar {
   let queue: Promise<void> = Promise.resolve();
 
   async function write(css: string): Promise<void> {
-    const directory = dirname(path);
-    await mkdir(directory, { recursive: true });
-
-    // Write beside the target and rename over it. Rename is atomic, so Tailwind
-    // reading the sidecar concurrently sees either the old list or the new one,
-    // never a truncated file mid-write.
-    serial += 1;
-    const temporary = join(directory, `.tailess.${process.pid}.${serial}.tmp`);
-    try {
-      await writeFile(temporary, css, "utf8");
-      await renameWithRetry(temporary, path);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => {});
-      throw error;
-    }
+    await writeAtomically(path, css);
   }
 
   async function refreshNow(

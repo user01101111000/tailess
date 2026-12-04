@@ -249,6 +249,7 @@ describe("styles in their own file", () => {
       json: true,
       max: 0,
       out: undefined,
+      watch: false,
       write: false,
     });
     expect(code).toBe(0);

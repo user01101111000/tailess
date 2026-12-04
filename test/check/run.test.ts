@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commandIn, jsonResult } from "../../src/check/result.js";
@@ -43,6 +43,7 @@ function base(cwd: string): Parameters<typeof run>[0] {
     json: false,
     max: 20,
     out: undefined,
+    watch: false,
     write: false,
   };
 }
@@ -65,6 +66,7 @@ async function check(extra: Partial<Parameters<typeof run>[0]> = {}) {
     json: false,
     max: 20,
     out: undefined,
+    watch: false,
     write: false,
     ...extra,
   });
@@ -135,6 +137,16 @@ describe("parsing the command line", () => {
     expect(parse([])).toMatchObject({ command: "check" });
     expect(parse(["check"])).toMatchObject({ command: "check" });
     expect(parse(["emit", "--out", "a.css"])).toMatchObject({ command: "emit", out: "a.css" });
+  });
+
+  it("takes --watch on emit, which keeps a file and so needs one", () => {
+    expect(parse(["emit", "--out", "a.css", "--watch"])).toMatchObject({ watch: true });
+    expect(parse(["emit", "--out", "a.css"])).toMatchObject({ watch: false });
+    // On stdout it would be one stylesheet after another; with --json, a candidate list
+    // that nothing imports.
+    expect(() => parse(["emit", "--watch"])).toThrow(/needs --out/);
+    expect(() => parse(["emit", "--out", "a.json", "--watch", "--json"])).toThrow(/--json/);
+    expect(() => parse(["check", "--watch"])).toThrow(/--watch does not apply to check/);
   });
 
   it("takes --extensions and --ignore, so the gate can be made to match the build", () => {
@@ -809,6 +821,7 @@ describe("tailess emit", () => {
       json: false,
       max: 20,
       out: join(dir, "tailess.css"),
+      watch: false,
       write: false,
       ...extra,
     });
@@ -870,6 +883,98 @@ describe("tailess emit", () => {
   });
 });
 
+describe("tailess emit --watch", () => {
+  // For a host with no PostCSS chain and no tailess plugin — Tailwind's own CLI, Bun,
+  // Rspack's native CSS. Each rebuilds when a stylesheet the entry imports changes, and
+  // nothing changed this one: a class written after `emit` ran had no rule until someone
+  // ran it again.
+  let controller: AbortController | undefined;
+  let running: Promise<number> | undefined;
+  const target = () => join(dir, "tailess.css");
+  const read = () => readFile(target(), "utf8").catch(() => "");
+  const holds = async (cls: string) => (await read()).includes(cls);
+
+  /** Wait for `ready`, for up to five seconds: a watcher hears of a write in milliseconds. */
+  async function until(ready: () => Promise<boolean>): Promise<void> {
+    for (let i = 0; i < 250; i += 1) {
+      if (await ready()) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error(`timed out; the file holds: ${await read()}`);
+  }
+
+  async function start(): Promise<void> {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    controller = new AbortController();
+    running = run({ ...base(dir), command: "emit", out: target(), watch: true }, controller.signal);
+    await until(async () => (await read()).includes("@source inline("));
+  }
+
+  afterEach(async () => {
+    controller?.abort();
+    await running;
+    controller = undefined;
+    running = undefined;
+  });
+
+  it("rewrites the file as classes come and go, and returns 0 once stopped", async () => {
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4" })`);
+    await start();
+    expect(await holds("md:p-4")).toBe(true);
+
+    await writeFile(join(dir, "b.tsx"), `ss({ lg: "gap-7" })`);
+    await until(() => holds("lg:gap-7"));
+
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "p-6" })`);
+    await until(async () => (await holds("md:p-6")) && !(await holds("md:p-4")));
+
+    await rm(join(dir, "b.tsx"));
+    await until(async () => !(await holds("lg:gap-7")));
+
+    controller?.abort();
+    expect(await running).toBe(0);
+  });
+
+  it("follows a folder made after it started", async () => {
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4" })`);
+    await start();
+    await mkdir(join(dir, "late", "deeper"), { recursive: true });
+    await writeFile(join(dir, "late", "deeper", "c.tsx"), `ss({ xl: "gap-9" })`);
+    await until(() => holds("xl:gap-9"));
+  });
+
+  it("runs until Ctrl+C when it was given no signal, as from the binary", async () => {
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4" })`);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const before = { int: process.listeners("SIGINT"), term: process.listeners("SIGTERM") };
+    const watching = run({ ...base(dir), command: "emit", out: target(), watch: true });
+    await until(() => holds("md:p-4"));
+    // What Ctrl+C calls: the listener it added, and not every other one in this process.
+    const added = (signal: "SIGINT" | "SIGTERM") =>
+      process
+        .listeners(signal)
+        .filter((listener) => !before[signal === "SIGINT" ? "int" : "term"].includes(listener));
+    const [stop] = added("SIGINT");
+    expect(stop).toBeTypeOf("function");
+    stop?.("SIGINT");
+    expect(await watching).toBe(0);
+    for (const signal of ["SIGINT", "SIGTERM"] as const) {
+      for (const listener of added(signal)) process.removeListener(signal, listener);
+    }
+  });
+
+  it("leaves the file alone when nothing it builds changed", async () => {
+    // Every write is a rebuild for whatever watches the file.
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4" })`);
+    await start();
+    const before = (await stat(target())).mtimeMs;
+    await writeFile(join(dir, "notes.tsx"), `export const notes = "nothing to build";`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect((await stat(target())).mtimeMs).toBe(before);
+  });
+});
+
 describe("whether the plugin is wired up", () => {
   async function checkWith(config: string) {
     const out: string[] = [];
@@ -890,6 +995,7 @@ describe("whether the plugin is wired up", () => {
       json: false,
       max: 20,
       out: undefined,
+      watch: false,
       write: false,
     });
     return out.join("\n");
@@ -940,6 +1046,7 @@ describe("tailess emit --json", () => {
       json: true,
       max: 20,
       out: undefined,
+      watch: false,
       write: false,
     });
     expect(code).toBe(0);
@@ -1021,6 +1128,7 @@ describe("tailess emit --json", () => {
       json: true,
       max: 20,
       out: undefined,
+      watch: false,
       write: false,
     });
     expect(code).toBe(2);
