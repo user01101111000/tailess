@@ -35,3 +35,4 @@ Thumbs.db
 
 # Example apps resolve tailess by file:, so their lock churns on every version bump.
 examples/*/package-lock.json
+examples/**/storybook-static/

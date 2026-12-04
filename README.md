@@ -255,6 +255,27 @@ Vue or Svelte `<style>` block, or an inline `<style>` in `index.html`, is handle
 `.css` file — though `tailess check` only reads stylesheet files, so give it one with
 `--css` or it exits `2` with nothing checked.
 
+**Storybook** on its Vite builder loads your `vite.config` by itself, so it needs nothing
+more. A package with no Vite config of its own — a design system that builds with tsup —
+adds the two plugins in `.storybook/main.ts`:
+
+```ts
+// .storybook/main.ts
+import tailwindcss from "@tailwindcss/vite";
+import tailess from "tailess/vite";
+import { mergeConfig } from "vite";
+
+export default {
+  framework: "@storybook/react-vite",
+  stories: ["../src/**/*.stories.tsx"],
+  viteFinal: (config) => mergeConfig(config, { plugins: [tailwindcss(), tailess()] }),
+};
+```
+
+[`examples/monorepo`](https://github.com/user01101111000/tailess/tree/main/examples/monorepo)
+does that in its design system, and CI builds that Storybook and edits the package under a
+running one until the stylesheet follows.
+
 ### Next.js
 
 Add it to the `postcss.config.mjs` that `create-next-app` already generated, **before**
