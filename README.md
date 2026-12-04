@@ -275,6 +275,10 @@ export default config;
 Works with Turbopack and webpack, in `dev` and `build`. If you call
 [`configure`](#configure--the-two-things-that-depend-on-your-project), call it on both
 sides — [the server and the browser](#on-nextjs-and-anywhere-else-that-renders-on-the-server).
+If your pages are server components throughout, also call
+[`checkStyles()`](#when-one-slips-through-anyway) from `instrumentation-client.ts`.
+Otherwise the development checks never start, because nothing of tailess runs in the
+browser.
 
 ### Other PostCSS setups
 
@@ -1612,11 +1616,31 @@ re-renders before the rebuilt stylesheet arrives, and it names each class once, 
 [`configure({ onWarn })`](#configure--the-two-things-that-depend-on-your-project) like
 every other warning.
 
-It only knows what rendered, and only once tailess has run in the browser: a page whose
-every call is in a server component never starts it. It stays quiet where it cannot read
-Tailwind's stylesheet — one served from another origin, as Laravel loads it from the Vite
-dev server. And production pays only for the `import()` that loads it in development: the
-check itself is a chunk a production page never requests.
+It only knows what rendered, and it starts the first time tailess builds a variant class
+in the browser. A page whose every call runs on the server — Next.js server components,
+an Astro page — builds none there, so neither this check nor the one for a missing
+integration ever starts. Start them from code that runs in the browser on every page:
+
+```ts
+// instrumentation-client.ts on Next.js; a <script> in your layout on Astro
+import { checkStyles } from "tailess";
+
+checkStyles();
+```
+
+`checkStyles()` does nothing on the server, in a production build, or once the checks are
+running. The [`configure()` check](#on-nextjs-and-anywhere-else-that-renders-on-the-server)
+waits for a class built in the browser even then, since a page whose every class came from
+the server has nothing in the browser for a missing call to get wrong.
+
+A stylesheet from another origin is one a script may not read — Laravel loads Tailwind's
+from the Vite dev server, on another port — so the check fetches it instead, asking for it
+the way the `<link>` did. The server has to allow the page's origin: Vite does for
+`localhost`, and Laravel's plugin adds your `APP_URL` and `*.test`. A sheet it cannot
+fetch stays unread, and if that is the one with Tailwind's output, the check says nothing.
+
+Production pays only for the `import()` that loads it in development: the check itself is
+a chunk a production page never requests.
 
 ## Build-time checks
 

@@ -18,7 +18,7 @@
 
 type Warn = (message: string) => void;
 type FirstTime = (seen: Set<string>, key: string) => boolean;
-type Configured = () => boolean;
+type Flag = () => boolean;
 
 /**
  * How long a class has to be on the page without a rule before it is reported. A save
@@ -67,28 +67,65 @@ function parse(sheet: CSSStyleSheet, marker: string): Sheet {
 }
 
 /**
- * The classes named in each stylesheet this page can read — or nothing, when none of them
- * carries the marker. Then the integration is missing, which `verify.ts` reports, or
- * Tailwind's output comes from another origin — Laravel serves it from the Vite dev
- * server — and cannot be read. Either way nothing here could be proved.
+ * Stylesheets from another origin, read by fetching them: `undefined` while the request is
+ * out, `null` once it failed.
+ *
+ * The browser will not let a script read such a sheet's rules, but it will let one fetch the
+ * file when the server allows the page's origin — and the case that matters most is one that
+ * does. Laravel serves Tailwind's output from the Vite dev server, on another port, and the
+ * check stayed silent there for want of a sheet it could read. The text is parsed into a
+ * stylesheet nothing adopts, so it is read like any other.
  */
-function readSheets(marker: string): Set<string>[] | undefined {
+const fetched = new WeakMap<CSSStyleSheet, Sheet | null | undefined>();
+
+function fetchSheet(sheet: CSSStyleSheet, marker: string, done: () => void): void {
+  fetched.set(sheet, undefined);
+  // Asked for as a `<link>` asks, or the Vite dev server answers with the module that
+  // injects the stylesheet — the same path serves both, told apart by this header.
+  fetch(sheet.href as string, { headers: { accept: "text/css" } })
+    .then((response) => (response.ok ? response.text() : Promise.reject()))
+    .then((text) => {
+      const copy = new CSSStyleSheet();
+      // A constructed sheet refuses `@import`, with a warning in the console for each; this
+      // needs only the rules, and an imported sheet is one of its own.
+      copy.replaceSync(text.replace(/@import[^;]*;/g, ""));
+      fetched.set(sheet, parse(copy, marker));
+    })
+    .catch(() => fetched.set(sheet, null))
+    .then(done);
+}
+
+/**
+ * The classes named in each stylesheet this page can read — or nothing, when none of them
+ * carries the marker, or one is still being fetched. Without the marker the integration is
+ * missing, which `verify.ts` reports, or Tailwind's output is a sheet from another origin
+ * that could not be fetched either. Either way nothing here could be proved.
+ */
+function readSheets(marker: string, fetchedOne: () => void): Set<string>[] | undefined {
   const sheets: Set<string>[] = [];
   let wired = false;
+  let waiting = false;
   for (const sheet of Array.from(document.styleSheets)) {
+    let parsed: Sheet | null | undefined;
     try {
-      let parsed = read.get(sheet);
+      parsed = read.get(sheet);
       if (parsed?.length !== sheet.cssRules.length) {
         parsed = parse(sheet, marker);
         read.set(sheet, parsed);
       }
-      sheets.push(parsed.classes);
-      wired ||= parsed.marker;
     } catch {
       // Another origin's stylesheet, which the browser will not let a script read.
+      if (!sheet.href) continue;
+      if (!fetched.has(sheet)) fetchSheet(sheet, marker, fetchedOne);
+      parsed = fetched.get(sheet);
+      waiting ||= parsed === undefined;
+      if (!parsed) continue;
     }
+    sheets.push(parsed.classes);
+    wired ||= parsed.marker;
   }
-  return wired ? sheets : undefined;
+  // A sheet still on its way may hold the rule for any class here.
+  return wired && !waiting ? sheets : undefined;
 }
 
 /**
@@ -100,16 +137,23 @@ function readSheets(marker: string): Set<string>[] | undefined {
  * after the page has loaded and rendered, so a call that has not run by now did not run
  * before the render it was for. Called only on the server — a root layout alone — it
  * leaves this side merging with the defaults and blind to the keys, and React's
- * hydration error is all anyone saw of that.
+ * hydration error is all anyone saw of that. It is asked only once `built` says this
+ * browser built a class, and again at every check until it has: a page whose every class
+ * came from the server has nothing here to get wrong.
  */
 export function watch(
   marker: string,
   warn: Warn,
   firstTime: FirstTime,
-  configured: Configured,
+  configured: Flag,
+  built: Flag,
 ): void {
-  const wanted = getComputedStyle(document.documentElement).getPropertyValue(`${marker}-configure`);
-  if (wanted.trim() !== "" && !configured()) {
+  let wanted =
+    getComputedStyle(document.documentElement).getPropertyValue(`${marker}-configure`).trim() !==
+    "";
+  const askConfigure = (): void => {
+    if (!wanted || !built() || configured()) return;
+    wanted = false;
     warn(
       "[tailess] This project calls configure() with a merge or keys, but it has not run in " +
         "this browser, so ss() and cn() here merge with the defaults and do not know your " +
@@ -118,7 +162,8 @@ export function watch(
         "browser too, before anything renders — on Next.js, from instrumentation-client.ts. " +
         "https://github.com/user01101111000/tailess#on-nextjs-and-anywhere-else-that-renders-on-the-server",
     );
-  }
+  };
+  askConfigure();
 
   const reported = new Set<string>();
   const suspects = new Map<string, number>();
@@ -132,7 +177,8 @@ export function watch(
 
   function check(): void {
     scheduled = false;
-    const sheets = readSheets(marker);
+    askConfigure();
+    const sheets = readSheets(marker, schedule);
     if (!sheets) return;
 
     // Every class with a colon in it: each variant, which is what tailess builds, and an

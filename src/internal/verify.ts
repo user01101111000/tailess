@@ -5,6 +5,14 @@ import { configured, firstTime, warn } from "./settings.js";
 let started = false;
 
 /**
+ * Whether a prefixed class has been built here. Only then does `rules.ts` ask whether
+ * `configure()` ran in this browser: on a page whose every class was built on the server,
+ * checked through {@link checkStyles}, nothing here merges or builds anything for a missing
+ * `configure()` to get wrong, and saying it is missing would be a warning about working code.
+ */
+let built = false;
+
+/**
  * Warn once, in dev, if the tailess build integration isn't wired up — and once it
  * is, start checking that each variant class on the page has a rule.
  *
@@ -18,9 +26,15 @@ let started = false;
  * at a time; `rules.ts` names those.
  *
  * Called from {@link withPrefix}, i.e. only once a prefixed class is actually
- * produced. No-ops on the server and in production builds.
+ * produced. {@link checkStyles} starts the same checks for a page that never produces
+ * one in the browser. No-ops on the server and in production builds.
  */
 export function verifyIntegration(): void {
+  built = true;
+  start();
+}
+
+function start(): void {
   if (started || !isDev) return;
 
   // Claim the flag only once there is a document to check. A server-side render
@@ -45,7 +59,7 @@ export function verifyIntegration(): void {
       // bundle never requests. `CSS.escape` is what it matches a class to a rule with.
       if (typeof CSS !== "undefined") {
         import("./rules.js").then(
-          (rules) => rules.watch(markerProperty, warn, firstTime, configured),
+          (rules) => rules.watch(markerProperty, warn, firstTime, configured, () => built),
           () => {},
         );
       }
@@ -76,4 +90,26 @@ Docs: https://github.com/user01101111000/tailess#setup
   };
   if (document.readyState === "complete") schedule();
   else window.addEventListener("load", schedule, { once: true });
+}
+
+/**
+ * Start tailess' development checks in this browser: that the build integration is wired,
+ * and that every variant class on the page has a CSS rule.
+ *
+ * They start by themselves the first time a browser builds a prefixed class. A page whose
+ * every tailess call runs on the server — Next.js server components, an Astro page — never
+ * builds one there, so neither check starts, and a missing integration or an unstyled
+ * class goes unreported. Call this from code that runs in the browser on every page:
+ * `instrumentation-client.ts` on Next.js, a `<script>` in an Astro layout.
+ *
+ * It does nothing on the server, in a production build, or once the checks are running.
+ *
+ * @example
+ * // instrumentation-client.ts
+ * import { checkStyles } from "tailess";
+ *
+ * checkStyles();
+ */
+export function checkStyles(): void {
+  start();
 }

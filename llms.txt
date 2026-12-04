@@ -57,6 +57,10 @@ finds the literal wherever it really lives.
   is two imports of one setup module: first in the root `layout.tsx` (server) and in
   `instrumentation-client.ts` (browser). One side alone is a hydration mismatch, and in
   development the browser names it: "configure() … has not run in this browser".
+- `checkStyles()` — starts the development checks in the browser on a page whose every
+  call ran on the server (Next.js server components, Astro): call it from
+  `instrumentation-client.ts` or a layout `<script>`. Without it, such a page is never
+  checked. Does nothing on the server or in production.
 
 Nesting runs one way: a helper goes **inside** an `ss` bucket, never the reverse.
 `ss({ md: on("hover", "underline") })` is right — `"md:hover:underline"`; the bucket key

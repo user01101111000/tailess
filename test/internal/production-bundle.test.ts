@@ -96,8 +96,9 @@ describe("the browser bundle", () => {
     expect(initial).not.toContain("No CSS rule for");
     expect(all).toContain("No CSS rule for");
     // The chunk itself: 1,654 characters (971 gzipped) when it moved out, 2,264 (1,262)
-    // once it also said when the configure() the build saw never ran in the browser.
-    expect(all.length - initial.length).toBeLessThan(2_500);
+    // once it also said when the configure() the build saw never ran in the browser, and
+    // 2,600 (1,421) once it fetched a stylesheet from another origin to read it.
+    expect(all.length - initial.length).toBeLessThan(2_750);
   });
 
   it("stays within its size budget", async () => {

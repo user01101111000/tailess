@@ -25,6 +25,7 @@ export {
 } from "./constants.js";
 export type { ConfigureOptions, TailessSettings } from "./internal/settings.js";
 export { configure, resetWarnings } from "./internal/settings.js";
+export { checkStyles } from "./internal/verify.js";
 export type { ClassArg, ClassValue, ResponsiveMap, SsArg, SsInput, SsValue } from "./types.js";
 export { aria, data } from "./utils/attrs.js";
 export { cn } from "./utils/cn.js";
