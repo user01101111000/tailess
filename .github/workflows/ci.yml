@@ -527,11 +527,15 @@ jobs:
     # source and another uses from its build with no plugin at all. The first is where a
     # missing `@source` left every literal class unstyled while the gate passed; the second
     # is the README's recipe for publishing a component library, in a real Vite build.
+    #
+    # And a host with no PostCSS chain: examples/tailwind-cli, Tailwind's own CLI beside
+    # `tailess emit --watch`. Before --watch, a class written after the first emit never
+    # reached the stylesheet there; its probe reads the output file, since nothing serves it.
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        example: [sveltekit, nuxt, react-router, astro, monorepo]
+        example: [sveltekit, nuxt, react-router, astro, monorepo, tailwind-cli]
     steps:
       - uses: actions/checkout@v7
 

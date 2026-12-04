@@ -1947,6 +1947,23 @@ script that builds your CSS:
 }
 ```
 
+In development, `--watch` keeps the file up to date until you stop it. It rewrites the file
+whenever a save changes what tailess builds, and only then, so the CSS watcher next to it
+rebuilds once per real change. Emit once first, so the `@import` resolves before that
+watcher starts, then run both side by side:
+
+```bash
+npx tailess emit --content src --out src/tailess.css
+npx tailess emit --content src --out src/tailess.css --watch
+npx tailwindcss -i src/app.css -o dist/app.css --watch=always
+```
+
+Give Tailwind's CLI `--watch=always` and not `--watch`. With plain `--watch` it stops
+watching once its stdin closes, and under a process runner that runs both commands together,
+stdin is closed from the start.
+[`examples/tailwind-cli`](https://github.com/user01101111000/tailess/tree/main/examples/tailwind-cli)
+is this setup, and CI edits it under a running pair until the stylesheet follows.
+
 **Publishing a component library.** A consumer's scan skips `node_modules`, and even
 pointed at your package it would be reading a bundled `dist` where the helper names are
 gone. So enumerate the classes at *your* build time and ship the result — together with
