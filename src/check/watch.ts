@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { type Dirent, type FSWatcher, watch } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
-import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { isScannable } from "../extract/collect.js";
 
 /**
@@ -89,8 +89,12 @@ export async function watchSources(
     }
     if (extname(entry) !== "") return;
     const path = join(dir, entry);
-    void kind(path).then((found) => {
-      if (found === "none" || (found === "folder" && !watchers.has(path))) schedule();
+    void kind(path).then(async (found) => {
+      if (found === "other" || (found === "folder" && watchers.has(path))) return;
+      // Nothing by that name: a folder removed — or the watched folder naming itself, which
+      // is no change to anything inside it.
+      if (found === "none" && entry === basename(dir) && (await kind(dir)) === "folder") return;
+      schedule();
     });
   };
 

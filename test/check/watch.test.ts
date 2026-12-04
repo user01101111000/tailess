@@ -60,13 +60,16 @@ describe("the source watch behind emit --watch", () => {
     await mkdir(join(dir, "node_modules", "pkg"), { recursive: true });
     await mkdir(join(dir, "src"), { recursive: true });
     await start();
+    // macOS delivers events late, so the folders made just before the start can arrive
+    // after it. What is measured is what the write below causes, from a settled count.
+    const before = await settled();
 
     await writeFile(join(dir, "node_modules", "pkg", "index.tsx"), `ss({ md: "p-4" })`);
     await pause(300);
-    expect(calls).toBe(0);
+    expect(calls).toBe(before);
 
     await writeFile(join(dir, "src", "a.tsx"), `ss({ md: "p-4" })`);
-    await until(() => calls > 0);
+    await until(() => calls > before);
   });
 
   it("does not rescan for a stylesheet, or the temporary file a write leaves", async () => {
@@ -74,11 +77,12 @@ describe("the source watch behind emit --watch", () => {
     // be a rescan each that finds nothing new.
     await mkdir(join(dir, "src"), { recursive: true });
     await start();
+    const before = await settled();
 
     await writeFile(join(dir, "src", "app.css"), "@import 'tailwindcss';");
     await writeFile(join(dir, "src", ".tailess.1.1.tmp"), "");
     await pause(300);
-    expect(calls).toBe(0);
+    expect(calls).toBe(before);
   });
 
   it("rescans when a folder is removed, and stops watching it", async () => {
