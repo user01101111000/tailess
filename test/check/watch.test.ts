@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,8 +35,22 @@ async function start(): Promise<void> {
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function until(ready: () => boolean): Promise<void> {
-  for (let i = 0; i < 250 && !ready(); i += 1) await pause(20);
+  for (let i = 0; i < 200 && !ready(); i += 1) await pause(20);
   expect(ready()).toBe(true);
+}
+
+/**
+ * Wait for the count to stop moving for 300 ms, and return it. A loaded CI runner delivers
+ * the last events of one change after the rescan they started, which is a second rescan and
+ * no fault; a count that never settles is one.
+ */
+async function settled(): Promise<number> {
+  let seen = -1;
+  while (seen !== calls) {
+    seen = calls;
+    await pause(300);
+  }
+  return seen;
 }
 
 describe("the source watch behind emit --watch", () => {
@@ -74,8 +89,9 @@ describe("the source watch behind emit --watch", () => {
     await start();
     await rm(join(dir, "src", "gone"), { recursive: true, force: true });
     await until(() => calls > 0);
-    // Quiet afterwards: no watch is left on it to keep reporting.
-    const after = calls;
+    // Quiet afterwards: no watch is left on it to keep reporting. With one left, the count
+    // never settles — a rescan every half second, for as long as the watch runs.
+    const after = await settled();
     await pause(700);
     expect(calls).toBe(after);
   });
@@ -104,22 +120,24 @@ describe("the source watch behind emit --watch", () => {
       if (calls === 1) throw new Error("the file went away mid-read");
     });
     await writeFile(join(dir, "src", "a.tsx"), `ss({ md: "p-4" })`);
-    await until(() => calls === 1);
     await until(() => said.mock.calls.length > 0);
     expect(String(said.mock.calls[0]?.[0])).toContain("could not refresh");
 
+    const before = await settled();
     await writeFile(join(dir, "src", "b.tsx"), `ss({ md: "p-6" })`);
-    await until(() => calls === 2);
+    await until(() => calls > before);
     said.mockRestore();
   });
 
   it("settles a burst of saves into one rescan", async () => {
     await mkdir(join(dir, "src"), { recursive: true });
     await start();
-    for (let i = 0; i < 5; i += 1)
-      await writeFile(join(dir, "src", "a.tsx"), `ss({ md: "p-${i}" })`);
+    // Synchronous, so the five land together: written with awaits between them, a loaded
+    // runner spaced them past the settling time, and each one was a burst of its own.
+    for (let i = 0; i < 5; i += 1) {
+      writeFileSync(join(dir, "src", "a.tsx"), `ss({ md: "p-${i}" })`);
+    }
     await until(() => calls > 0);
-    await pause(300);
-    expect(calls).toBe(1);
+    expect(await settled()).toBe(1);
   });
 });
