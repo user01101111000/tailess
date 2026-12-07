@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createSidecar, importSpecifier } from "../../src/integration/sidecar.js";
+import { carriesList, createSidecar, importSpecifier } from "../../src/integration/sidecar.js";
 
 let dir = "";
 
@@ -151,5 +151,58 @@ describe("importSpecifier", () => {
     expect(win32.relative(win32.dirname("C:\\a\\app.css"), "D:\\cache\\x.css")).toBe(
       "D:\\cache\\x.css",
     );
+  });
+});
+
+describe("carriesList", () => {
+  // How `tailess/postcss` knows `tailess/vite` got to a stylesheet first: Vite runs PostCSS
+  // after every `pre` transform, so the Vite plugin's injection is in the text it hands over.
+  const from = () => join(dir, "src", "app.css");
+  const injected = (sidecar: { path: string }) =>
+    `@import "tailwindcss";\n@import "${importSpecifier(from(), sidecar.path)}";\n.card{color:red}`;
+
+  it("finds an @import of a sidecar this process writes", () => {
+    const sidecar = createSidecar(join(dir, ".vite"));
+    expect(carriesList(injected(sidecar), from())).toBe(true);
+    const specifier = importSpecifier(from(), sidecar.path);
+    expect(carriesList(`@import url('${specifier}');`, from())).toBe(true);
+  });
+
+  it("finds the list inlined where that import would be", () => {
+    // The Vite plugin's fallback when the sidecar cannot be written or addressed.
+    expect(
+      carriesList(`@import "tailwindcss";\n:root{--tailess:1}\n@source inline("md:p-4");`, from()),
+    ).toBe(true);
+    expect(
+      carriesList(`@import "tailwindcss";\n:root{--tailess:1;--tailess-configure:1}\n`, undefined),
+    ).toBe(true);
+  });
+
+  it("does not take a file of the same name that no integration here writes", () => {
+    // A `tailess.css` of the project's own, or one a `tailess emit` in another process
+    // keeps: only a list a plugin in this process keeps fresh lets the other step aside.
+    expect(
+      carriesList(`@import "./tailess/tailess.css";`, join(dir, "unregistered", "app.css")),
+    ).toBe(false);
+  });
+
+  it("does not take a sidecar resolved from somewhere else, or with no file to resolve from", () => {
+    const sidecar = createSidecar(join(dir, ".vite"));
+    const specifier = importSpecifier(from(), sidecar.path) as string;
+    expect(carriesList(`@import "${specifier}";`, join(dir, "other", "deeper", "app.css"))).toBe(
+      false,
+    );
+    expect(carriesList(`@import "${specifier}";`, undefined)).toBe(false);
+  });
+
+  it("reads only the leading statements, where an injection goes", () => {
+    // CSS ignores an @import after a rule, and a marker past the first rule is the
+    // stylesheet's own business.
+    const sidecar = createSidecar(join(dir, ".vite"));
+    const specifier = importSpecifier(from(), sidecar.path) as string;
+    expect(carriesList(`.card{color:red}\n@import "${specifier}";`, from())).toBe(false);
+    expect(carriesList(`@import "tailwindcss";\n.a{}\n:root{--tailess:1}`, from())).toBe(false);
+    expect(carriesList(`@import "tailwindcss";`, from())).toBe(false);
+    expect(carriesList("", from())).toBe(false);
   });
 });

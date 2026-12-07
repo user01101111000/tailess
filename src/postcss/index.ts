@@ -5,8 +5,13 @@ import { collect, normalizeExtensions } from "../extract/collect.js";
 import { isTailwindEntry, isTailwindSpecifier, resolveWithNode } from "../integration/entry.js";
 import { sourceLiterals } from "../integration/inject.js";
 import { readOptions } from "../integration/options.js";
-import { type DiagnosticMode, reportDiagnostics, reportEmptyScan } from "../integration/report.js";
-import { createSidecar, importSpecifier } from "../integration/sidecar.js";
+import {
+  type DiagnosticMode,
+  reportDiagnostics,
+  reportEmptyScan,
+  warnOnce,
+} from "../integration/report.js";
+import { carriesList, createSidecar, importSpecifier } from "../integration/sidecar.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 import { configureProperty } from "../internal/marker.js";
 
@@ -67,6 +72,8 @@ interface AtRule {
 interface Root {
   /** Only ever read to spot Tailwind's banner — see {@link ranAfterTailwind}. */
   first?: { type: string; text?: string } | undefined;
+  /** The text this stylesheet was parsed from; see {@link carriesList}. */
+  source?: { input?: { css?: string | undefined } | undefined } | undefined;
   /** Read for the leading statements the injection has to follow; see {@link inject}. */
   nodes: ReadonlyArray<{ type: string; nodes?: unknown }>;
   prepend(...nodes: Array<Rule | AtRule>): void;
@@ -82,6 +89,8 @@ interface Helpers {
     // `ResultOptions.from` is — and the whole point of these structural types is that
     // the plugin stays assignable to `AcceptedPlugin` in a typed `postcss.config.ts`.
     opts?: { from?: string | undefined } | undefined;
+    /** Read only for the plugins it runs, to recognise Vite's; see {@link underViteDev}. */
+    processor?: { plugins?: readonly unknown[] | undefined } | undefined;
   };
   postcss: {
     atRule(defaults: { name: string; params: string }): AtRule;
@@ -156,8 +165,9 @@ async function isTailwindStylesheet(root: Root, from: string | undefined): Promi
 /**
  * PostCSS plugin that bridges tailess to Tailwind v4 — the integration to use with
  * **Next.js** and any other PostCSS-based setup. (On Vite, use `tailess/vite`
- * instead: `@tailwindcss/vite` compiles CSS before PostCSS ever runs, so a PostCSS
- * plugin cannot reach it.)
+ * instead, however Tailwind is compiled there: `@tailwindcss/vite` compiles CSS before
+ * PostCSS ever runs, and with `@tailwindcss/postcss` Vite's dev server does not rebuild
+ * the stylesheet for a file created while it runs. Where both run, this one steps aside.)
  *
  * tailess builds variant prefixes (`md:`, `hover:`, …) at runtime, so those full
  * class names never appear literally in your source and Tailwind's scanner misses
@@ -244,6 +254,23 @@ function sidecarScope(options: TailessPostcssOptions): string | undefined {
 
 let warnedAboutOrder = false;
 
+/**
+ * True when this is Vite's dev server running the PostCSS stage: Vite adds its
+ * `vite-url-rewrite` plugin to the chain, and sets `NODE_ENV` to `development` for
+ * `vite` and to `production` for `vite build`.
+ *
+ * What is missed if either signal changes is a hint, never a class, so a miss is
+ * silence rather than a wrong answer.
+ */
+function underViteDev(helpers: Helpers): boolean {
+  if (process.env.NODE_ENV !== "development") return false;
+  const plugins = helpers.result.processor?.plugins ?? [];
+  return plugins.some(
+    (plugin) =>
+      (plugin as { postcssPlugin?: unknown } | null)?.postcssPlugin === "vite-url-rewrite",
+  );
+}
+
 const tailessPostcss = Object.assign(
   (given: TailessPostcssOptions = {}): TailessPostcssPlugin => {
     const options = readOptions<TailessPostcssOptions>(given, "tailess/postcss");
@@ -257,6 +284,13 @@ const tailessPostcss = Object.assign(
       async Once(root, helpers) {
         const from = helpers.result.opts?.from;
 
+        // `tailess/vite` already put the list in this stylesheet, before PostCSS ran: a
+        // Vite project whose `postcss.config` is shared with Next.js, say. A second list
+        // adds nothing, and a dir-dependency costs Vite a glob of the project on every
+        // rebuild. First, so a plugin listed after Tailwind's does not report as
+        // unstyled the classes the Vite plugin did hand over.
+        if (carriesList(root.source?.input?.css ?? "", from)) return;
+
         // Injecting into a stylesheet Tailwind doesn't compile would leak our
         // directives into the output, so bail unless utilities land here.
         if (!(await isTailwindStylesheet(root, from))) {
@@ -269,6 +303,22 @@ const tailessPostcss = Object.assign(
             );
           }
           return;
+        }
+
+        // Vite rebuilds a stylesheet when a file it already depends on changes, and it
+        // expands the dir-dependency below once, when the stylesheet is built. A file
+        // created after that is in neither, so its classes wait for some other save. Only
+        // the Vite plugin has the dev server's watcher to follow it.
+        if (options.diagnostics !== "off" && underViteDev(helpers)) {
+          warnOnce(
+            "postcss-under-vite",
+            '[tailess] "tailess/postcss" is running in Vite\'s dev server, which does not ' +
+              "rebuild this stylesheet for a file created after it was built: a variant class in " +
+              "a new file (a story, a page found by import.meta.glob) has no CSS until another " +
+              "source file is saved or the server restarts. Builds are complete either way. " +
+              'Add tailess() from "tailess/vite" to the Vite config\'s plugins (in Storybook, ' +
+              "through viteFinal) and this plugin steps aside for it.",
+          );
         }
 
         const { classes, files, roots, extensions, diagnostics, keys, configures, prefixes } =

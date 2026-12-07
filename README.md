@@ -228,8 +228,11 @@ an Astro, Nuxt or SolidStart config, and a PostCSS config wherever postcss-load-
 looks for one — `package.json` and every `.postcssrc` spelling included. They follow a
 plugin list into a local preset (`plugins: sharedPlugins()` from `./vite.shared`), and a
 PostCSS entry counts only when it is listed, not `false`, and ahead of
-`@tailwindcss/postcss`. `init` edits `vite.config` and `postcss.config` files; for a
-framework's config or a JSON or YAML one it prints the line to add instead.
+`@tailwindcss/postcss`. A Vite project is asked for the Vite plugin even when Tailwind
+comes from its `postcss.config`; one already wired there with `tailess/postcss` passes,
+with a note about [what that misses](#vite). `init` edits `vite.config` and
+`postcss.config` files; for a framework's config or a JSON or YAML one it prints the line
+to add instead.
 
 Or do it by hand — an import and a `plugins` entry in Vite, one entry in PostCSS.
 
@@ -255,6 +258,17 @@ Vue or Svelte `<style>` block, or an inline `<style>` in `index.html`, is handle
 `.css` file — though `tailess check` only reads stylesheet files, so give it one with
 `--css` or it exits `2` with nothing checked.
 
+**Tailwind through PostCSS.** A Vite project that compiles Tailwind with
+`@tailwindcss/postcss` in a `postcss.config` still takes the Vite plugin, alone:
+`plugins: [tailess()]`, with Tailwind left where it is. Vite rebuilds a stylesheet only
+when a file it already depends on changes, so `tailess/postcss` there builds every class
+but misses a variant class in a file created while the dev server runs — a new story, a
+page found by `import.meta.glob` — until another file is saved. The Vite plugin watches
+for those files. A `postcss.config` shared with Next.js can keep `tailess/postcss`: it
+steps aside wherever the Vite plugin has run, and when it runs in Vite's dev server
+without it, it says so once. [`examples/vite-postcss`](https://github.com/user01101111000/tailess/tree/main/examples/vite-postcss)
+is this setup, and CI adds a file nothing imports under its running dev server.
+
 **Storybook** on its Vite builder loads your `vite.config` by itself, so it needs nothing
 more. A package with no Vite config of its own — a design system that builds with tsup —
 adds the two plugins in `.storybook/main.ts`:
@@ -275,6 +289,11 @@ export default {
 [`examples/monorepo`](https://github.com/user01101111000/tailess/tree/main/examples/monorepo)
 does that in its design system, and CI builds that Storybook and edits the package under a
 running one until the stylesheet follows.
+
+With `@storybook/nextjs-vite`, Tailwind comes from the Next.js `postcss.config` instead,
+so `viteFinal` adds the tailess plugin alone — `plugins: [tailess()]` — and
+`tailess/postcss` stays in that config for `next dev`. Without it, a story you create
+while Storybook runs has no variant CSS until another file is saved.
 
 ### Next.js
 
@@ -303,8 +322,8 @@ browser.
 
 ### Other PostCSS setups
 
-The same `postcss.config.*` works for Remix, Astro-with-PostCSS, Nuxt, the PostCSS CLI,
-and anything else in that family — including the array form:
+The same `postcss.config.*` works for webpack's `postcss-loader`, the PostCSS CLI, and
+anything else that runs PostCSS outside Vite — including the array form:
 
 ```js
 module.exports = {
@@ -313,10 +332,12 @@ module.exports = {
 ```
 
 > [!IMPORTANT]
-> **On Vite, use `tailess/vite` — not `tailess/postcss`.** `@tailwindcss/vite` compiles
-> CSS in a `pre` transform, which runs *before* Vite's PostCSS stage, so a PostCSS plugin
-> can never reach it. (If your Vite project gets Tailwind through `postcss.config.*`
-> rather than `@tailwindcss/vite`, then the PostCSS plugin is the right one.)
+> **On Vite, use `tailess/vite` — not `tailess/postcss` — however Tailwind is compiled.**
+> That includes Astro, Nuxt, SvelteKit and every other framework built on Vite.
+> `@tailwindcss/vite` compiles CSS in a `pre` transform, which runs *before* Vite's
+> PostCSS stage, so a PostCSS plugin can never reach it. With `@tailwindcss/postcss` in a
+> `postcss.config` it does, and builds are complete, but the dev server misses a file
+> created while it runs: see [Tailwind through PostCSS](#vite).
 
 That's the whole setup:
 
@@ -2211,9 +2232,16 @@ wildcard case.
 <details>
 <summary><strong>New classes only appear after I restart the dev server</strong></summary>
 
-Update to the latest patch. An `extensions` list written with leading dots or in upper
-case (`[".tsx"]`, `["TSX"]`) used to gate the watcher against a different spelling than
-the scan itself used, so the first build was correct and nothing after it was.
+On Vite, check which plugin runs. With `tailess/postcss` — Tailwind through a
+`postcss.config` — a variant class in a file created while the dev server runs waits for
+another save, because Vite rebuilds a stylesheet only for files it already depends on.
+The plugin says so once in the terminal. Add `tailess/vite`: see
+[Tailwind through PostCSS](#vite).
+
+Otherwise, update to the latest patch. An `extensions` list written with leading dots or
+in upper case (`[".tsx"]`, `["TSX"]`) used to gate the watcher against a different
+spelling than the scan itself used, so the first build was correct and nothing after it
+was.
 
 </details>
 

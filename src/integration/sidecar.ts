@@ -1,7 +1,9 @@
 /// <reference types="node" />
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { buildPrelude, type PreludeOptions } from "./inject.js";
+import { markerProperty } from "../internal/marker.js";
+import { shared } from "../internal/shared.js";
+import { afterStatements, buildPrelude, type PreludeOptions } from "./inject.js";
 
 /**
  * The candidate list lives in a small generated stylesheet that your entry
@@ -69,6 +71,47 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
   }
 }
 
+/**
+ * Every sidecar path a tailess integration in this process writes, as {@link pathKey}s.
+ *
+ * Process-level, so a `vite.config` loading the ES module build and a `postcss.config`
+ * requiring the CommonJS one still see each other's files.
+ */
+const sidecars = shared("tailess.sidecars.1", () => new Set<string>());
+
+/** `path` as one spelling: absolute, and in one case where the file system ignores case. */
+function pathKey(path: string): string {
+  const absolute = resolve(path);
+  return process.platform === "win32" ? absolute.toLowerCase() : absolute;
+}
+
+/**
+ * True when `css` — a stylesheet's own text, as its host handed it to PostCSS — already
+ * carries a tailess candidate list: an `@import` of a sidecar a tailess integration in
+ * this process writes, or the list inlined where that import would be.
+ *
+ * This is how `tailess/postcss` knows `tailess/vite` got to the stylesheet first. Vite
+ * runs PostCSS after every `pre` transform, so a project with both — a `postcss.config`
+ * shared with Next.js, under Storybook's `nextjs-vite` — reaches the PostCSS plugin with
+ * the Vite plugin's injection already in the text. Read from the text, not the tree:
+ * Vite's own `postcss-import` has inlined the sidecar by then, and once Tailwind has
+ * compiled, its output attributes those rules to the entry. The text is also what this
+ * run was handed, so no state from an earlier run, or an earlier config, can answer.
+ */
+export function carriesList(css: string, from: string | undefined): boolean {
+  const head = afterStatements(css);
+  let at = head;
+  while (at < css.length && /\s/.test(css[at] as string)) at += 1;
+  // tailess's own inline form, which no stylesheet is written with by hand.
+  if (css.startsWith(`:root{${markerProperty}:1`, at)) return true;
+  if (from === undefined || sidecars.size === 0) return false;
+  const base = dirname(from);
+  for (const match of css.slice(0, head).matchAll(/@import\s+(?:url\(\s*)?(["'])(.+?)\1/gi)) {
+    if (sidecars.has(pathKey(resolve(base, match[2] as string)))) return true;
+  }
+  return false;
+}
+
 let serial = 0;
 
 /**
@@ -104,6 +147,7 @@ export async function writeAtomically(path: string, text: string): Promise<void>
  */
 export function createSidecar(cacheDir: string, scope?: string): Sidecar {
   const path = join(resolve(cacheDir), "tailess", ...(scope ? [scope] : []), "tailess.css");
+  sidecars.add(pathKey(path));
 
   /**
    * Refreshes are serialized. Both integrations can ask for one from several

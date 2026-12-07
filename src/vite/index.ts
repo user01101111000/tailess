@@ -116,6 +116,10 @@ function within(path: string, base: string): boolean {
  * Note this is a real Vite plugin rather than the PostCSS one — with
  * `@tailwindcss/vite`, Tailwind compiles CSS in an `enforce: "pre"` transform,
  * which is *before* Vite's PostCSS stage, so a PostCSS plugin can never reach it.
+ * It is the one to use when a Vite project gets Tailwind from `postcss.config` too:
+ * Vite rebuilds a stylesheet only for files it already depends on, so only a plugin
+ * with the dev server's watcher follows a file created while it runs. A
+ * `tailess/postcss` beside it, in a config shared with Next.js, steps aside.
  */
 // Exported only as the default, exactly like `tailess/postcss`, so the CJS build is
 // `module.exports = tailess` — a `vite.config.cjs` doing `require("tailess/vite")`

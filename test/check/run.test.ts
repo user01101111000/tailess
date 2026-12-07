@@ -1360,6 +1360,42 @@ describe("the unwired-plugin guess", () => {
     expect(output).toContain("may not be running");
   });
 
+  it("passes a Vite project wired through the PostCSS config it gets Tailwind from", async () => {
+    // Every build there has its classes; what it misses is a new file in dev, which is
+    // doctor's to say. Failing the gate over it would fail a working build.
+    await writeFile(
+      join(dir, "vite.config.ts"),
+      `import { defineConfig } from "vite";\nexport default defineConfig({ plugins: [] });\n`,
+    );
+    await writeFile(
+      join(dir, "postcss.config.mjs"),
+      `export default { plugins: { "tailess/postcss": {}, "@tailwindcss/postcss": {} } };\n`,
+    );
+    await writeFile(join(dir, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";`);
+
+    const { code, output } = await check({ strict: true });
+    expect(code).toBe(0);
+    expect(output).not.toContain("may not be running");
+  });
+
+  it("still catches one whose PostCSS config lists tailess after Tailwind", async () => {
+    await writeFile(
+      join(dir, "vite.config.ts"),
+      `import { defineConfig } from "vite";\nexport default defineConfig({ plugins: [] });\n`,
+    );
+    await writeFile(
+      join(dir, "postcss.config.mjs"),
+      `export default { plugins: { "@tailwindcss/postcss": {}, "tailess/postcss": {} } };\n`,
+    );
+    await writeFile(join(dir, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";`);
+
+    const { code, output } = await check({ strict: true });
+    expect(code).toBe(1);
+    expect(output).toContain("may not be running");
+  });
+
   it("does not claim to have checked anything on that path", async () => {
     // Nothing is compiled before this returns, so `checked: N` told a consumer reading it
     // that a verification had happened.

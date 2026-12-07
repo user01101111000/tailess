@@ -531,11 +531,15 @@ jobs:
     # And a host with no PostCSS chain: examples/tailwind-cli, Tailwind's own CLI beside
     # `tailess emit --watch`. Before --watch, a class written after the first emit never
     # reached the stylesheet there; its probe reads the output file, since nothing serves it.
+    #
+    # And Vite with Tailwind through postcss.config: examples/vite-postcss. With
+    # `tailess/postcss` there, which the README used to advise, a class in a file nothing
+    # imports never reached the dev server's stylesheet; the probe's new-file step is that.
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        example: [sveltekit, nuxt, react-router, astro, monorepo, tailwind-cli]
+        example: [sveltekit, nuxt, react-router, astro, monorepo, tailwind-cli, vite-postcss]
     steps:
       - uses: actions/checkout@v7
 

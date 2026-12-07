@@ -572,7 +572,8 @@ async function pluginLooksUnwired(cwd: string, roots: readonly string[]): Promis
     const host = await findHost(dir);
     if (host.kind === "unknown") continue;
     const { state } = await readWiring(host);
-    if (state === "wired" || state === "unknown") return false;
+    // "postcss": a Vite project wired through its PostCSS config, which builds every class.
+    if (state === "wired" || state === "unknown" || state === "postcss") return false;
     // A config that builds its plugin list somewhere else — `import base from
     // "./vite.base.js"`, the shape every monorepo and shared preset has — may do it
     // through a package this cannot read, and concluding "unwired" there failed a

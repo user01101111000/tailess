@@ -21,15 +21,25 @@ import { jsonResult } from "./result.js";
  * How this project gets Tailwind, which decides which plugin it needs.
  *
  * `framework` is set for a config that runs Vite itself — `astro.config`, `nuxt.config`,
- * SolidStart's `app.config` — with the Vite plugins under its `vite` key. `data` is set
- * for a PostCSS config that is JSON or YAML rather than code (`.postcssrc`, the
- * `package.json` key), whose `source` is then that config as JSON: something to read,
- * never to edit.
+ * SolidStart's `app.config` — with the Vite plugins under its `vite` key. `postcss` is set
+ * for a Vite project that compiles Tailwind through PostCSS rather than `@tailwindcss/vite`:
+ * the PostCSS config that does it, which is the Vite config itself when its own
+ * `css.postcss` lists the plugins. `data` is set for a PostCSS config that is JSON or YAML
+ * rather than code (`.postcssrc`, the `package.json` key), whose `source` is then that
+ * config as JSON: something to read, never to edit.
  */
 export type Host =
-  | { kind: "vite"; file: string; source: string; framework?: string }
-  | { kind: "postcss"; file: string; source: string; data?: "json" | "yaml" | "package.json" }
+  | { kind: "vite"; file: string; source: string; framework?: string; postcss?: PostcssHost }
+  | PostcssHost
   | { kind: "unknown" };
+
+/** A PostCSS config; see {@link Host}. */
+export type PostcssHost = {
+  kind: "postcss";
+  file: string;
+  source: string;
+  data?: "json" | "yaml" | "package.json";
+};
 
 const viteConfig = /^vite\.config\.[cm]?[jt]s$/;
 /** Configs that run Vite themselves, read like a Vite config for the plugin they need. */
@@ -238,19 +248,17 @@ export function wired(text: string, kind?: "vite" | "postcss"): boolean {
 }
 
 /**
- * Which plugin `text`, a config file called `name`, has to wire — `undefined` for either.
+ * Which plugin a config file called `name` has to wire, or `undefined` for a name that
+ * is neither kind.
  *
- * A Vite config that loads `@tailwindcss/postcss` rather than `@tailwindcss/vite` runs
- * Tailwind through PostCSS, where `tailess/postcss` is the right plugin. One that loads
- * `@tailwindcss/vite` needs the Vite plugin, and `tailess/postcss` in its `css.postcss`
- * cannot work — the README's own warning, which reading either plugin as wiring passed.
+ * A Vite config needs the Vite plugin however Tailwind is compiled. With
+ * `@tailwindcss/vite`, `tailess/postcss` in its `css.postcss` cannot work at all — the
+ * README's own warning, which reading either plugin as wiring passed. With
+ * `@tailwindcss/postcss`, it builds every class but misses a file created while the dev
+ * server runs; {@link readWiring} reports that as a state of its own.
  */
-export function pluginFor(name: string, text: string): "vite" | "postcss" | undefined {
-  if (viteConfig.test(name) || frameworkConfig.test(name)) {
-    const postcssOnly =
-      mentions(text, "@tailwindcss/postcss") && !mentions(text, "@tailwindcss/vite");
-    return postcssOnly ? undefined : "vite";
-  }
+export function pluginFor(name: string): "vite" | "postcss" | undefined {
+  if (viteConfig.test(name) || frameworkConfig.test(name)) return "vite";
   if (postcssConfig.test(name) || postcssData.test(name) || name === "package.json") {
     return "postcss";
   }
@@ -258,12 +266,34 @@ export function pluginFor(name: string, text: string): "vite" | "postcss" | unde
 }
 
 /**
+ * The PostCSS config a Vite project compiles Tailwind through, or `undefined` when it
+ * uses `@tailwindcss/vite` — or nothing this can see.
+ *
+ * `postcss` is the project's own PostCSS config, when it has one. A Vite config that lists
+ * the plugins in its own `css.postcss` answers for itself; Vite then reads no other.
+ */
+function tailwindThroughPostcss(
+  host: { file: string; source: string },
+  postcss: PostcssHost | undefined,
+): PostcssHost | undefined {
+  if (mentions(host.source, "@tailwindcss/vite")) return undefined;
+  if (mentions(host.source, "@tailwindcss/postcss")) {
+    return { kind: "postcss", file: host.file, source: host.source };
+  }
+  return postcss !== undefined && mentions(postcss.source, "@tailwindcss/postcss")
+    ? postcss
+    : undefined;
+}
+
+/**
  * Which integration this project needs.
  *
- * A `vite.config` means `@tailwindcss/vite`, and the Vite plugin. A `postcss.config`
- * means the PostCSS one — including Next.js, which is the most common case of all and
- * has no Vite config to find. When both exist, Vite wins: a Vite project with a
- * `postcss.config` still compiles its CSS through Vite.
+ * A `vite.config` means the Vite plugin, and a `postcss.config` the PostCSS one —
+ * including Next.js, which is the most common case of all and has no Vite config to find.
+ * When both exist, Vite wins: a Vite project with a `postcss.config` still compiles its
+ * CSS through Vite, and only the Vite plugin follows a file created while its dev server
+ * runs. When that `postcss.config` is where Tailwind comes from, it rides along as
+ * `postcss`, so a `tailess/postcss` already wired there is read as what it is.
  */
 export async function findHost(cwd: string): Promise<Host> {
   const present = new Set(await readdir(cwd).catch(() => [] as string[]));
@@ -272,22 +302,16 @@ export async function findHost(cwd: string): Promise<Host> {
     source: await readFile(join(cwd, name), "utf8").catch(() => ""),
   });
   const postcss = await findPostcss(cwd, present);
+  const withPostcss = <T extends { file: string; source: string }>(host: T) => {
+    const through = tailwindThroughPostcss(host, postcss);
+    return through ? { ...host, postcss: through } : host;
+  };
 
   // Vite's order, not the directory's: with a stale `vite.config.cjs` beside the
   // `vite.config.ts` Vite loads, reading the first name `readdir` returned answered for
   // the wrong file.
   const vite = viteNames.find((name) => present.has(name));
-  if (vite) {
-    const host = { kind: "vite" as const, ...(await read(vite)) };
-    // A Vite project can compile Tailwind through PostCSS instead, and the README calls
-    // `tailess/postcss` the right plugin there — so asking for `tailess()` in the Vite
-    // config failed a working build and `init` then added a redundant plugin.
-    const viaPostcss =
-      postcss !== undefined &&
-      !mentions(host.source, "@tailwindcss/vite") &&
-      mentions(postcss.source, "@tailwindcss/postcss");
-    return viaPostcss ? postcss : host;
-  }
+  if (vite) return withPostcss({ kind: "vite" as const, ...(await read(vite)) });
 
   for (const [framework, stem] of frameworks) {
     const name = viteNames
@@ -297,7 +321,7 @@ export async function findHost(cwd: string): Promise<Host> {
     const host = { kind: "vite" as const, framework, ...(await read(name)) };
     // `app.config` is SolidStart's only when it says so; Nuxt uses the name for something else.
     if (framework === "SolidStart" && !/@solidjs\/start|vinxi/.test(host.source)) continue;
-    return host;
+    return withPostcss(host);
   }
 
   return postcss ?? { kind: "unknown" };
@@ -518,7 +542,7 @@ export function planEdit(host: Host): Edit | null {
   if ((host.kind === "vite" && host.framework) || (host.kind === "postcss" && host.data)) {
     return null;
   }
-  const kind = pluginFor(basename(host.file), host.source);
+  const kind = pluginFor(basename(host.file));
   if (kind !== host.kind || wiring(host.source, kind) !== "unwired") return null;
 
   const masked = maskLiterals(host.source);
@@ -827,14 +851,55 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
     });
   }
 
+  const through = reading.through ? { through: where(reading.through) } : {};
+
+  if (state === "postcss") {
+    // Every build has its classes, so failing this failed a working build: the reason a
+    // Vite project wired this way used to be read as a PostCSS one. What it misses is a
+    // file created while the dev server runs, which only the Vite plugin follows.
+    const runs = where(reading.via ?? reading.through ?? host.file);
+    const plan = planEdit(host);
+    say(
+      `[tailess] ${runs} runs "tailess/postcss", so every build has its classes. Vite's dev ` +
+        "server, though, does not rebuild the stylesheet for a file created after it was " +
+        "built: a variant class in a new file has no CSS until another source file is saved. " +
+        `The Vite plugin in ${where(host.file)} follows new files too, and "tailess/postcss" ` +
+        "then steps aside.",
+      true,
+    );
+    say(
+      plan
+        ? "\nRun `npx tailess init` to add it, or add it by hand:"
+        : "\nThis config is not one `tailess init` can edit safely. Add it by hand:",
+      true,
+    );
+    say(`\n${handEdit(host)}`, true);
+    return done(0, {
+      host: host.kind,
+      file: where(host.file),
+      wired: true,
+      via: runs,
+      ...through,
+      newFiles: false,
+      fixable: plan !== null,
+      ...extra,
+    });
+  }
+
   if (state === "unknown") {
     // A plugin list built in a shared preset is the shape every monorepo has, and failing
     // it failed a working build — `check` abstains on the same shape. This says what it
     // could not read, rather than guessing either way.
     say(
-      `[tailess] ${where(host.file)} does not call the plugin itself, and imports ` +
-        `${reading.unread}, which doctor could not read. If that adds it, nothing is wrong; ` +
-        "if it does not, no variant class on the page has CSS behind it:",
+      reading.through
+        ? `[tailess] ${where(host.file)} does not call the plugin, and ` +
+            `${where(reading.through)}, where Tailwind comes from, imports ${reading.unread}, ` +
+            'which doctor could not read. If that adds "tailess/postcss", every build has its ' +
+            "classes but a file created while the dev server runs does not; if it does not, " +
+            "no variant class on the page has CSS behind it. The Vite plugin covers both:"
+        : `[tailess] ${where(host.file)} does not call the plugin itself, and imports ` +
+            `${reading.unread}, which doctor could not read. If that adds it, nothing is ` +
+            "wrong; if it does not, no variant class on the page has CSS behind it:",
       true,
     );
     say(`\n${handEdit(host)}`, true);
@@ -843,6 +908,7 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
       file: where(host.file),
       wired: null,
       unread: reading.unread,
+      ...through,
       ...extra,
     });
   }
@@ -850,11 +916,17 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
   if (state === "misordered") {
     // The ordering rule is the one this command prints for an unwired config, so passing
     // a config that breaks it contradicted its own advice — and the build only says so in
-    // a log line nobody reads.
+    // a log line nobody reads. On Vite the plugin that fixes it is the Vite one, which
+    // runs before PostCSS, so the order stops mattering — and `init` can write that.
+    const plan = reading.through ? planEdit(host) : null;
     say(
-      `[tailess] ${where(host.file)} lists "tailess/postcss" after "@tailwindcss/postcss", ` +
-        "so Tailwind reads the candidate list before tailess has written it and no variant " +
-        "class on the page has CSS behind it. Move it first:",
+      `[tailess] ${where(reading.through ?? host.file)} lists "tailess/postcss" after ` +
+        '"@tailwindcss/postcss", so Tailwind reads the candidate list before tailess has ' +
+        "written it and no variant class on the page has CSS behind it. " +
+        (reading.through
+          ? `Add the Vite plugin to ${where(host.file)} instead: it runs before PostCSS, so the ` +
+            "order stops mattering, and it follows new files in dev as well:"
+          : "Move it first:"),
       true,
     );
     say(`\n${handEdit(host)}`, true);
@@ -862,8 +934,9 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
       host: host.kind,
       file: where(host.file),
       wired: false,
+      ...through,
       order: "tailwind-first",
-      fixable: false,
+      fixable: plan !== null,
     });
   }
 
@@ -892,11 +965,21 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
 
 /** What {@link readWiring} found, and — when it followed an import — where. */
 export interface Reading {
-  state: Wiring | "unknown";
+  /**
+   * `"postcss"`: a Vite project that does not call `tailess/vite`, but gets Tailwind from
+   * a PostCSS config that wires `tailess/postcss` ahead of it. Every build has its
+   * classes; a file created while the dev server runs does not, until another is saved.
+   */
+  state: Wiring | "unknown" | "postcss";
   /** The local module the plugin was found in, when not the config itself. */
   via?: string;
   /** The first local import that could not be read, when that left it undecided. */
   unread?: string;
+  /**
+   * The PostCSS config a Vite project gets Tailwind from, when the answer came from
+   * there: `"postcss"`, or `"misordered"` and `"unknown"` about `tailess/postcss` in it.
+   */
+  through?: string;
   /** Every source read, for questions about the whole config. */
   sources: string[];
 }
@@ -937,9 +1020,29 @@ async function resolveLocal(from: string, specifier: string): Promise<string | u
  * a working build, failed, and `init` then registered the plugin a second time. A local
  * module that does not wire it either leaves the answer "unwired"; one that cannot be
  * found or read leaves it "unknown", which `doctor` says rather than guessing at.
+ *
+ * A Vite project that gets Tailwind from PostCSS needs the Vite plugin too, but one wired
+ * with `tailess/postcss` — the README's advice until that missed new files — builds every
+ * class. When the Vite config does not call `tailess()`, the PostCSS config is read for
+ * that, and a wired one answers `"postcss"` rather than failing a working build.
  */
 export async function readWiring(host: Exclude<Host, { kind: "unknown" }>): Promise<Reading> {
-  const kind = pluginFor(basename(host.file), host.source);
+  const own = await readAs(host, pluginFor(basename(host.file)));
+  if (host.kind !== "vite" || own.state !== "unwired" || host.postcss === undefined) return own;
+  const through = await readAs(host.postcss, "postcss");
+  const sources = [...own.sources, ...through.sources];
+  const at = { through: host.postcss.file, ...(through.via ? { via: through.via } : {}) };
+  if (through.state === "wired") return { state: "postcss", ...at, sources };
+  if (through.state === "misordered") return { state: "misordered", ...at, sources };
+  if (through.state === "unknown") return { ...through, ...at, sources };
+  return { ...own, sources };
+}
+
+/** {@link readWiring} for one config, read as wiring the `kind` plugin. */
+async function readAs(
+  host: Exclude<Host, { kind: "unknown" }>,
+  kind: "vite" | "postcss" | undefined,
+): Promise<Reading> {
   const seen = new Set<string>();
   const read = async (file: string, source: string, depth: number): Promise<Reading> => {
     seen.add(file);
@@ -983,14 +1086,9 @@ function tailwindNote(
   reading: Reading,
   where: (file: string) => string,
 ): string | undefined {
-  if (reading.state === "unknown") return undefined;
-  const wanted =
-    pluginFor(basename(host.file), host.source) === "vite"
-      ? "@tailwindcss/vite"
-      : host.kind === "postcss"
-        ? "@tailwindcss/postcss"
-        : undefined;
-  if (!wanted) return undefined;
+  // A Vite project counts as getting Tailwind from PostCSS only by naming it there.
+  if (reading.state === "unknown" || (host.kind === "vite" && host.postcss)) return undefined;
+  const wanted = host.kind === "vite" ? "@tailwindcss/vite" : "@tailwindcss/postcss";
   if (reading.sources.some((source) => mentions(source, wanted))) return undefined;
   return (
     `[tailess] note: ${where(host.file)} does not load ${wanted} either, so unless another ` +
@@ -1002,15 +1100,15 @@ function tailwindNote(
  * The lines to add by hand, in the shape this config is written in.
  *
  * A PostCSS list of plugin instances takes a call, not the string form: the string is
- * what Next.js reads, and postcss-load-config rejects it.
+ * what Next.js reads, and postcss-load-config rejects it. A Vite project that gets
+ * Tailwind from PostCSS adds `tailess()` alone: `tailwindcss()` there would compile it twice.
  */
 function handEdit(host: Exclude<Host, { kind: "unknown" }>): string {
   const masked = maskLiterals(host.source);
   const cjs = isCommonJs(host.file, masked);
   if (host.kind === "vite") {
-    const plugins = host.framework
-      ? "vite: { plugins: [tailwindcss(), tailess()] }"
-      : "plugins: [tailwindcss(), tailess()]";
+    const list = host.postcss ? "[tailess()]" : "[tailwindcss(), tailess()]";
+    const plugins = host.framework ? `vite: { plugins: ${list} }` : `plugins: ${list}`;
     return cjs
       ? `  const tailess = require("tailess/vite");\n  ${plugins}`
       : `  import tailess from "tailess/vite";\n  ${plugins}`;
@@ -1065,7 +1163,23 @@ export async function runInit(cwd: string, write: boolean, json = false): Promis
     say(`[tailess] ${where(host.file)} already calls the plugin${via}. Nothing to do.`);
     return done(0, { file: where(host.file), wired: true, written: false });
   }
-  if (state === "unknown") {
+  // Whatever stands in the PostCSS config a Vite project gets Tailwind from, its Vite
+  // config does not call `tailess()`, and that is the edit: the Vite plugin runs before
+  // PostCSS and follows new files, and a `tailess/postcss` beside it steps aside.
+  const why =
+    reading.through === undefined
+      ? undefined
+      : state === "postcss"
+        ? `[tailess] ${where(reading.via ?? reading.through)} runs "tailess/postcss", which ` +
+          "builds every class but misses a file created while Vite's dev server runs. " +
+          "The Vite plugin follows those too:"
+        : state === "misordered"
+          ? `[tailess] ${where(reading.through)} lists "tailess/postcss" after ` +
+            '"@tailwindcss/postcss". The Vite plugin runs before PostCSS, whatever the order ' +
+            "there:"
+          : `[tailess] ${where(reading.through)} imports ${reading.unread}, which init could ` +
+            "not read. The Vite plugin is the one to have either way:";
+  if (why === undefined && state === "unknown") {
     say(
       `[tailess] ${where(host.file)} imports ${reading.unread}, which init could not read, ` +
         "so it cannot tell whether the plugin is already there. Nothing was written. " +
@@ -1074,7 +1188,7 @@ export async function runInit(cwd: string, write: boolean, json = false): Promis
     );
     return done(2, { error: "not-editable", file: where(host.file), unread: reading.unread });
   }
-  if (state === "misordered") {
+  if (why === undefined && state === "misordered") {
     say(
       `[tailess] ${where(host.file)} lists "tailess/postcss" after "@tailwindcss/postcss", ` +
         "which is the same as not listing it. Nothing was written: move it first by hand " +
@@ -1111,6 +1225,7 @@ export async function runInit(cwd: string, write: boolean, json = false): Promis
   }
 
   const diff = diffOf(plan);
+  if (why !== undefined) say(why);
   say(`[tailess] ${where(plan.file)}\n\n${diff}\n`);
   if (!write) {
     say("[tailess] nothing written. Re-run with --write to apply it.");

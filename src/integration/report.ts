@@ -17,6 +17,13 @@ export function clearReported(): void {
   reported.clear();
 }
 
+/** Print `message` the first time `key` is reported in this process, and never again. */
+export function warnOnce(key: string, message: string): void {
+  if (reported.has(key)) return;
+  reported.add(key);
+  console.warn(message);
+}
+
 /**
  * Say so when an explicit `content` or `extensions` option matched no files — once per
  * list of roots.
