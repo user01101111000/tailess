@@ -733,6 +733,10 @@ const renamings: [statement: RegExp, specifier: RegExp, verb: string][] = [
   ],
 ];
 const scannedHelpers = new Set<string>(helperNames);
+/** An export list that renames a scanned helper: `export { ss as tw }`, read loosely. */
+const exportRenamesHelper = new RegExp(
+  `\\bexport\\s*\\{[^}]*\\b(?:${helperNames.join("|")})\\s+as\\b`,
+);
 
 /**
  * Report a helper imported under another name.
@@ -785,7 +789,9 @@ function renamedImports(code: string, blank: string, report: (d: Diagnostic) => 
   }
   // `import { ss } from "tailess"; export { ss as tw };` is the same rename as
   // `export { ss as tw } from "tailess"`, made in two statements — and a project's barrel is
-  // written that way as often as the other.
+  // written that way as often as the other. Nearly every file has no such list, and finds
+  // that out in one pass.
+  if (!exportRenamesHelper.test(code)) return;
   const fromPackage = new Map<string, string>();
   for (const m of code.matchAll(importFrom)) {
     if (m[2] !== "tailess") continue;
@@ -929,6 +935,50 @@ const exportAllFrom = /(?:^|;)[ \t]*export\s*\*\s*from\s*["']([^"']+)["']/gm;
 /** `export { a, b }`, handing on what the file itself has in scope. */
 const exportList = /(?:^|;)[ \t]*export\s+(?!type\b)\{([^}]*)\}\s*(?=;|$)/gm;
 
+/**
+ * Every statement that can link a file to a barrel, read loosely and in one pass:
+ * `export * from`, or an import or export list that names a passable helper — with the
+ * module, when a `from` follows. Groups: `*`, then `import`, then the module.
+ *
+ * Only a list with such a name matches at all, so an ordinary file builds no match to throw
+ * away. Matching every list and asking about each afterwards cost a cold scan nearly what
+ * masking did.
+ */
+const linkHint = new RegExp(
+  "\\b(?:export\\s*(\\*)\\s*from\\b|(?:(import)\\b[^;{}]*|export\\s*)" +
+    `\\{[^}]*\\b(?:${[...passable].join("|")})\\b[^}]*\\}(?:\\s*from\\s*["']([^"']*)["'])?)`,
+  "g",
+);
+
+/**
+ * Whether `code` can hand a helper on, or take one from anywhere but the package — tested
+ * on the raw text, before paying to mask it. Most files can do neither: a component that
+ * imports its helpers from "tailess" and ends in `export { Button, buttonVariants }`
+ * included. Masking each of them to find nothing took a cold scan of 2,000 ordinary
+ * components from ~190 ms to ~440 ms.
+ *
+ * The test is looser than the patterns that decide, so a file it lets through is read
+ * properly, and one it turns away had nothing to find — short of a comment wedged inside
+ * one of its statements, which costs only that file its checks.
+ */
+function mayLink(code: string): boolean {
+  let fromPackage = false;
+  let bareList = false;
+  for (const [, all, isImport, module] of code.matchAll(linkHint)) {
+    if (all !== undefined) return true;
+    if (isImport === undefined) {
+      // A re-export can hand on whatever it names; a bare list only what the file imported
+      // from the package, which may come later in the file.
+      if (module !== undefined) return true;
+      bareList = true;
+    } else if (module !== undefined) {
+      if (module !== "tailess") return true;
+      fromPackage = true;
+    }
+  }
+  return fromPackage && bareList;
+}
+
 /** Each entry of an import or export list, as `[name it had, name it gets]`. */
 function entries(list: string): Array<[string, string]> {
   const out: Array<[string, string]> = [];
@@ -947,7 +997,9 @@ function entries(list: string): Array<[string, string]> {
 export function linksOf(source: string, file?: string): Links {
   const links: Links = { fromTailess: [], passes: [], takes: [] };
   const code = source.startsWith("﻿") ? source.slice(1) : source;
-  if ((file !== undefined && proseFile.test(file)) || bundled(code)) return links;
+  if (!mayLink(code) || (file !== undefined && proseFile.test(file)) || bundled(code)) {
+    return links;
+  }
   const masked = maskLiterals(code);
   const handed = new Set<string>();
   const fromPackage = new Map<string, string>();

@@ -1058,6 +1058,30 @@ describe("what a file hands on, and takes, from tailess", () => {
     expect(linksOf(`export { ss } from "tailess";`, "README.md").fromTailess).toEqual([]);
     expect(linksOf(`// export { ss } from "tailess";`).fromTailess).toEqual([]);
     expect(linksOf(`/* import { cn } from "./utils"; */`).takes).toEqual([]);
+    // At the start of a line, inside a comment: what the raw text shows is not code.
+    expect(linksOf(`/*\nimport { on } from "./utils";\n*/`).takes).toEqual([]);
+  });
+
+  it("reads each form however it is laid out, and in whatever order", () => {
+    // Imports are hoisted, so the list can hand on what an import below it brings in.
+    expect(linksOf(`export { ss };\nimport { ss } from "tailess";`).fromTailess).toEqual(["ss"]);
+    expect(linksOf(`import {\n  Button,\n  on,\n} from "@/lib/utils";`).takes).toEqual([
+      { from: "@/lib/utils", names: [{ imported: "on", local: "on" }] },
+    ]);
+    expect(linksOf(`import React, { ss } from "@/lib/utils";`).takes).toHaveLength(1);
+    expect(linksOf(`export {\n  ss,\n} from "./utils";`).passes).toEqual([
+      { from: "./utils", names: ["ss"] },
+    ]);
+  });
+
+  it("finds nothing in a file that hands on and takes none of the helpers", () => {
+    const none = { fromTailess: [], passes: [], takes: [] };
+    // A shadcn/ui component, and one that imports its helpers from the package itself.
+    expect(
+      linksOf(`import { cn } from "@/lib/utils";\nexport { Button, buttonVariants };`),
+    ).toEqual(none);
+    expect(linksOf(`import { ss } from "tailess";\nexport const a = ss("p-4");`)).toEqual(none);
+    expect(linksOf(`import type { on } from "./events";`)).toEqual(none);
   });
 });
 
