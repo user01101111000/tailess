@@ -1,5 +1,5 @@
-import { writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { type FSWatcher, type Stats, watch, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,8 +8,20 @@ import { normalizeExtensions, skippedEverywhere } from "../../src/extract/collec
 
 /**
  * What `tailess emit --watch` listens to. `run.test.ts` covers the file it keeps; these cover
- * the noise it must not turn into rescans, and the directories it must not watch at all.
+ * the noise it must not turn into rescans, and the directories it must not watch at all — and,
+ * on a clock the test moves, how a burst of events becomes one rescan.
  */
+
+// Pass-throughs to the real `watch` and `stat`. Only the settling tests at the end stand in
+// for them, and they hand both back.
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, watch: vi.fn(actual.watch) };
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, stat: vi.fn(actual.stat) };
+});
 
 let dir = "";
 let watching: SourceWatch | undefined;
@@ -26,8 +38,8 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-async function start(): Promise<void> {
-  watching = await watchSources([dir], skippedEverywhere(), normalizeExtensions(), async () => {
+async function start(root = dir): Promise<void> {
+  watching = await watchSources([root], skippedEverywhere(), normalizeExtensions(), async () => {
     calls += 1;
   });
 }
@@ -133,15 +145,80 @@ describe("the source watch behind emit --watch", () => {
     said.mockRestore();
   });
 
-  it("settles a burst of saves into one rescan", async () => {
+  it("settles a burst of saves on disk, rather than rescanning for each", async () => {
     await mkdir(join(dir, "src"), { recursive: true });
     await start();
+    // macOS reports late, so the folder made just before the start can still be heard
+    // after it. What is measured is what the burst causes, from a settled count.
+    const before = await settled();
     // Synchronous, so the five land together: written with awaits between them, a loaded
     // runner spaced them past the settling time, and each one was a burst of its own.
     for (let i = 0; i < 5; i += 1) {
       writeFileSync(join(dir, "src", "a.tsx"), `ss({ md: "p-${i}" })`);
     }
-    await until(() => calls > 0);
-    expect(await settled()).toBe(1);
+    await until(() => calls > before);
+    // Not one: how many rescans a burst on disk becomes is the platform's to say. macOS hands
+    // a burst over in two parts, the first event at once and the rest 50 ms later. That is
+    // the settling time itself, so the second part can land after the rescan the first
+    // started, and be one of its own. One rescan a burst is pinned below, on a clock the test
+    // moves. What a real disk adds is that the saves arrive, and the count settles short of
+    // a rescan a save.
+    expect((await settled()) - before).toBeLessThan(5);
+  });
+});
+
+describe("how the source watch settles a burst", () => {
+  // The test hands each event over and moves the clock itself, and the stat each rescan
+  // starts with answers at once: a rescan that read the disk would end when the disk did,
+  // and the count would be the runner's again. Here it is the settling rule's alone.
+  let hear: (name: string) => void = () => {};
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // The root is a file, so its folder is watched as it is: no walk, no read of the disk.
+    vi.mocked(stat).mockResolvedValue({ isDirectory: () => false } as Stats);
+    vi.mocked(watch).mockImplementation((_dir, listener) => {
+      hear = (name) => listener?.("change", name);
+      return { on: () => {}, close: () => {} } as unknown as FSWatcher;
+    });
+  });
+
+  afterEach(async () => {
+    await watching?.close();
+    watching = undefined;
+    vi.mocked(stat).mockReset();
+    vi.mocked(watch).mockReset();
+    vi.useRealTimers();
+  });
+
+  /** A save every 10 ms for `ms`, letting each rescan the clock starts run to its end. */
+  async function saves(ms: number): Promise<void> {
+    for (let t = 0; t < ms; t += 10) {
+      hear("a.tsx");
+      await vi.advanceTimersByTimeAsync(10);
+    }
+  }
+
+  it("rescans once for five saves inside the settling time, 50 ms after the last", async () => {
+    await start(join(dir, "a.tsx"));
+    await saves(50);
+    // The last save was at 40 ms.
+    await vi.advanceTimersByTimeAsync(39);
+    expect(calls).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toBe(1);
+  });
+
+  it("still rescans while the saves keep coming, half a second in", async () => {
+    // Windows reports a removed folder to its own watch as fast as it can. Each report put
+    // the rescan off again, so the rescan that would have dropped that watch never ran.
+    await start(join(dir, "a.tsx"));
+    await saves(500);
+    expect(calls).toBe(0);
+    // Half a second in, a save no longer puts it off: the rescan pending runs, saves or not.
+    await saves(50);
+    expect(calls).toBe(1);
   });
 });
