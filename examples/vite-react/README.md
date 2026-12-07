@@ -53,8 +53,10 @@ Three more, the first two of which should fail the build:
 - Add `import { ss as tw } from "tailess"` to `src/App.styles.ts` and call
   `tw({ md: "p-4" })`. The scanner finds calls by identifier, so the rename removes every
   class that call builds.
-- Change `src/app.css` to `@import "tailwindcss" prefix(tw);`. Every runtime-built class
-  becomes the wrong name at once.
+- Change `src/app.css` to `@import "tailwindcss" prefix(tw);`. Nothing hands tailess the
+  same prefix, so every class it builds puts the variant in front of it — `md:tw:p-4`,
+  which no rule matches. A prefixed project calls `configure({ prefix: "tw" })` and writes
+  `tw:` on every class.
 - In `src/ui/Button.tsx`, hand the recipe a bucket map:
   `button({ tone, size }, { xl: "px-10" })`. TypeScript refuses it, which is the point —
   the class would be built at a call site the scanner has no reason to look at, and land

@@ -1,5 +1,6 @@
 import { twMerge } from "tailwind-merge";
 import { isDev } from "./env.js";
+import { prefixFirst } from "./tailwind-prefix.js";
 
 /**
  * The two things a project may need to change about how tailess behaves at runtime.
@@ -41,6 +42,18 @@ export interface TailessSettings {
    * needs.
    */
   keys: readonly string[];
+  /**
+   * The prefix your CSS imports Tailwind with — `@import "tailwindcss" prefix(tw)` is
+   * `prefix: "tw"`. Defaults to none.
+   *
+   * With a prefix, Tailwind generates a rule only for a class that starts with it:
+   * `tw:md:p-4` works and `md:tw:p-4` does not. You write every class `tw:…` already;
+   * this is what puts the variants tailess adds after the prefix rather than in front.
+   *
+   * Write it as a string literal, the way the CSS spells it. The build reads it from the
+   * call to enumerate the same classes, and says so if it cannot find it.
+   */
+  prefix: string;
 }
 
 /**
@@ -78,6 +91,7 @@ if (!store[slot]) {
   store[slot] = {
     merge: twMerge,
     keys: [],
+    prefix: "",
     onWarn: (message) => {
       console.warn(message);
     },
@@ -86,19 +100,36 @@ if (!store[slot]) {
 const settings = store[slot] as TailessSettings;
 
 /**
- * The shared object, with what `configure()` records beside the settings: whether it set
- * a merge or keys. Not a setting — `ConfigureOptions` is built from `TailessSettings` and
- * must not offer it — and optional, so an object an older copy created reads as unset.
+ * The shared object, with what `configure()` records beside the settings: whether it was
+ * called with a merge, keys or a prefix, and what puts that prefix first. Not settings —
+ * `ConfigureOptions` is built from `TailessSettings` and must not offer them — and
+ * optional, so an object an older copy created reads as unset.
+ *
+ * `lead` is `prefixFirst` bound to the prefix. A function rather than the prefix itself
+ * so the code that moves it is loaded with `configure`, which a project with a prefix
+ * calls anyway, rather than with `ss` and `cn`, which every project loads.
  */
-type Shared = TailessSettings & { configured?: true };
+type Shared = TailessSettings & {
+  configured?: true;
+  lead?: ((cls: string) => string) | undefined;
+};
 
 /**
- * True once `configure()` has set a merge or keys in this JavaScript environment. A page
- * rendered on a server needs that call on both sides, and the browser check in `rules.ts`
- * reads this to tell whether its side ever made it.
+ * True once `configure()` has been called with a merge, keys or a prefix in this
+ * JavaScript environment. A page rendered on a server needs that call on both sides, and
+ * the browser check in `rules.ts` reads this to tell whether its side ever made it.
  */
 export function configured(): boolean {
   return (settings as Shared).configured === true;
+}
+
+/**
+ * What puts the prefix Tailwind is imported with first in a class `withPrefix` built, or
+ * `undefined` with no prefix — which is also how a shared object an older copy of this
+ * module created reads.
+ */
+export function prefixLead(): ((cls: string) => string) | undefined {
+  return (settings as Shared).lead;
 }
 
 /**
@@ -114,7 +145,8 @@ export type ConfigureOptions = {
 };
 
 /**
- * Change how tailess merges classes, or where its warnings go.
+ * Change how tailess merges classes, the keys your CSS adds, the prefix it imports
+ * Tailwind with, or where warnings go.
  *
  * Call it once, before anything renders — module scope of your entry file. Only the
  * keys given are changed.
@@ -135,7 +167,14 @@ export type ConfigureOptions = {
 export function configure(next: ConfigureOptions): void {
   if (next.merge) settings.merge = next.merge;
   if (next.keys) settings.keys = next.keys;
-  if (next.merge || next.keys) (settings as Shared).configured = true;
+  const prefix = next.prefix;
+  if (prefix !== undefined) {
+    settings.prefix = prefix;
+    (settings as Shared).lead = prefix ? (cls) => prefixFirst(cls, prefix) : undefined;
+  }
+  // The keys the build looks for in the call, whatever they hold: `merge: ci ? x :
+  // undefined` and `prefix: env.PREFIX` are that call even where the value is empty.
+  if ("merge" in next || "keys" in next || "prefix" in next) (settings as Shared).configured = true;
   if (next.onWarn) {
     settings.onWarn = next.onWarn;
     // Changing where warnings go is exactly the moment the dedup history stops meaning
@@ -145,6 +184,12 @@ export function configure(next: ConfigureOptions): void {
     // the assertion looks like it holds. The same trap makes the fatal-in-CI mode miss
     // every repeat of a value it has already seen.
     resetWarnings();
+  }
+  // After `onWarn`, so a call that sets both says it through the new one. Tailwind fails
+  // the build on any prefix but lowercase letters, so no rule can start with this one:
+  // `"tw:"` and the v3 spelling `"tw-"` are the likely ones.
+  if (isDev && prefix && !/^[a-z]+$/.test(prefix)) {
+    warn(`[tailess] configure({ prefix: "${prefix}" }): prefix(tw) is { prefix: "tw" }.`);
   }
 }
 

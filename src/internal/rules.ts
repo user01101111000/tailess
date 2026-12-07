@@ -133,13 +133,14 @@ function readSheets(marker: string, fetchedOne: () => void): Set<string>[] | und
  * variant class that has been on it without a rule for {@link settle} milliseconds.
  *
  * And once, first: whether the `configure()` the build saw ran here too. The build marks
- * an app that calls it with a merge or keys beside the marker (`marker.ts`); this runs
- * after the page has loaded and rendered, so a call that has not run by now did not run
- * before the render it was for. Called only on the server — a root layout alone — it
- * leaves this side merging with the defaults and blind to the keys, and React's
- * hydration error is all anyone saw of that. It is asked only once `built` says this
- * browser built a class, and again at every check until it has: a page whose every class
- * came from the server has nothing here to get wrong.
+ * an app that calls it with a merge, keys or a prefix beside the marker (`marker.ts`);
+ * this runs after the page has loaded and rendered, so a call that has not run by now did
+ * not run before the render it was for. Called only on the server — a root layout alone
+ * — it leaves this side merging with the defaults, blind to the keys and putting variants
+ * in front of the Tailwind prefix, and React's hydration error is all anyone saw of that.
+ * It is asked only once `built` says this browser built a class, and again at every check
+ * until it has: a page whose every class came from the server has nothing here to get
+ * wrong.
  */
 export function watch(
   marker: string,
@@ -155,9 +156,9 @@ export function watch(
     if (!wanted || !built() || configured()) return;
     wanted = false;
     warn(
-      "[tailess] This project calls configure() with a merge or keys, but it has not run in " +
-        "this browser, so ss() and cn() here merge with the defaults and do not know your " +
-        "keys. Where a server rendered the page with your settings, the two differ, and " +
+      "[tailess] This project calls configure() with a merge, keys or a prefix, but it has " +
+        "not run in this browser, so ss() and cn() here run on the defaults. Where a " +
+        "server rendered the page with your settings, the two differ, and " +
         "React reports a hydration mismatch. Import the module that calls configure() in the " +
         "browser too, before anything renders — on Next.js, from instrumentation-client.ts. " +
         "https://github.com/user01101111000/tailess#on-nextjs-and-anywhere-else-that-renders-on-the-server",

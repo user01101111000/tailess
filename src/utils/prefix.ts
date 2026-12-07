@@ -1,6 +1,6 @@
 import { isDev } from "../internal/env.js";
 import { join } from "../internal/join.js";
-import { firstTime, warn } from "../internal/settings.js";
+import { firstTime, prefixLead, warn } from "../internal/settings.js";
 import { verifyIntegration } from "../internal/verify.js";
 import type { ClassValue } from "../types.js";
 
@@ -82,6 +82,10 @@ export function withPrefix(prefix: string, value: ClassValue): string {
 
   if (isDev) warnUnusablePrefix(prefix);
 
+  // With `prefix(tw)` in the CSS, `tw:p-4` under `md` is `tw:md:p-4`: `configure({ prefix })`
+  // sets what moves it there — `prefixFirst`, which the build runs on what it enumerates.
+  const lead = prefixLead();
+
   // Walk the token boundaries rather than splitting: this runs on every prefixed
   // class in a render, and an intermediate array per call is the bulk of its cost.
   let out = "";
@@ -90,7 +94,8 @@ export function withPrefix(prefix: string, value: ClassValue): string {
     // The trailing iteration closes a token that runs to the end of the string.
     if (i === flat.length || isBlank(flat.charCodeAt(i))) {
       if (start !== -1) {
-        const token = `${prefix}:${flat.slice(start, i)}`;
+        let token = `${prefix}:${flat.slice(start, i)}`;
+        if (lead) token = lead(token);
         out = out === "" ? token : `${out} ${token}`;
         start = -1;
       }

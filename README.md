@@ -1044,6 +1044,27 @@ clears it on its own, for a test that asserts on the same warning twice.
 
 **`keys`** is the runtime half of the next section.
 
+**`prefix`** is the one your CSS imports Tailwind with: `@import "tailwindcss" prefix(tw)`
+is `prefix: "tw"`. Tailwind then generates a rule only for a class that *starts* with
+the prefix — `tw:md:p-4` works and `md:tw:p-4` does not. You write every class `tw:…`
+already; this is what puts the variants tailess adds after the prefix rather than in
+front of it:
+
+```ts
+configure({ prefix: "tw" });
+
+ss({ base: "tw:flex", md: "tw:p-4", lg: { hover: "tw:p-6" } });
+// "tw:flex tw:md:p-4 tw:lg:hover:p-6"
+```
+
+Write it as a string literal, the way the CSS spells it: the build reads it off the call
+to enumerate the same classes, and [says so](#build-time-checks) when your CSS has a
+prefix that no call names. A class handed to tailess without the prefix is left as it
+is — Tailwind has no rule for that one either, and `tailess check` names it with the
+spelling that works. `tailwind-merge` needs nothing extra: it resolves `tw:p-2 tw:p-4`
+to `tw:p-4` as it is. A prefix a v3 `@config` file sets takes the same call; the build
+cannot read that file, so there it is `tailess check` that points at the missing call.
+
 The settings are **process-global** — one set, shared by the ES module and CommonJS
 builds when a process loads both — and the last call wins for every render already in
 flight. That is why it belongs at module scope of your entry. Calling it per request —
@@ -1082,12 +1103,12 @@ static pages without calling its `register()`, so a static page would be built w
 defaults.
 
 Miss the browser side and, in development, the browser says so. The build marks an app
-that calls `configure()` with a merge or keys, and a page where that call never ran
-prints:
+that calls `configure()` with a merge, keys or a prefix, and a page where that call never
+ran prints:
 
 ```txt
-[tailess] This project calls configure() with a merge or keys, but it has not run in this
-browser, so ss() and cn() here merge with the defaults and do not know your keys. …
+[tailess] This project calls configure() with a merge, keys or a prefix, but it has not
+run in this browser, so ss() and cn() here run on the defaults. …
 ```
 
 The scanner reads the call off `configure({ … })` itself, imported from `"tailess"`. A
@@ -1682,8 +1703,8 @@ no class name can carry — a `supports` query, a `has`/`inside` selector, an `n
 position — a helper imported under another name, an `ss` map handed to a helper
 that takes a flat class value, a prefixed bucket whose value the scanner cannot read, a
 prefixed class whose `{`, `}` or `\` cannot be handed to Tailwind, CSS that moves the
-variants out from under the keys, and CSS that imports Tailwind with a `prefix(…)`.
-Each is a class that cannot work — nothing is reported for code that merely looks
+variants out from under the keys, and CSS that imports Tailwind with a `prefix(…)` no
+`configure({ prefix })` names. Each is a class that cannot work — nothing is reported for code that merely looks
 unusual, and a later argument overriding an earlier one is never flagged, since that is
 the point of passing `className` last.
 The source checks speak only about calls that are really tailess's: a bare call under a
@@ -1766,11 +1787,14 @@ ss({ md: on("hover", "underline") })      // ✅ this way round — "md:hover:un
 on("hover", { base: "underline" })        // ❌ "hover:base"
 ```
 
-**A Tailwind `prefix(…)`** is the one failure that is total rather than local.
-`@import "tailwindcss" prefix(tw)` makes the working class `tw:hover:underline`, and
-tailess builds `hover:underline` — so nothing on the page has styles. tailess does not
-support a Tailwind prefix; the check exists so you find that out from your build rather
-than from a blank screen.
+**A Tailwind `prefix(…)` nothing configures** is the one failure that is total rather
+than local. `@import "tailwindcss" prefix(tw)` gives a rule only to a class that starts
+with the prefix, so `ss({ md: "tw:p-4" })` has to build `tw:md:p-4`. Without
+[`configure({ prefix: "tw" })`](#configure--the-two-things-that-depend-on-your-project)
+it builds `md:tw:p-4`, and so does every other call — nothing tailess builds has styles.
+The check compares the prefix your CSS imports Tailwind with against the ones the
+source passes to `configure()`, written as a string, so you find that out from your
+build rather than from a blank screen.
 
 The theme check is the other one that reads your **CSS** rather than your source, and the
 only one anywhere in the list with cases that are *informational* rather than broken. The breakpoint keys are
@@ -1880,8 +1904,8 @@ Every finding names the file it came from, and `--json` gives a CI job something
 | Exit | Meaning |
 | ---: | --- |
 | `0` | every runtime-built class has a rule — or the scan ran and found no tailess calls |
-| `1` | a class reaches the element with no rule behind it |
-| `2` | nothing could be checked: no entry stylesheet (or none that generates utilities), no files scanned, a Tailwind `prefix()`, or a bad option |
+| `1` | a class reaches the element with no rule behind it — every one of them, when the CSS imports Tailwind with a `prefix()` that no `configure({ prefix })` names |
+| `2` | nothing could be checked: no entry stylesheet (or none that generates utilities), no files scanned, or a bad option |
 
 `2` is the one worth wiring an alert to. It means the gate did not run, which in CI looks
 nothing like a failure but proves exactly as much: a `--content` typo, a task runner in

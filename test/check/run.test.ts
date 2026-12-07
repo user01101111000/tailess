@@ -393,16 +393,89 @@ describe("the check itself", () => {
     await expect(check()).rejects.toThrow(/tailwindcss is not installed/);
   });
 
-  it("names a Tailwind prefix instead of reporting every class as broken", async () => {
-    // With prefix(tw) the working class is `tw:md:p-4`, so every candidate fails at
-    // once. Reported class by class that reads as "your theme moved a breakpoint",
-    // which is true only in the sense that everything is wrong.
-    await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4", hover: "underline" })`);
+  it("names a Tailwind prefix nothing configures instead of reporting every class", async () => {
+    // With prefix(tw) the working class is `tw:md:p-4`, and without configure({ prefix })
+    // tailess builds `md:tw:p-4`, so every candidate fails at once. Reported class by
+    // class that reads as "your theme moved a breakpoint", which is true only in the
+    // sense that everything is wrong.
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "tw:p-4", hover: "tw:underline" })`);
     await writeFile(join(dir, "a.css"), `@import "tailwindcss" prefix(tw);`);
     const { code, output } = await check();
-    expect(code).toBe(2);
-    expect(output).toContain('prefix("tw")');
-    expect(output).not.toContain("md:p-4\n");
+    expect(code).toBe(1);
+    expect(output).toContain("prefix(tw)");
+    expect(output).toContain('configure({ prefix: "tw" })');
+    expect(output).not.toContain("md:tw:p-4\n");
+  });
+
+  it("checks a project that imports Tailwind with a prefix and configures it", async () => {
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { configure, ss } from "tailess";\nconfigure({ prefix: "tw" });\n` +
+        `ss({ base: "tw:flex", md: "tw:p-4", lg: { hover: "tw:underline" } })`,
+    );
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss" prefix(tw);`);
+    const { code, output } = await check({ json: true });
+    expect(code).toBe(0);
+    expect(JSON.parse(output)).toMatchObject({ checked: 2, broken: [], diagnostics: [] });
+  });
+
+  it("still finds a broken class behind a prefix", async () => {
+    // A prefixed stylesheet resolves `tw:p-4`, never `p-4`. Asked the unprefixed question,
+    // the utility never resolved, so every class dropped out as junk and the gate passed
+    // a theme that removed the breakpoint.
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { configure, ss } from "tailess";\nconfigure({ prefix: "tw" });\n` +
+        `ss({ md: "tw:p-4" })`,
+    );
+    await writeFile(
+      join(dir, "a.css"),
+      `@import "tailwindcss" prefix(tw);\n@theme { --breakpoint-md: initial; }`,
+    );
+    const { code, output } = await check();
+    expect(code).toBe(1);
+    expect(output).toContain("tw:md:p-4");
+    expect(output).toContain('"tw:p-4" resolves on its own');
+    expect(output).toContain("Usually a @theme");
+  });
+
+  it("says a class written without the prefix needs it", async () => {
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { configure, ss } from "tailess";\nconfigure({ prefix: "tw" });\n` +
+        `ss({ md: "p-4", lg: "tw:p-6" })`,
+    );
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss" prefix(tw);`);
+    const { code, output } = await check({ json: true });
+    expect(code).toBe(1);
+    expect(JSON.parse(output).broken).toEqual([
+      { class: "md:p-4", utility: "tw:p-4", files: ["a.tsx"], prefix: "tw" },
+    ]);
+    // Said in the line itself, so the trailer about themes and variants would mislead.
+    const text = await check();
+    expect(text.output).toContain('Put "tw:" in front of the class where the source writes it');
+    expect(text.output).not.toContain("Usually a @theme");
+  });
+
+  it("finds a prefix only a @config file sets, once configure names it", async () => {
+    // A v3 config's `prefix` is honoured by Tailwind v4 and never read here, since it is
+    // JavaScript. The sentinel is offered behind the configured prefix instead.
+    await writeFile(join(dir, "tw.config.cjs"), "module.exports = { prefix: 'tw' };\n");
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";\n@config "./tw.config.cjs";`);
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "tw:p-4" })`);
+    const unnamed = await check({ json: true });
+    expect(unnamed.code).toBe(2);
+    expect(JSON.parse(unnamed.output)).toMatchObject({ error: "no-utilities" });
+
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { configure, ss } from "tailess";\nconfigure({ prefix: "tw" });\n` +
+        `ss({ md: "tw:p-4" })`,
+    );
+    clearCache();
+    const named = await check({ json: true });
+    expect(named.code).toBe(0);
+    expect(JSON.parse(named.output)).toMatchObject({ checked: 1, broken: [] });
   });
 
   it("names the file a broken class came from", async () => {
@@ -467,10 +540,14 @@ describe("the check itself", () => {
     expect(parsed.diagnostics[0]).toMatchObject({ file: "src/Card.tsx" });
     expect(parsed.stylesheets).toEqual(["src/a.css"]);
 
-    // The paths on the exits that are not a report: a refused prefix, and emit's file.
+    // The paths on the exits that are not a report: an unconfigured prefix, and emit's file.
     await writeFile(join(dir, "src", "a.css"), `@import "tailwindcss" prefix(tw);`);
     const prefixed = JSON.parse((await check({ json: true })).output);
-    expect(prefixed).toMatchObject({ error: "unsupported-prefix", stylesheet: "src/a.css" });
+    expect(prefixed).toMatchObject({
+      error: "unconfigured-prefix",
+      prefix: "tw",
+      stylesheet: "src/a.css",
+    });
     vi.restoreAllMocks();
     const out: string[] = [];
     vi.spyOn(console, "log").mockImplementation((m) => void out.push(String(m)));
@@ -674,14 +751,15 @@ describe("a stylesheet that generates no utilities", () => {
     expect(JSON.parse(output)).toMatchObject({ ok: false, code: 2, error: "no-utilities" });
   });
 
-  it("is nothing to check when its prefix hides in an import", async () => {
+  it("names a prefix that hides in an import", async () => {
     // prefix() read off the entry alone missed this one, which the plugin itself warns
-    // about: `hover:underline` has no rule either, only `tw:hover:underline` would.
+    // about, and the gate said only that the entry generates no utilities.
     await app();
     await writeFile(join(dir, "src", "tw.css"), `@import "tailwindcss" prefix(tw);`);
     await writeFile(join(dir, "src", "main.css"), `@import "./tw.css";`);
-    const { code } = await check({ css: join(dir, "src", "main.css") });
-    expect(code).toBe(2);
+    const { code, output } = await check({ css: join(dir, "src", "main.css"), json: true });
+    expect(code).toBe(1);
+    expect(JSON.parse(output)).toMatchObject({ error: "unconfigured-prefix", prefix: "tw" });
   });
 
   it("still passes a split entry whose partials generate the utilities", async () => {

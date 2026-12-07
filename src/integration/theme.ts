@@ -208,7 +208,11 @@ export interface CollectedTheme {
   breakpoints: BreakpointDecl[];
   /** `@custom-variant` names tailess has no key for. */
   variants: string[];
-  /** The prefix Tailwind was imported with, which tailess cannot build classes for. */
+  /**
+   * The prefix Tailwind was imported with, which the project has to hand `configure()`
+   * too. Only `@import … prefix(…)` is read: a v3 `@config` file can set one as well, and
+   * that is JavaScript this never opens.
+   */
   prefix?: string | undefined;
 }
 
@@ -323,6 +327,21 @@ function sameWidth(a: string, b: string): boolean {
 }
 
 /**
+ * What to say about a stylesheet that imports Tailwind with `prefix(…)` when nothing the
+ * build scans hands tailess the same prefix. `tailess check` says it too.
+ */
+export function unconfiguredPrefix(prefix: string): string {
+  return (
+    `your CSS imports Tailwind with prefix(${prefix}), so the working class is ` +
+    `"${prefix}:md:p-4" — but no file this build scans calls configure({ prefix: ` +
+    `"${prefix}" }), so tailess puts its variants first and builds "md:${prefix}:p-4", ` +
+    "which no rule is generated for. Every runtime-built class is unstyled. Call it where " +
+    "your app starts, on the server and in the browser, with the prefix written as a " +
+    "string — the build reads it there."
+  );
+}
+
+/**
  * Compare what the theme leaves in place against what tailess ships, and report only
  * the differences that change what a call site can do.
  *
@@ -332,29 +351,25 @@ function sameWidth(a: string, b: string): boolean {
  * `keys` are the keys the project has declared itself (`CollectResult.keys`). A note
  * about a breakpoint or variant the CSS adds says how to declare a key for it, so it is
  * left out for one that already is.
+ *
+ * `prefixes` are the ones the project hands `configure()` (`CollectResult.prefixes`). A
+ * prefix the CSS imports Tailwind with is reported unless it is one of them.
  */
 export function themeDiagnostics(
   declared: readonly BreakpointDecl[],
   variants: readonly string[] = [],
   prefix?: string | undefined,
   keys: Iterable<string> = [],
+  prefixes: readonly string[] = [],
 ): Diagnostic[] {
   const out: Diagnostic[] = [];
   const own = new Set(keys);
 
-  // Reported first and on its own, because it is not drift — it is total. With a
-  // prefix every class tailess builds is the wrong name, so nothing else this
-  // function could say would matter next to it.
-  if (prefix !== undefined) {
-    out.push({
-      kind: "unsupported-prefix",
-      message:
-        `your CSS imports Tailwind with prefix("${prefix}"), so the working class is ` +
-        `"${prefix}:hover:underline" — but tailess builds "hover:underline", and no rule ` +
-        "is generated for it. Every runtime-built class on the page is unstyled. tailess " +
-        "does not support a Tailwind prefix yet: drop it, or keep tailess out of the " +
-        "stylesheets that use one.",
-    });
+  // Reported first and on its own, because it is not drift — it is total. Every class
+  // tailess builds puts its variants in front of the prefix, where no rule is generated
+  // for it, so nothing else this function could say would matter next to it.
+  if (prefix !== undefined && !prefixes.includes(prefix)) {
+    out.push({ kind: "unconfigured-prefix", message: unconfiguredPrefix(prefix) });
   }
 
   // Adding a variant or a breakpoint, and moving a width, all leave CSS that works: they

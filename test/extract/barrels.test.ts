@@ -193,4 +193,26 @@ describe("staying quiet", () => {
     });
     expect(await said()).toEqual(["src/Card.tsx: dead-class"]);
   });
+
+  it("puts first a Tailwind prefix configured through a barrel", async () => {
+    await files({
+      "src/lib/utils.ts": `export { ss, configure } from "tailess";\n`,
+      "src/setup.ts": `import { configure } from "@/lib/utils";\nconfigure({ prefix: "tw" });\n`,
+      "src/Card.tsx": `import { ss } from "@/lib/utils";\nexport const c = ss({ md: "tw:p-4" });\n`,
+    });
+    const { classes, prefixes } = await collect({ roots: [dir] });
+    expect(prefixes).toEqual(["tw"]);
+    expect(classes).toEqual(["tw:md:p-4"]);
+  });
+
+  it("puts first no prefix handed to a configure that is not tailess's", async () => {
+    await files({
+      "src/log.ts": `import { configure } from "./logger";\nconfigure({ prefix: "tw" });\n`,
+      "src/logger.ts": `export function configure(options: object) {}\n`,
+      "src/Card.tsx": `import { ss } from "tailess";\nexport const c = ss({ md: "tw:p-4" });\n`,
+    });
+    const { classes, prefixes } = await collect({ roots: [dir] });
+    expect(prefixes).toEqual([]);
+    expect(classes).toEqual(["md:tw:p-4"]);
+  });
 });

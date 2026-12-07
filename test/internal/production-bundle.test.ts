@@ -264,12 +264,21 @@ describe("the browser bundle", () => {
     // is handed, and +37 in `configure` itself, which records that it set a merge or keys.
     // The check and its message are in the lazy chunk.
     //
+    // Raised to 17,250 for Tailwind's `prefix()`: 16,581 -> 17,118 chars (6,915 -> 7,144
+    // gzipped). With `@import "tailwindcss" prefix(tw)` only a class that starts with the
+    // prefix has a rule — `tw:md:p-4`, never `md:tw:p-4` — and every variant tailess added
+    // went in front of it, so no class it built in such a project had CSS. +57 in `ss` +
+    // `cn`, which hand each class to what `configure({ prefix })` set. The other 480 — the
+    // code that moves the prefix, and a warning for one Tailwind refuses — load with
+    // `configure`, which a project with a prefix calls anyway, so the projects without one
+    // pay 57 characters for it.
+    //
     // Note what this number is and isn't: every module here is side-effect free, so it
     // is the cost of importing *everything*. A consumer using only `ss` and `cn` loads
-    // 6,285 chars (2,952 gzipped), which is the number worth watching, since it is what
-    // most projects actually pay; `variants` on top costs 4,808 (11,093). Measured with the
+    // 6,379 chars (2,998 gzipped), which is the number worth watching, since it is what
+    // most projects actually pay; `variants` on top costs 4,809 (11,188). Measured with the
     // same esbuild settings as `bundleFor`, over `export { ss, cn } from "src/index.ts"`.
-    expect(code.length).toBeLessThan(16_750);
+    expect(code.length).toBeLessThan(17_250);
   });
 
   it("pulls in no Node builtins", async () => {

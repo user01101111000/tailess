@@ -459,16 +459,25 @@ describe("Tailwind imported with a prefix", () => {
     expect(tailwindPrefixIn(`@import "tailwindcss";\n.a { --prefix: tw; }`)).toBeUndefined();
   });
 
-  it("reports it as the total failure it is, ahead of anything else", () => {
-    // Every runtime-built class is the wrong name, so no other diagnostic matters.
-    const [first] = themeDiagnostics([], [], "tw");
-    expect(first?.kind).toBe("unsupported-prefix");
-    expect(first?.message).toContain('prefix("tw")');
-    expect(first?.message).toContain("tw:hover:underline");
+  it("reports one nothing configures as the total failure it is, ahead of anything else", () => {
+    // Every runtime-built class puts its variants in front of the prefix, so no other
+    // diagnostic matters.
+    const [first] = themeDiagnostics([{ name: "sm", value: "initial" }], [], "tw");
+    expect(first?.kind).toBe("unconfigured-prefix");
+    expect(first?.message).toContain("prefix(tw)");
+    expect(first?.message).toContain('configure({ prefix: "tw" })');
+    expect(first?.message).toContain("md:tw:p-4");
+    expect(themeDiagnostics([], [], "tw", [], ["acme"])[0]?.kind).toBe("unconfigured-prefix");
+  });
+
+  it("says nothing about a prefix the project hands configure()", () => {
+    expect(themeDiagnostics([], [], "tw", [], ["tw"])).toEqual([]);
+    expect(themeDiagnostics([], [], "tw", [], ["acme", "tw"])).toEqual([]);
   });
 
   it("says nothing when there is no prefix", () => {
     expect(themeDiagnostics([], [], undefined)).toEqual([]);
+    expect(themeDiagnostics([], [], undefined, [], ["tw"])).toEqual([]);
     expect(themeDiagnostics([])).toEqual([]);
   });
 });

@@ -15,9 +15,68 @@ afterEach(() => {
   configure({
     merge: twMerge,
     keys: [],
+    prefix: "",
     onWarn: (message) => {
       console.warn(message);
     },
+  });
+});
+
+describe("configure({ prefix })", () => {
+  // With `@import "tailwindcss" prefix(tw)` only `tw:md:p-4` has a rule, and every class
+  // the project writes is `tw:…` already — so the variant goes after the prefix.
+  it("puts the prefix in front of the variants tailess adds", () => {
+    configure({ prefix: "tw" });
+    expect(withPrefix("md", "tw:p-4 tw:hover:underline")).toBe("tw:md:p-4 tw:md:hover:underline");
+    expect(ss({ base: "tw:flex", md: "tw:p-4", lg: { hover: "tw:p-6" } })).toBe(
+      "tw:flex tw:md:p-4 tw:lg:hover:p-6",
+    );
+    expect(withPrefix("max-md", withPrefix("has-[:checked]", "tw:p-2"))).toBe(
+      "tw:max-md:has-[:checked]:p-2",
+    );
+  });
+
+  it("leaves a class written without the prefix as it is", () => {
+    // Not Tailwind's to read, or a mistake the build reports: either way not this call's to
+    // rename.
+    configure({ prefix: "tw" });
+    expect(withPrefix("md", "p-4 swiper-slide")).toBe("md:p-4 md:swiper-slide");
+  });
+
+  it("is off again with an empty prefix", () => {
+    configure({ prefix: "tw" });
+    configure({ prefix: "" });
+    expect(withPrefix("md", "tw:p-4")).toBe("md:tw:p-4");
+  });
+
+  it("warns about a prefix Tailwind refuses, which no class can start with", () => {
+    const seen: string[] = [];
+    configure({ onWarn: (message) => seen.push(message) });
+    for (const prefix of ["tw:", "tw-", "TW", "tw2"]) configure({ prefix });
+    expect(seen).toHaveLength(4);
+    expect(seen[0]).toContain('configure({ prefix: "tw:" })');
+    expect(seen[0]).toContain('{ prefix: "tw" }');
+    configure({ prefix: "tw" });
+    configure({ prefix: "" });
+    expect(seen).toHaveLength(4);
+  });
+
+  it("warns through an onWarn set in the same call", () => {
+    const seen: string[] = [];
+    configure({ prefix: "tw:", onWarn: (message) => seen.push(message) });
+    expect(seen).toHaveLength(1);
+  });
+
+  it("reads as none from a shared object an older copy created without it", () => {
+    const shared = (globalThis as unknown as Record<symbol, Record<string, unknown>>)[
+      Symbol.for("tailess.settings.1")
+    ] as Record<string, unknown>;
+    delete shared.prefix;
+    delete shared.lead;
+    expect(withPrefix("md", "tw:p-4")).toBe("md:tw:p-4");
+    // And this copy's configure() still sets it there.
+    configure({ prefix: "tw" });
+    expect(withPrefix("md", "tw:p-4")).toBe("tw:md:p-4");
   });
 });
 
@@ -237,6 +296,22 @@ describe("configured()", () => {
 
   it("is true once configure() sets a merge", () => {
     configure({ merge: (classes) => classes });
+    expect(configured()).toBe(true);
+  });
+
+  it("is true once configure() sets a prefix", () => {
+    configure({ prefix: "tw" });
+    expect(configured()).toBe(true);
+  });
+
+  it("is true for a call whose setting is empty where it runs", () => {
+    // The build sees `merge: ci ? strict : undefined` or `prefix: env.PREFIX` and expects
+    // the call in the browser. Where the value is empty there, the call still ran, and
+    // saying it had not would be a warning about working code.
+    configure({ merge: undefined });
+    expect(configured()).toBe(true);
+    delete shared?.configured;
+    configure({ prefix: "" });
     expect(configured()).toBe(true);
   });
 });

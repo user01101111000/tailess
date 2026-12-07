@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { extractClasses } from "../../src/extract/extract.js";
 import {
   aria,
   between,
   cn,
+  configure,
   container,
   data,
   group,
@@ -25,6 +26,7 @@ import {
   variants,
   withPrefix,
 } from "../../src/index.js";
+import { prefixFirst } from "../../src/internal/tailwind-prefix.js";
 
 /**
  * The one invariant this package exists to hold: **every class the runtime can
@@ -41,6 +43,7 @@ import {
 const helpers = {
   ss,
   cn,
+  configure,
   match,
   on,
   until,
@@ -382,6 +385,68 @@ describe("what the runtime builds, the scanner finds", () => {
         .filter((cls) => cls !== "" && cls.includes(":"));
 
       expect(emitted.length).toBeGreaterThan(0);
+      expect(emitted.filter((cls) => !candidates.has(cls))).toEqual([]);
+    });
+  }
+});
+
+/**
+ * The same invariant under `@import "tailwindcss" prefix(tw)`, where every class is written
+ * `tw:…` and the runtime, configured with the prefix, puts it in front of the variants it
+ * adds. `collect` puts it first in each enumerated class with the same function, so that is
+ * what the candidates go through here. A class with no variant past the prefix is literal
+ * in the source, and Tailwind finds it without help.
+ */
+const prefixedCases: Array<{ src: string; env?: Record<string, unknown> }> = [
+  { src: `ss({ base: "tw:flex", md: "tw:p-6", lg: { base: "tw:p-8", hover: "tw:shadow-lg" } })` },
+  { src: `ss({ dark: { md: { hover: "tw:bg-black" } } })` },
+  { src: `ss({ md: wide ? { hover: "tw:p-8" } : "tw:p-2" })`, env: { wide: true } },
+  { src: `ss({ md: wide ? { hover: "tw:p-8" } : "tw:p-2" })`, env: { wide: false } },
+  { src: `ss({ md: match(size, { sm: "tw:p-1", lg: "tw:p-8" }) })`, env: { size: "lg" } },
+  { src: `ss({ md: cn("tw:p-1", cond && "tw:p-2") })`, env: { cond: true } },
+  { src: `ss("tw:px-2", cond && "tw:px-4", { md: "tw:p-6" })`, env: { cond: true } },
+  { src: `on(["dark", "hover"], "tw:bg-black")` },
+  { src: `between("sm", "lg", "tw:grid")` },
+  { src: `until("md", on("hover", "tw:p-2"))` },
+  { src: `on("hover", until("md", "tw:p-2"))` },
+  { src: `data("state", "open", "tw:opacity-100")` },
+  { src: `aria("expanded", "tw:rotate-180")` },
+  { src: `ss({ md: withPrefix("has-[:checked]", "tw:underline") })` },
+  { src: `responsive("tw:p-1", { md: on("hover", "tw:p-2") })` },
+  { src: `supports("display: grid", "tw:grid")` },
+  { src: `notSupports("display: grid", "tw:flex")` },
+  { src: `group("row", "hover", "tw:underline")` },
+  { src: `peer("email", "invalid", "tw:text-red-600")` },
+  { src: `container("sidebar", "@md", "tw:grid-cols-2")` },
+  { src: `has(":checked", on("hover", "tw:underline"))` },
+  { src: `inside(".dark", "tw:text-white")` },
+  { src: `nth(3, "tw:bg-neutral-50")` },
+  // A prefix the caller writes into a variant of its own is still put first, once.
+  { src: `ss({ lg: withPrefix("tw:md", "p-2") })` },
+  {
+    src: `variants({ base: { base: "tw:rounded", hover: "tw:brightness-110" }, variants: { size: { sm: "tw:text-sm", lg: { base: "tw:text-lg", md: "tw:px-6" } } }, defaults: { size: "sm" } })({ size: "lg" })`,
+  },
+  { src: `variants({ slots: { root: { base: "tw:rounded", md: "tw:p-6" } } })().root` },
+];
+
+describe("what the runtime builds under a Tailwind prefix, the scanner finds", () => {
+  afterEach(() => {
+    configure({ prefix: "" });
+  });
+
+  for (const { src, env = {} } of prefixedCases) {
+    const bindings = Object.entries(env)
+      .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+      .join(", ");
+    it(`${src}${bindings ? `  [${bindings}]` : ""}`, () => {
+      const candidates = new Set(extractClasses(src).map((cls) => prefixFirst(cls, "tw")));
+      configure({ prefix: "tw" });
+      const emitted = evaluate(src, env)
+        .split(/\s+/)
+        .filter((cls) => cls.replace(/^tw:/, "").includes(":"));
+
+      expect(emitted.length).toBeGreaterThan(0);
+      expect(emitted.filter((cls) => !cls.startsWith("tw:"))).toEqual([]);
       expect(emitted.filter((cls) => !candidates.has(cls))).toEqual([]);
     });
   }

@@ -380,6 +380,50 @@ describe("whether the app configures what renders", () => {
     await writeFile(join(dir, "dev.ts"), call("{ onWarn: () => {} }"));
     expect((await collect({ roots: [dir] })).configures).toBe(false);
   });
+
+  it("is true for a prefix", async () => {
+    await writeFile(join(dir, "tailess.setup.ts"), call(`{ prefix: "tw" }`));
+    expect((await collect({ roots: [dir] })).configures).toBe(true);
+  });
+});
+
+describe("a Tailwind prefix the project configures", () => {
+  const call = (settings: string) =>
+    [`import { configure } from "tailess";`, `configure(${settings});`].join("\n");
+
+  it("goes first in every class, as the runtime puts it", async () => {
+    await writeFile(join(dir, "setup.ts"), call(`{ prefix: "tw" }`));
+    await writeFile(
+      join(dir, "a.tsx"),
+      `ss({ base: "tw:flex", md: "tw:p-4", lg: on("hover", "tw:underline") })`,
+    );
+    const result = await collect({ roots: [dir], provenance: true });
+    expect(result.prefixes).toEqual(["tw"]);
+    // The scanner over-approximates — `on`'s arguments read as classes too — so what is
+    // pinned is what the runtime builds, and that no class keeps the prefix behind a variant.
+    expect(result.classes).toEqual(expect.arrayContaining(["tw:lg:hover:underline", "tw:md:p-4"]));
+    expect(result.classes.filter((cls) => cls.includes(":tw:"))).toEqual([]);
+    // `check` names the file a broken class came from by the class as it is checked.
+    expect(result.sources?.get("tw:md:p-4")).toEqual([join(dir, "a.tsx")]);
+  });
+
+  it("counts wherever it is called, Storybook's preview included", async () => {
+    // A design system whose only page is Storybook configures it there, and the classes
+    // its stories build are put together by that call.
+    await mkdir(join(dir, ".storybook"), { recursive: true });
+    await writeFile(join(dir, ".storybook", "preview.ts"), call(`{ prefix: "ui" }`));
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "ui:p-4" })`);
+    const result = await collect({ roots: [dir] });
+    expect(result.prefixes).toEqual(["ui"]);
+    expect(result.classes).toEqual(["ui:md:p-4"]);
+  });
+
+  it("changes nothing for a project with none", async () => {
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "tw:p-4" })`);
+    const result = await collect({ roots: [dir] });
+    expect(result.prefixes).toEqual([]);
+    expect(result.classes).toEqual(["md:tw:p-4"]);
+  });
 });
 
 describe("the per-file cache", () => {

@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { collect, normalizeExtensions, skippedEverywhere } from "../extract/collect.js";
 import { maskLiterals } from "../extract/scan.js";
-import { isTailwindEntry, resolveWithNode, tailwindPrefixIn } from "../integration/entry.js";
+import { isTailwindEntry, resolveWithNode } from "../integration/entry.js";
 import { buildPrelude } from "../integration/inject.js";
 import { reportDiagnostics } from "../integration/report.js";
 import { writeAtomically } from "../integration/sidecar.js";
@@ -849,15 +849,19 @@ async function runCheck(options: Options): Promise<number> {
   // breakpoint, a `@custom-variant` — which a build under `diagnostics: "error"` fails
   // on. `--strict` is documented as the one gate covering both, and never ran them.
   const diagnostics = [...scanned.diagnostics];
+  // The prefix each stylesheet imports Tailwind with, where it says so in an `@import`.
+  const imported = new Map<string, string>();
   for (const entry of entries) {
     const css = await readFile(entry, "utf8").catch(() => undefined);
     if (css === undefined) continue;
     const theme = await collectTheme(css, entry);
+    if (theme.prefix !== undefined) imported.set(entry, theme.prefix);
     for (const found of themeDiagnostics(
       theme.breakpoints,
       theme.variants,
-      undefined,
+      theme.prefix,
       scanned.keys,
+      scanned.prefixes,
     )) {
       diagnostics.push({ ...found, file: entry });
     }
@@ -915,28 +919,31 @@ async function runCheck(options: Options): Promise<number> {
     }
   }
 
-  // Ask before compiling. With a Tailwind prefix every candidate fails, so the report
-  // would be hundreds of classes under a heading blaming a moved breakpoint — true only
-  // in the sense that everything is broken, and useless for finding out why.
-  for (const entry of entries) {
-    const prefix = tailwindPrefixIn(await readFile(entry, "utf8"));
-    if (prefix === undefined) continue;
+  // Ask before compiling. A prefix the project never hands `configure()` fails every
+  // candidate, so the report would be hundreds of classes under a heading blaming a moved
+  // breakpoint — true only in the sense that everything is broken, and useless for
+  // finding out why. The diagnostic above says why, and this stops on it.
+  for (const [entry, prefix] of imported) {
+    if (scanned.prefixes.includes(prefix)) continue;
+    const stylesheet = posix(relative(options.cwd, entry) || entry);
     complain(
-      `[tailess] ${relative(options.cwd, entry) || entry} imports Tailwind with ` +
-        `prefix("${prefix}"), which tailess does not support: it builds "hover:underline" ` +
-        `where the working class is "${prefix}:hover:underline", so every runtime-built ` +
-        "class is unstyled. There is nothing to check until the prefix is gone.",
+      `\n[tailess] nothing compiled: until configure({ prefix: "${prefix}" }) is in the ` +
+        `source, no class tailess builds can match a rule in ${stylesheet}.`,
     );
-    return finish(2, {
-      error: "unsupported-prefix",
-      prefix,
-      stylesheet: posix(relative(options.cwd, entry) || entry),
-    });
+    return finish(1, { error: "unconfigured-prefix", prefix, stylesheet, diagnostics: asJson });
   }
 
   const compile = await loadCompiler(options.cwd);
-  const probe = probeList(classes);
-  const utilities = [...utilityList(classes), utilitySentinel];
+  // A stylesheet that imports Tailwind with a prefix generates `tw:flex` rather than
+  // `flex`, and resolves `tw:p-4` rather than `p-4`. Every prefix in play is offered both
+  // ways, and the sentinel that comes back says which one a stylesheet has — so a prefix
+  // only a v3 `@config` file sets, which is never read, is found as well.
+  const prefixes = [...new Set([...scanned.prefixes, ...imported.values()])];
+  const sentinel = (prefix: string): string =>
+    prefix === "" ? utilitySentinel : `${prefix}:${utilitySentinel}`;
+  const sentinels = ["", ...prefixes].map(sentinel);
+  const probe = probeList(classes, prefixes);
+  const utilities = [...utilityList(classes, prefixes), ...sentinels];
 
   // A class only has to work in *one* stylesheet — a project can have several, and a
   // component is styled by whichever one its page loads. So a class is broken only if
@@ -955,8 +962,9 @@ async function runCheck(options: Options): Promise<number> {
       // every candidate. See `CompiledSheet` for why the check needs all three.
       const baseline = compiler.build([]);
       const bare = compiler.build(utilities);
-      const css = compiler.build([...probe, utilitySentinel]);
-      if (hasRule(css, utilitySentinel)) sheets.push({ css, utilities: bare, baseline });
+      const css = compiler.build([...probe, ...sentinels]);
+      const prefix = ["", ...prefixes].find((p) => hasRule(css, sentinel(p)));
+      if (prefix !== undefined) sheets.push({ css, utilities: bare, baseline, prefix });
       else silent.push(entry);
     }
   });
@@ -965,8 +973,8 @@ async function runCheck(options: Options): Promise<number> {
       `[tailess] ${shown(silent, options.cwd).join(", ")} ` +
         `${silent.length === 1 ? "generates" : "generate"} no Tailwind utilities — not even ` +
         `"${utilitySentinel}" — so there is nothing to check against. Point --css at the ` +
-        "stylesheet that imports Tailwind for the app; if it does, look for a prefix(…) in " +
-        "one of the files it imports.",
+        "stylesheet that imports Tailwind for the app. If it does, it sets a prefix — a v3 " +
+        "@config file can — that no configure({ prefix }) in the source names.",
     );
     return finish(2, { error: "no-utilities", stylesheets: shown(silent, options.cwd) });
   }
@@ -976,6 +984,7 @@ async function runCheck(options: Options): Promise<number> {
     class: b.candidate,
     utility: b.utility,
     files: shown(sources?.get(b.candidate), options.cwd),
+    ...(b.prefix ? { prefix: b.prefix } : {}),
   }));
   const summary = {
     checked: classes.length,
@@ -1008,21 +1017,28 @@ async function runCheck(options: Options): Promise<number> {
   // `--max 0` means all of them: on a `@theme` that moved a breakpoint the list is the
   // whole project, and truncating it is what sends the reader to grep instead.
   const listed = options.max > 0 ? broken.slice(0, options.max) : broken;
-  for (const { candidate, utility } of listed) {
+  for (const { candidate, utility, prefix } of listed) {
     const where = shown(sources?.get(candidate), options.cwd);
     complain(
       `  ${candidate}\n` +
         (where.length ? `    ${where.join(", ")}\n` : "") +
-        `    "${utility}" resolves on its own, so the variant is what fails.`,
+        (prefix
+          ? `    "${utility}" resolves, but this class does not start with the "${prefix}:" ` +
+            `your CSS imports Tailwind with. Put "${prefix}:" in front of the class where ` +
+            "the source writes it."
+          : `    "${utility}" resolves on its own, so the variant is what fails.`),
     );
   }
   if (listed.length < broken.length) {
     complain(`  …and ${broken.length - listed.length} more. Pass --max 0 to list them all.`);
   }
-  complain(
-    "\nUsually a @theme that moved a breakpoint, a variant your CSS redefines, or an " +
-      "arbitrary value Tailwind rejects.",
-  );
+  // A class missing the prefix has said what is wrong with it; this is about the others.
+  if (broken.some((one) => !one.prefix)) {
+    complain(
+      "\nUsually a @theme that moved a breakpoint, a variant your CSS redefines, or an " +
+        "arbitrary value Tailwind rejects.",
+    );
+  }
   return finish(1, summary);
 }
 
