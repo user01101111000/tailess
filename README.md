@@ -1688,11 +1688,20 @@ unusual, and a later argument overriding an earlier one is never flagged, since 
 the point of passing `className` last.
 The source checks speak only about calls that are really tailess's: a bare call under a
 name the file imports from `"tailess"` — by `import`, `require` or `await import()` — or
-a member of a name the whole package is bound to (`import * as tl`, `const tl =
-require("tailess")`). Solid's `on`, `emitter.on(…)` and `$(el).on(…)` are left alone.
-So is a file that reaches the helpers through a local re-export — a `@/lib/utils` barrel —
-which keeps full class enumeration but not these checks; import from `"tailess"` in the
-files you want checked.
+from one of the project's own barrels, or a member of a name the whole package is bound
+to (`import * as tl`, `const tl = require("tailess")`). Solid's `on`, `emitter.on(…)` and
+`$(el).on(…)` are left alone.
+
+A barrel is a file that hands a helper on under its own name — `export { ss } from
+"tailess"`, `export * from "tailess"`, or an import exported again — as a shadcn/ui
+project's `@/lib/utils` does when it hands on `ss` beside `cn`, and so is an `index.ts`
+that re-exports one. A relative import is resolved the way a bundler resolves it. An
+alias is matched against the project's files without reading its config, and counts only
+when exactly one file fits it and that file is a barrel: where a scan holds two
+`lib/utils` files, a file that imports `@/lib/utils` is left unchecked rather than
+checked against the wrong one. Import from `"tailess"`, or by a relative path, in a file
+you want checked there. A barrel reached as a namespace (`import * as u from
+"@/lib/utils"`) is not followed.
 
 Two conflicting utilities are judged with the default `tailwind-merge`, because the build
 cannot run yours. A project that calls `configure({ merge })` gets no reports of that
@@ -1702,7 +1711,9 @@ kind rather than wrong ones.
 `import { ss as tw } from "tailess"` is one line that removes every prefixed class its
 `tw(…)` calls build from the candidate list — while the file compiles, type-checks and
 renders exactly the `class` attribute you wrote. Renaming `cn` or `match` is free;
-renaming a helper that builds a variant prefix is not, and that is what this reports.
+renaming a helper that builds a variant prefix is not, and that is what this reports —
+on the way in from a barrel too, and on the way out of one: `export { ss as tw } from
+"tailess"`, or `export { ss as tw }` after importing `ss`.
 
 **A bucket the scanner cannot read** is the package's most common support case, and the
 type system cannot express any of it — `ss({ md: size })` is perfectly well typed and

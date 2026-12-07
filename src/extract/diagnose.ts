@@ -768,22 +768,50 @@ function renamedImports(code: string, blank: string, report: (d: Diagnostic) => 
         const original = found[1] as string;
         const local = found[2] as string;
         if (!scannedHelpers.has(original) || original === local) continue;
-        report({
-          kind: "renamed-import",
-          message:
-            verb === "re-exported"
-              ? `${original}() is re-exported as "${local}", and the scanner finds calls by ` +
-                `name — so every class ${local}() builds, in every file that imports it from ` +
-                `here, reaches the element with no rule behind it. Re-export it under its ` +
-                `own name.`
-              : `${original}() is ${verb} as "${local}", and the scanner finds calls by name ` +
-                `— so every class ${local}() builds in this file reaches the element with no ` +
-                `rule behind it. Import it under its own name, or re-export a wrapper the ` +
-                `scanner also knows.`,
-        });
+        report(
+          verb === "re-exported"
+            ? reexported(original, local)
+            : {
+                kind: "renamed-import",
+                message:
+                  `${original}() is ${verb} as "${local}", and the scanner finds calls by ` +
+                  `name — so every class ${local}() builds in this file reaches the element ` +
+                  `with no rule behind it. Import it under its own name, or re-export a ` +
+                  `wrapper the scanner also knows.`,
+              },
+        );
       }
     }
   }
+  // `import { ss } from "tailess"; export { ss as tw };` is the same rename as
+  // `export { ss as tw } from "tailess"`, made in two statements — and a project's barrel is
+  // written that way as often as the other.
+  const fromPackage = new Map<string, string>();
+  for (const m of code.matchAll(importFrom)) {
+    if (m[2] !== "tailess") continue;
+    for (const [had, gets] of entries(m[1] ?? "")) fromPackage.set(gets, had);
+  }
+  if (fromPackage.size === 0) return;
+  for (const m of code.matchAll(exportList)) {
+    const at = m.index + m[0].indexOf("export");
+    if (blank[at] !== code[at]) continue;
+    for (const [had, gets] of entries(m[1] ?? "")) {
+      if (had !== gets && fromPackage.get(had) === had && scannedHelpers.has(had)) {
+        report(reexported(had, gets));
+      }
+    }
+  }
+}
+
+/** A helper handed on under another name: every file that imports the new one loses it. */
+function reexported(original: string, local: string): Diagnostic {
+  return {
+    kind: "renamed-import",
+    message:
+      `${original}() is re-exported as "${local}", and the scanner finds calls by name — so ` +
+      `every class ${local}() builds, in every file that imports it from here, reaches the ` +
+      "element with no rule behind it. Re-export it under its own name.",
+  };
 }
 
 /** Any import of the package itself: ESM, CommonJS, or a dynamic `import()`. */
@@ -848,10 +876,11 @@ function importedNames(masked: string): Set<string> {
  * this package was being told one of its classes is unstyled — failing the build under
  * `check --strict` or `diagnostics: "error"`.
  *
- * The trade is a false negative for a project that reaches the helpers through its own
- * re-export: it still gets full class enumeration and `tailess check` still proves the far
- * end, it just loses the source-level warnings. A warning that fires on working code is
- * worse, because it teaches people to stop reading them.
+ * A project that reaches the helpers through its own re-export is the one this cannot see
+ * from the file alone, and `collect` supplies it: it reads which of the project's modules
+ * hand the helpers on (see {@link linksOf}) and passes `diagnose` the names a file took from
+ * one. What it cannot pin to exactly one barrel stays a false negative — a warning that
+ * fires on working code is worse, because it teaches people to stop reading them.
  */
 function callableHere(masked: string): Set<string> | null {
   if (!anyTailessImport.test(masked)) return null;
@@ -863,6 +892,109 @@ function callableHere(masked: string): Set<string> | null {
     }
   }
   return receivers;
+}
+
+/**
+ * What one file says about passing tailess along: what it re-exports from the package, what
+ * it re-exports from another file, and which helpers it imports from where.
+ *
+ * `collect` reads every file's, works out which of the project's own modules are barrels —
+ * `@/lib/utils` handing on `ss` and `cn` from "tailess" — and checks a call reached through
+ * one like a call imported from the package. Without that, a project that kept its helpers
+ * in a barrel, as a shadcn/ui one keeps `cn`, got class enumeration and none of the checks.
+ */
+export interface Links {
+  /** Names this file hands on from "tailess" under their own names. */
+  fromTailess: string[];
+  /** `export { a } from "./x"` and `export * from "./x"`: what it hands on from where. */
+  passes: Array<{ from: string; names: string[] | "*" }>;
+  /** `import { ss, on as when } from "./x"`: the helpers it takes from where, and as what. */
+  takes: Array<{ from: string; names: Array<{ imported: string; local: string }> }>;
+}
+
+/**
+ * The names a barrel can hand on that matter here: each helper the checks read a call of —
+ * `match` too, scanned apart — and `configure`, for whether the project has a merge of its
+ * own. Not `cn`: no check reads a `cn` call, so handing it on changes nothing.
+ */
+const passable = new Set<string>([...helperNames, "match", "configure"]);
+
+/** `import { a, b as c } from "x"`: the list, and where from. */
+const importFrom =
+  /(?:^|;)[ \t]*import\s+(?!type\b)(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^}]*)\}\s*from\s*["']([^"']+)["']/gm;
+/** `export { a, b as c } from "x"`. */
+const exportFrom = /(?:^|;)[ \t]*export\s+(?!type\b)\{([^}]*)\}\s*from\s*["']([^"']+)["']/gm;
+/** `export * from "x"`, and not `export * as ns from "x"`, which hands on a namespace. */
+const exportAllFrom = /(?:^|;)[ \t]*export\s*\*\s*from\s*["']([^"']+)["']/gm;
+/** `export { a, b }`, handing on what the file itself has in scope. */
+const exportList = /(?:^|;)[ \t]*export\s+(?!type\b)\{([^}]*)\}\s*(?=;|$)/gm;
+
+/** Each entry of an import or export list, as `[name it had, name it gets]`. */
+function entries(list: string): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  for (const raw of list.split(",")) {
+    const entry = raw.trim();
+    if (entry === "" || entry.startsWith("type ")) continue;
+    const [had = "", gets = had] = entry.split(/\s+as\s+/).map((part) => part.trim());
+    if (/^[A-Za-z_$][\w$]*$/.test(had) && /^[A-Za-z_$][\w$]*$/.test(gets)) {
+      out.push([had, gets]);
+    }
+  }
+  return out;
+}
+
+/** What `source` says about passing tailess along; see {@link Links}. */
+export function linksOf(source: string, file?: string): Links {
+  const links: Links = { fromTailess: [], passes: [], takes: [] };
+  const code = source.startsWith("﻿") ? source.slice(1) : source;
+  if ((file !== undefined && proseFile.test(file)) || bundled(code)) return links;
+  const masked = maskLiterals(code);
+  const handed = new Set<string>();
+  const fromPackage = new Map<string, string>();
+
+  for (const m of masked.matchAll(importFrom)) {
+    const [, list = "", from = ""] = m;
+    const names = entries(list)
+      .filter(([had]) => passable.has(had))
+      .map(([imported, local]) => ({ imported, local }));
+    if (from === "tailess") {
+      for (const { imported, local } of names) fromPackage.set(local, imported);
+    } else if (names.length > 0) {
+      links.takes.push({ from, names });
+    }
+  }
+  for (const m of masked.matchAll(exportFrom)) {
+    const [, list = "", from = ""] = m;
+    // Renamed on the way out is not handed on under a name the scanner looks for — and
+    // when it is tailess's own, the renamed-import check already says so.
+    const kept = entries(list)
+      .filter(([had, gets]) => had === gets && passable.has(had))
+      .map(([had]) => had);
+    if (from === "tailess") for (const name of kept) handed.add(name);
+    else if (kept.length > 0) links.passes.push({ from, names: kept });
+  }
+  for (const m of masked.matchAll(exportAllFrom)) {
+    const from = m[1] ?? "";
+    if (from === "tailess") for (const name of passable) handed.add(name);
+    else links.passes.push({ from, names: "*" });
+  }
+  // `import { ss } from "tailess"; export { ss };` hands it on as surely as `export … from`.
+  for (const m of masked.matchAll(exportList)) {
+    for (const [had, gets] of entries(m[1] ?? "")) {
+      if (had === gets && fromPackage.get(had) === had) handed.add(had);
+    }
+  }
+  links.fromTailess = [...handed].sort();
+  return links;
+}
+
+/**
+ * True when `source` calls `configure({ …, merge: … })`, wherever `configure` came from.
+ * `collect` counts it when the name came through a barrel, which {@link configuresMerge}
+ * cannot see from one file.
+ */
+export function callsConfigureMerge(source: string): boolean {
+  return source.includes("configure") && configureMerge.test(maskLiterals(source));
 }
 
 /** `configure({ …, merge: … })`, within reach of the call's opening brace. */
@@ -1012,17 +1144,25 @@ function bundled(code: string): boolean {
  * Every problem the scanner can prove from `code`.
  *
  * `file` is only ever read to decide whether an import statement in it is code, so a
- * caller with no path in hand loses nothing else by omitting it.
+ * caller with no path in hand loses nothing else by omitting it. `through` names what the
+ * file imported from one of the project's own barrels that hands it on from tailess —
+ * which `collect` alone can tell, since it takes reading the barrel.
  */
-export function diagnose(source: string, file?: string): Diagnostic[] {
+export function diagnose(
+  source: string,
+  file?: string,
+  through?: ReadonlySet<string>,
+): Diagnostic[] {
   // A UTF-8 byte order mark survives `readFile(…, "utf8")`, and the import patterns are
   // anchored at the start of a line — so on a file saved with one, the first-line
   // import matched nothing and every check in the file went quiet, the renamed-import
   // one included.
   const code = source.startsWith("﻿") ? source.slice(1) : source;
-  // Every check needs the file to import tailess, by that name — and most scanned files
-  // never mention it. Masking each of them twice first doubled the cost of a cold scan.
-  if (!code.includes("tailess") || bundled(code)) return [];
+  // Every check needs the file to import tailess, by that name or through a barrel — and
+  // most scanned files do neither. Masking each of them twice first doubled the cost of a
+  // cold scan.
+  const viaBarrel = through !== undefined && through.size > 0;
+  if ((!viaBarrel && !code.includes("tailess")) || bundled(code)) return [];
   const found: Diagnostic[] = [];
   const seen = new Set<string>();
   let suppressed = 0;
@@ -1046,12 +1186,13 @@ export function diagnose(source: string, file?: string): Diagnostic[] {
     renamedImports(masked, maskLiterals(code, true), report);
   }
 
-  const receivers = callableHere(masked);
+  const receivers = callableHere(masked) ?? (viaBarrel ? new Set([""]) : null);
   if (receivers) {
     // A bare call is ours only under a name the file imported from tailess: Solid's `on`
     // beside tailess's `ss` is a file that imports the package, and its
     // `on(accessor, (c) => ({ open: c > 0 }))` was checked as a class map.
     const bare = importedNames(masked);
+    for (const name of through ?? []) bare.add(name);
     // Nor a call that does not run: in a comment, or in a README's code fence.
     const inert = inertCode(code, file);
     for (const call of [...scanCalls(code), ...scanMatchCalls(code)]) {
