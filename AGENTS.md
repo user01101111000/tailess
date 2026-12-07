@@ -27,6 +27,9 @@ Do these instead:
   site — the build reads `ss(…)` calls, never `button(…)`, so a bare map there is unstyled
 - Keep a component's classes in a `*.styles.ts` beside it, as `variants(…)` recipes, and
   pass the recipe **state, not classes**: `button({ tone, loading }, className)`
+- With `@import "tailwindcss" prefix(tw)`, call `configure({ prefix: "tw" })` — the prefix
+  a string literal — and write `tw:` on every class: tailess then builds `tw:md:p-4`, the
+  only spelling Tailwind has a rule for
 
 `base` is exempt: it adds no prefix, so Tailwind finds the literal wherever it lives.
 

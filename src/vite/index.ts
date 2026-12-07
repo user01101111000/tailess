@@ -174,9 +174,10 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
     changed: boolean;
     wrote: boolean;
     keys: string[];
+    prefixes: string[];
   }> {
     const scanned = roots();
-    const { classes, files, diagnostics, keys, configures } = await collect({
+    const { classes, files, diagnostics, keys, configures, prefixes } = await collect({
       roots: scanned,
       ignore: options.ignore,
       extensions: options.extensions,
@@ -194,7 +195,7 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
 
     try {
       const { css, changed } = await sidecar.refresh(classes, { configures });
-      return { files, css, changed, wrote: true, keys };
+      return { files, css, changed, wrote: true, keys, prefixes };
     } catch (error) {
       if (!warnedAboutSidecar) {
         warnedAboutSidecar = true;
@@ -211,6 +212,7 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         changed: false,
         wrote: false,
         keys,
+        prefixes,
       };
     }
   }
@@ -310,7 +312,7 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
 
         entries.add(entry);
 
-        const { files, css, wrote, keys } = await refresh();
+        const { files, css, wrote, keys, prefixes } = await refresh();
 
         // The keys are compiled in, so a `@theme` that moves the breakpoints under
         // them is invisible from the source scan — and three of the four ways it can
@@ -318,10 +320,9 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         // which is what knows the keys the project has declared for itself.
         const theme = await collectTheme(code, entry);
         reportDiagnostics(
-          themeDiagnostics(theme.breakpoints, theme.variants, theme.prefix, keys).map((d) => ({
-            ...d,
-            file: entry,
-          })),
+          themeDiagnostics(theme.breakpoints, theme.variants, theme.prefix, keys, prefixes).map(
+            (d) => ({ ...d, file: entry }),
+          ),
           root,
           options.diagnostics,
         );

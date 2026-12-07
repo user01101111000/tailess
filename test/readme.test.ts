@@ -218,38 +218,48 @@ describe("every example in the README", () => {
       ([, code]) => code as string,
     );
     expect(blocks.length).toBeGreaterThan(30);
+    // A `configure({ prefix })` puts the prefix first in every class the scan finds, so
+    // the example that sets one is a project of its own: checked against a stylesheet that
+    // imports Tailwind with that prefix, and kept out of the rest.
+    const prefixed = (code: string) => /configure\(\{\s*prefix:/.test(code);
+    expect(blocks.filter(prefixed)).toHaveLength(1);
 
-    clearCache();
-    clearReported();
-    const dir = await mkdtemp(join(process.cwd(), "node_modules", ".tailess-readme-"));
-    try {
-      await writeFile(join(dir, "docs.tsx"), blocks.join("\n\n"));
-      // The two variants the README documents as things you declare yourself.
-      await writeFile(
-        join(dir, "app.css"),
-        `@import "tailwindcss";\n@custom-variant sidebar-open (&:is(.sidebar-open *));\n` +
-          `@theme { --breakpoint-3xl: 120rem; }`,
-      );
-      const code = await run({
-        command: "check",
-        content: [dir],
-        css: undefined,
-        cwd: dir,
-        strict: false,
-        extensions: [],
-        ignore: [],
-        json: true,
-        max: 0,
-        out: undefined,
-        watch: false,
-        write: false,
-      });
-      expect(code).toBe(0);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
+    const check = async (source: string, css: string): Promise<number> => {
       clearCache();
       clearReported();
-    }
+      const dir = await mkdtemp(join(process.cwd(), "node_modules", ".tailess-readme-"));
+      try {
+        await writeFile(join(dir, "docs.tsx"), source);
+        await writeFile(join(dir, "app.css"), css);
+        return await run({
+          command: "check",
+          content: [dir],
+          css: undefined,
+          cwd: dir,
+          strict: false,
+          extensions: [],
+          ignore: [],
+          json: true,
+          max: 0,
+          out: undefined,
+          watch: false,
+          write: false,
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+        clearCache();
+        clearReported();
+      }
+    };
+
+    // The two variants the README documents as things you declare yourself.
+    const declared =
+      `@import "tailwindcss";\n@custom-variant sidebar-open (&:is(.sidebar-open *));\n` +
+      `@theme { --breakpoint-3xl: 120rem; }`;
+    expect(await check(blocks.filter((code) => !prefixed(code)).join("\n\n"), declared)).toBe(0);
+    const imports = `import { configure, ss } from "tailess";\n`;
+    const prefix = `@import "tailwindcss" prefix(tw);`;
+    expect(await check(imports + blocks.filter(prefixed).join("\n\n"), prefix)).toBe(0);
   }, 30_000);
 
   it("shows what tailess check really prints", async () => {

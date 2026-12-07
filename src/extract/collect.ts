@@ -3,8 +3,10 @@ import type { Dirent } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { shared } from "../internal/shared.js";
+import { prefixFirst } from "../internal/tailwind-prefix.js";
 import {
   callsConfigureMerge,
+  configuredPrefixes,
   configuresMerge,
   configuresRender,
   type Diagnostic,
@@ -152,12 +154,19 @@ export interface CollectResult {
    */
   keys: string[];
   /**
-   * Whether the app calls `configure()` with a merge or keys — the settings a render
-   * depends on, and so the ones a server-rendered page needs in the browser too. The
-   * plugins mark it in the stylesheet, where the browser can tell whether the call ran.
-   * Tests, stories and test setup files are not the app and do not count.
+   * Whether the app calls `configure()` with a merge, keys or a prefix — the settings a
+   * render depends on, and so the ones a server-rendered page needs in the browser too.
+   * The plugins mark it in the stylesheet, where the browser can tell whether the call
+   * ran. Tests, stories and test setup files are not the app and do not count.
    */
   configures: boolean;
+  /**
+   * The Tailwind prefixes the project hands `configure({ prefix })` as a string, sorted —
+   * nearly always none or one. Every class in {@link classes} already has its prefix
+   * first, as the runtime builds it. The plugins compare these with the prefix the CSS
+   * imports Tailwind with, since a mismatch leaves every variant class without a rule.
+   */
+  prefixes: string[];
   /**
    * Class name to the absolute paths of the files that build it, present only when
    * `provenance` was asked for. Sorted, so a report reads the same on every run.
@@ -178,8 +187,10 @@ interface CacheEntry {
   readAt: number;
   /** Whether the file configures a merge of its own; see `configuresMerge`. */
   merge: boolean;
-  /** Whether the file calls `configure()` with a merge or keys; see `configuresRender`. */
+  /** Whether it calls `configure()` with a merge, keys or a prefix; see `configuresRender`. */
   render: boolean;
+  /** The prefixes the file hands `configure()`; see `configuredPrefixes`. */
+  prefixes: { own: string[]; bare: string[] };
   /** Keys the file declares; see `declaredKeys`. */
   keys: string[];
   classes: string[];
@@ -226,7 +237,7 @@ const mtimeTick = 2000;
  * this module, so a module-level map left `clearCache()` from `tailess/build` unable to
  * reach the plugin's. The key names this entry shape.
  */
-const cache = shared("tailess.scan-cache.5", () => new Map<string, CacheEntry>());
+const cache = shared("tailess.scan-cache.6", () => new Map<string, CacheEntry>());
 
 /**
  * Scans already running, keyed by their options. A build with many stylesheets asks
@@ -355,6 +366,7 @@ async function scanFile(file: string): Promise<CacheEntry> {
     readAt: 0,
     merge: false,
     render: false,
+    prefixes: { own: [], bare: [] },
     keys: [],
     classes: [],
     diagnostics: [],
@@ -392,6 +404,7 @@ async function scanFile(file: string): Promise<CacheEntry> {
     readAt,
     merge: configuresMerge(code),
     render: configuresRender(code),
+    prefixes: configuredPrefixes(code),
     keys: declaredKeys(code),
     classes: extractClasses(code),
     diagnostics: diagnose(code, file),
@@ -605,6 +618,20 @@ async function run(options: CollectOptions): Promise<CollectResult> {
   const ownMerge = perFile.some(
     (entry, index) => entry.merge || (entry.mergeCall && taken[index]?.names.has("configure")),
   );
+  // The prefix the runtime puts first is the one handed to `configure()`, so the classes
+  // enumerated here get it first too. A plain `configure({ prefix })` call counts where the
+  // file takes `configure` from one of the project's barrels.
+  const prefixes = new Set<string>();
+  perFile.forEach((entry, index) => {
+    for (const prefix of entry.prefixes.own) prefixes.add(prefix);
+    if (!taken[index]?.names.has("configure")) return;
+    for (const prefix of entry.prefixes.bare) prefixes.add(prefix);
+  });
+  const lead = (cls: string): string => {
+    let out = cls;
+    for (const prefix of prefixes) out = prefixFirst(out, prefix);
+    return out;
+  };
   const checked = await Promise.all(
     perFile.map((entry, index) => {
       const helpers = new Set([...(taken[index]?.names ?? [])].filter((n) => n !== "configure"));
@@ -616,7 +643,8 @@ async function run(options: CollectOptions): Promise<CollectResult> {
   perFile.forEach((entry, index) => {
     const file = files[index] as string;
     for (const key of entry.keys) keys.add(key);
-    for (const cls of entry.classes) {
+    for (const built of entry.classes) {
+      const cls = lead(built);
       classes.add(cls);
       if (!sources) continue;
       const seen = sources.get(cls);
@@ -653,6 +681,7 @@ async function run(options: CollectOptions): Promise<CollectResult> {
     configures: perFile.some(
       (entry, index) => entry.render && !outsideTheApp.test(files[index] as string),
     ),
+    prefixes: [...prefixes].sort(),
     ...(sources ? { sources } : {}),
   };
 }

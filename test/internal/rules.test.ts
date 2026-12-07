@@ -144,9 +144,9 @@ afterEach(() => {
 });
 
 /**
- * Start the check. `configured` is whether `configure()` set a merge or keys here, and
- * `built` whether this browser has built a class — whether not all of the page was rendered
- * on the server.
+ * Start the check. `configured` is whether `configure()` set a merge, keys or a prefix
+ * here, and `built` whether this browser has built a class — whether not all of the page
+ * was rendered on the server.
  */
 function start(configured = false, built: () => boolean = () => true): void {
   watch("--tailess", warn as (message: string) => void, firstTime, () => configured, built);
@@ -162,7 +162,7 @@ describe("the configure() the build saw", () => {
 
     expect(warn).toHaveBeenCalledOnce();
     const message = String(warn.mock.calls[0]?.[0]);
-    expect(message).toContain("calls configure() with a merge or keys");
+    expect(message).toContain("calls configure() with a merge, keys or a prefix");
     expect(message).toContain("has not run in this browser");
     expect(message).toContain("instrumentation-client.ts");
     expect(message).toContain("#on-nextjs-and-anywhere-else-that-renders-on-the-server");

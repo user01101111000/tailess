@@ -48,8 +48,11 @@ export interface Diagnostic {
     | "unusable-query"
     /** Not from a source file: the project's CSS redefines `--breakpoint-*`. */
     | "theme-drift"
-    /** Not from a source file either: Tailwind was imported with a `prefix(…)`. */
-    | "unsupported-prefix"
+    /**
+     * Not from a source file either: Tailwind is imported with a `prefix(…)` that no
+     * `configure({ prefix })` the build can read names.
+     */
+    | "unconfigured-prefix"
     /** A helper imported under another name, which the scanner cannot follow. */
     | "renamed-import"
     /** An `ss` map handed to a helper whose class argument is a clsx value. */
@@ -1078,10 +1081,81 @@ const namespaceImport = /\bimport\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*["']ta
 const configureCall = /(?:([A-Za-z_$][\w$]*)\s*\.\s*)?\bconfigure\s*\(\s*\{/g;
 
 /**
- * True when `source` calls tailess' `configure()` with a merge or keys of its own — the
- * two settings a render depends on, so the two a browser that never ran the call renders
- * differently. Read off the top level of the call's object: `configure({ onWarn })` next
- * to some other object's `merge:` is not one, and a shorthand `{ merge }` is.
+ * The property names at the top level of the object a `configure({` call opens at `open`,
+ * each with where it starts. `blank` has its strings blanked, so a quoted `"merge:"` or a
+ * brace inside one cannot pass for code. A spread, a quoted or a computed key is nothing
+ * this can name, and is left out.
+ */
+function topLevelKeys(blank: string, open: number): Array<{ name: string; at: number }> {
+  const keys: Array<{ name: string; at: number }> = [];
+  let depth = 0;
+  let atKey = false;
+  for (let i = open; i < blank.length; i += 1) {
+    const ch = blank[i] as string;
+    if (ch === "{" || ch === "(" || ch === "[") {
+      depth += 1;
+      atKey = depth === 1;
+    } else if (ch === "}" || ch === ")" || ch === "]") {
+      depth -= 1;
+      if (depth === 0) break;
+    } else if (depth !== 1) {
+      // Inside a value — a call, an array, a nested object.
+    } else if (ch === ",") {
+      atKey = true;
+    } else if (atKey && /[A-Za-z_$]/.test(ch)) {
+      const name = /^[A-Za-z_$][\w$]*/.exec(blank.slice(i, i + 64))?.[0] ?? "";
+      keys.push({ name, at: i });
+      atKey = false;
+      i += name.length - 1;
+    } else if (atKey && !/\s/.test(ch)) {
+      atKey = false;
+    }
+  }
+  return keys;
+}
+
+/**
+ * The string a property's `:` is followed by, when the value is that string and nothing
+ * else — `prefix: "tw"`, or a template with no `${}` in it. `from` is just past the name.
+ */
+function literalValue(code: string, blank: string, from: number): string | undefined {
+  const open = /^\s*:\s*(["'`])/.exec(blank.slice(from, from + 200));
+  if (!open) return undefined;
+  const quote = open[1] as string;
+  const start = from + open[0].length;
+  const end = blank.indexOf(quote, start);
+  if (end === -1 || !/^\s*[,}]/.test(blank.slice(end + 1, end + 200))) return undefined;
+  const value = code.slice(start, end);
+  return quote === "`" && value.includes("${") ? undefined : value;
+}
+
+/**
+ * The `configure({` calls in `code`, where each object opens in `blank` (`code` with its
+ * strings blanked), and whether each is tailess's own — imported by name, or a member of
+ * `import * as` — or a plain call to a `configure` from somewhere else.
+ */
+function configureCalls(
+  code: string,
+  blank: string,
+): Array<{ own: boolean; bare: boolean; open: number }> {
+  const masked = maskLiterals(code);
+  const named = configureImport.test(masked);
+  const namespace = namespaceImport.exec(masked)?.[1];
+  const calls: Array<{ own: boolean; bare: boolean; open: number }> = [];
+  for (const call of blank.matchAll(configureCall)) {
+    const bare = call[1] === undefined;
+    const own = bare ? named : namespace !== undefined && call[1] === namespace;
+    calls.push({ own, bare, open: call.index + call[0].length - 1 });
+  }
+  return calls;
+}
+
+/**
+ * True when `source` calls tailess' `configure()` with a merge, keys or a prefix of its
+ * own — the settings a render depends on, so the ones a browser that never ran the call
+ * renders differently. Read off the top level of the call's object: `configure({ onWarn
+ * })` next to some other object's `merge:` is not one, and a shorthand `{ merge }` is.
+ * `prefix: ""` is the default spelled out, and changes nothing a render does.
  *
  * Narrower than {@link configuresMerge} on purpose. A mistake there silences a check; a
  * mistake here has the browser report that a call never ran, so it has to be the call —
@@ -1091,40 +1165,44 @@ const configureCall = /(?:([A-Za-z_$][\w$]*)\s*\.\s*)?\bconfigure\s*\(\s*\{/g;
 export function configuresRender(source: string): boolean {
   const code = source.startsWith("﻿") ? source.slice(1) : source;
   if (!code.includes("configure")) return false;
-  const masked = maskLiterals(code);
-  const named = configureImport.test(masked);
-  const namespace = namespaceImport.exec(masked)?.[1];
-  if (!named && !namespace) return false;
-  // Strings blanked too, so a quoted `"merge:"` or a brace inside one cannot pass for code.
   const blank = maskLiterals(code, true);
-  for (const call of blank.matchAll(configureCall)) {
-    if (call[1] === undefined ? !named : call[1] !== namespace) continue;
-    let depth = 0;
-    let atKey = false;
-    for (let i = call.index + call[0].length - 1; i < blank.length; i += 1) {
-      const ch = blank[i] as string;
-      if (ch === "{" || ch === "(" || ch === "[") {
-        depth += 1;
-        atKey = depth === 1;
-      } else if (ch === "}" || ch === ")" || ch === "]") {
-        depth -= 1;
-        if (depth === 0) break;
-      } else if (depth !== 1) {
-        // Inside a value — a call, an array, a nested object.
-      } else if (ch === ",") {
-        atKey = true;
-      } else if (atKey && /[A-Za-z_$]/.test(ch)) {
-        const name = /^[A-Za-z_$][\w$]*/.exec(blank.slice(i, i + 64))?.[0] ?? "";
-        if (name === "merge" || name === "keys") return true;
-        atKey = false;
-        i += name.length - 1;
-      } else if (atKey && !/\s/.test(ch)) {
-        // A spread, a quoted or a computed key: nothing this can name.
-        atKey = false;
-      }
+  const calls = configureCalls(code, blank).filter((call) => call.own);
+  for (const { open } of calls) {
+    for (const { name, at } of topLevelKeys(blank, open)) {
+      if (name === "merge" || name === "keys") return true;
+      if (name === "prefix" && literalValue(code, blank, at + name.length) !== "") return true;
     }
   }
   return false;
+}
+
+/**
+ * The prefixes `source` hands `configure()` as a string — `configure({ prefix: "tw" })`
+ * is `"tw"` — which `collect` puts first in every class it enumerates, as the runtime
+ * does. A prefix in a variable is not one this can read, and the build says so where the
+ * CSS imports Tailwind with one.
+ *
+ * `own` is from a `configure` imported from `"tailess"`, by name or through `import * as`.
+ * `bare` is from any plain `configure({ … })` call, which is tailess's own when the file
+ * takes `configure` from a barrel of the project's — something one file cannot tell, so
+ * `collect` decides.
+ */
+export function configuredPrefixes(source: string): { own: string[]; bare: string[] } {
+  const found = { own: [] as string[], bare: [] as string[] };
+  const code = source.startsWith("﻿") ? source.slice(1) : source;
+  if (!code.includes("configure") || !code.includes("prefix")) return found;
+  const blank = maskLiterals(code, true);
+  for (const { own, bare, open } of configureCalls(code, blank)) {
+    if (!own && !bare) continue;
+    for (const { name, at } of topLevelKeys(blank, open)) {
+      if (name !== "prefix") continue;
+      const value = literalValue(code, blank, at + name.length);
+      if (value === undefined || value === "") continue;
+      if (own) found.own.push(value);
+      if (bare) found.bare.push(value);
+    }
+  }
+  return found;
 }
 
 /** The array in `configure({ … keys: [ … ] })`. Bounded like {@link configureMerge}. */

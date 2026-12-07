@@ -41,8 +41,17 @@ export function splitCandidate(candidate: string): { prefix: string; utility: st
 export interface BrokenClass {
   /** The full class, as it would land on the element. */
   candidate: string;
-  /** The utility inside it, which does resolve — which is what makes this a defect. */
+  /**
+   * The utility inside it, which does resolve — which is what makes this a defect. Spelled
+   * the way the stylesheet that resolves it reads it: `tw:p-4` behind a `prefix(tw)`.
+   */
   utility: string;
+  /**
+   * The prefix that stylesheet imports Tailwind with, when the class does not start with
+   * it. A class written without it is never read by those rules: `ss({ md: "p-4" })`
+   * where the project writes `tw:p-4` everywhere else.
+   */
+  prefix?: string | undefined;
 }
 
 /**
@@ -75,6 +84,11 @@ export interface CompiledSheet {
    * for there in the first place.
    */
   baseline?: string | undefined;
+  /**
+   * The prefix the stylesheet imports Tailwind with, if any. Its utilities are `tw:p-4`
+   * rather than `p-4`, so that is the spelling asked about.
+   */
+  prefix?: string | undefined;
 }
 
 /**
@@ -137,17 +151,31 @@ export function findBrokenAcross(
     return known;
   };
 
-  const resolves = (utility: string): boolean =>
-    parts.some((_, i) => has(i, "utilities", utility) && !has(i, "baseline", utility));
+  // A stylesheet behind `prefix(tw)` resolves `tw:p-4`, never `p-4`.
+  const asked = (i: number, utility: string): string => {
+    const prefix = parts[i]?.prefix;
+    return prefix ? `${prefix}:${utility}` : utility;
+  };
+  const resolver = (utility: string): number =>
+    parts.findIndex(
+      (_, i) => has(i, "utilities", asked(i, utility)) && !has(i, "baseline", asked(i, utility)),
+    );
   const ruled = (cls: string): boolean => parts.some((_, i) => has(i, "css", cls));
 
   const broken: BrokenClass[] = [];
   for (const candidate of candidates) {
     const split = splitCandidate(candidate);
     if (split === null) continue;
-    if (!resolves(split.utility)) continue;
+    const at = resolver(split.utility);
+    if (at === -1) continue;
     if (ruled(candidate)) continue;
-    broken.push({ candidate, utility: split.utility });
+    const prefix = parts[at]?.prefix;
+    const unprefixed = prefix && !candidate.startsWith(`${prefix}:`);
+    broken.push({
+      candidate,
+      utility: asked(at, split.utility),
+      ...(unprefixed ? { prefix } : {}),
+    });
   }
 
   return broken;
@@ -165,16 +193,28 @@ export const utilitySentinel = "flex";
  * Each candidate's bare utility goes in beside it, because "does `p-4` resolve" is
  * only answerable if `p-4` was offered to the compiler in the first place.
  */
-export function probeList(candidates: readonly string[]): string[] {
-  return [...new Set<string>([...candidates, ...utilityList(candidates)])];
+export function probeList(
+  candidates: readonly string[],
+  prefixes: readonly string[] = [],
+): string[] {
+  return [...new Set<string>([...candidates, ...utilityList(candidates, prefixes)])];
 }
 
-/** Each candidate's bare utility, once — what {@link CompiledSheet.utilities} is built from. */
-export function utilityList(candidates: readonly string[]): string[] {
+/**
+ * Each candidate's bare utility, once — what {@link CompiledSheet.utilities} is built
+ * from — and again behind each of `prefixes`, the spelling a stylesheet that imports
+ * Tailwind with one resolves.
+ */
+export function utilityList(
+  candidates: readonly string[],
+  prefixes: readonly string[] = [],
+): string[] {
   const out = new Set<string>();
   for (const candidate of candidates) {
     const split = splitCandidate(candidate);
-    if (split !== null) out.add(split.utility);
+    if (split === null) continue;
+    out.add(split.utility);
+    for (const prefix of prefixes) out.add(`${prefix}:${split.utility}`);
   }
   return [...out];
 }

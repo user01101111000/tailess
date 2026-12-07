@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { configuresRender, declaredKeys, diagnose, linksOf } from "../../src/extract/diagnose.js";
+import {
+  configuredPrefixes,
+  configuresRender,
+  declaredKeys,
+  diagnose,
+  linksOf,
+} from "../../src/extract/diagnose.js";
 
 /**
  * These run on every file in a consumer's project, on every build. A false positive
@@ -1010,6 +1016,69 @@ describe("configuresRender", () => {
   it("counts nothing it cannot name: a spread, a quoted key", () => {
     expect(configuresRender(withImport(`configure({ ...settings });`))).toBe(false);
     expect(configuresRender(withImport(`configure({ "keys": ["3xl"] });`))).toBe(false);
+  });
+
+  it("reads a prefix, which changes every variant class a render builds", () => {
+    expect(configuresRender(withImport(`configure({ prefix: "tw" });`))).toBe(true);
+    // One the build cannot read still changes the render.
+    expect(configuresRender(withImport(`configure({ prefix: PREFIX });`))).toBe(true);
+    // The default spelled out changes nothing, and a browser without it renders the same.
+    expect(configuresRender(withImport(`configure({ prefix: "" });`))).toBe(false);
+  });
+});
+
+describe("configuredPrefixes", () => {
+  // The prefix the runtime puts first, so the one `collect` has to put first too. A miss
+  // here leaves every variant class unstyled with the build reporting it; a false read
+  // fronts a prefix no class carries, which changes nothing.
+  const withImport = (...lines: string[]) =>
+    [`import { configure } from "tailess";`, ...lines].join("\n");
+
+  it("reads the prefix handed to tailess' configure as a string", () => {
+    expect(configuredPrefixes(withImport(`configure({ prefix: "tw" });`))).toEqual({
+      own: ["tw"],
+      bare: ["tw"],
+    });
+    expect(configuredPrefixes(withImport(`configure({ prefix: 'tw', merge });`)).own).toEqual([
+      "tw",
+    ]);
+    expect(configuredPrefixes(withImport("configure({ onWarn,\n  prefix: `ui`,\n});")).own).toEqual(
+      ["ui"],
+    );
+  });
+
+  it("reads it through a namespace import", () => {
+    const source = [`import * as t from "tailess";`, `t.configure({ prefix: "tw" });`].join("\n");
+    expect(configuredPrefixes(source)).toEqual({ own: ["tw"], bare: [] });
+  });
+
+  it("keeps a plain call to a configure from elsewhere apart, for collect to decide", () => {
+    // A barrel of the project's own hands `configure` on; this file cannot tell.
+    const source = [`import { configure } from "@/lib/utils";`, `configure({ prefix: "tw" });`];
+    expect(configuredPrefixes(source.join("\n"))).toEqual({ own: [], bare: ["tw"] });
+  });
+
+  it("reads nothing that is not a string written there", () => {
+    expect(configuredPrefixes(withImport(`configure({ prefix: PREFIX });`)).own).toEqual([]);
+    expect(configuredPrefixes(withImport(`configure({ prefix });`)).own).toEqual([]);
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the placeholder is the fixture
+    expect(configuredPrefixes(withImport("configure({ prefix: `${p}` });")).own).toEqual([]);
+    expect(configuredPrefixes(withImport(`configure({ prefix: "t" + "w" });`)).own).toEqual([]);
+    expect(configuredPrefixes(withImport(`configure({ prefix: "" });`)).own).toEqual([]);
+  });
+
+  it("reads no prefix that is not the call's own", () => {
+    expect(
+      configuredPrefixes(withImport(`configure({ onWarn: pick({ prefix: "tw" }) });`)).own,
+    ).toEqual([]);
+    expect(configuredPrefixes(withImport(`logger.configure({ prefix: "app" });`))).toEqual({
+      own: [],
+      bare: [],
+    });
+    expect(configuredPrefixes(withImport(`// configure({ prefix: "tw" });`)).own).toEqual([]);
+    expect(configuredPrefixes(withImport(`const s = 'configure({ prefix: "tw" })';`)).own).toEqual(
+      [],
+    );
   });
 });
 

@@ -90,9 +90,9 @@ export function afterStatements(css: string): number {
 /** What the build knows about the project that the browser should, beyond its classes. */
 export interface PreludeOptions {
   /**
-   * The app calls `configure()` with a merge or keys — `collect().configures`. Marked
-   * beside the marker, so a browser where that call never ran can say so rather than
-   * render with the defaults.
+   * The app calls `configure()` with a merge, keys or a prefix — `collect().configures`.
+   * Marked beside the marker, so a browser where that call never ran can say so rather
+   * than render with the defaults.
    */
   configures?: boolean | undefined;
 }

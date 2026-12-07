@@ -53,10 +53,13 @@ finds the literal wherever it really lives.
   compound rules. Accepts `cva`'s call shape and key names. `variants` itself is
   optional: `{ slots }` or `{ extend, defaults }` is a recipe.
 - `vars(...)` — CSS custom properties for values a class cannot carry.
-- `configure({ merge, onWarn, keys })` — once per JavaScript environment. On Next.js that
-  is two imports of one setup module: first in the root `layout.tsx` (server) and in
-  `instrumentation-client.ts` (browser). One side alone is a hydration mismatch, and in
-  development the browser names it: "configure() … has not run in this browser".
+- `configure({ merge, onWarn, keys, prefix })` — once per JavaScript environment. On
+  Next.js that is two imports of one setup module: first in the root `layout.tsx` (server)
+  and in `instrumentation-client.ts` (browser). One side alone is a hydration mismatch,
+  and in development the browser names it: "configure() … has not run in this browser".
+- With `@import "tailwindcss" prefix(tw)`: `configure({ prefix: "tw" })`, the prefix a
+  string literal, and `tw:` on every class you write. `ss({ md: "tw:p-4" })` then builds
+  `tw:md:p-4`, the only spelling Tailwind generates a rule for.
 - `checkStyles()` — starts the development checks in the browser on a page whose every
   call ran on the server (Next.js server components, Astro): call it from
   `instrumentation-client.ts` or a layout `<script>`. Without it, such a page is never

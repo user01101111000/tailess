@@ -4,6 +4,7 @@ import tailwindcss from "@tailwindcss/postcss";
 import postcss from "postcss";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearCache } from "../../src/extract/collect.js";
+import { configure, on, ss } from "../../src/index.js";
 import { clearReported } from "../../src/integration/report.js";
 import tailess from "../../src/postcss/index.js";
 import tailessVite from "../../src/vite/index.js";
@@ -861,14 +862,15 @@ describe('diagnostics: "error" and a theme that adds rather than removes', () =>
 });
 
 describe("a Tailwind prefix written in the entry stylesheet, through PostCSS", () => {
-  // The documented total failure: with prefix(tw) every class tailess builds is the wrong
-  // name. The PostCSS plugin rebuilt each @import as its bare specifier before the theme
-  // check read it, so the prefix on the entry's own import was dropped and never
-  // reported — only one nested a file deeper was. The Vite plugin passes the full CSS.
-  async function build(css: string, diagnostics: "warn" | "error") {
+  // With prefix(tw) and nothing handing tailess the same prefix, every class it builds
+  // puts its variants in front of the prefix. The PostCSS plugin rebuilt each @import as
+  // its bare specifier before the theme check read it, so the prefix on the entry's own
+  // import was dropped and never reported — only one nested a file deeper was. The Vite
+  // plugin passes the full CSS.
+  async function build(css: string, diagnostics: "warn" | "error", source?: string) {
     const project = await mkdtemp(join(process.cwd(), "node_modules", ".tailess-prefix-"));
     try {
-      await writeFile(join(project, "a.tsx"), `ss({ hover: "skew-y-3" })`);
+      await writeFile(join(project, "a.tsx"), source ?? `ss({ hover: "tw:skew-y-3" })`);
       return await postcss([
         tailess({ content: [project], cacheDir: join(project, ".cache"), diagnostics }),
         tailwindcss({ base: project, optimize: false }),
@@ -878,18 +880,85 @@ describe("a Tailwind prefix written in the entry stylesheet, through PostCSS", (
     }
   }
 
-  it("reports it, and fails the build under diagnostics: error", async () => {
+  it("reports it when nothing configures it, and fails the build under diagnostics: error", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     clearReported();
     await build(`@import "tailwindcss" prefix(tw);`, "warn");
-    expect(warn.mock.calls.map((c) => String(c[0])).some((m) => m.includes('prefix("tw")'))).toBe(
-      true,
-    );
+    expect(
+      warn.mock.calls
+        .map((c) => String(c[0]))
+        .some((m) => m.includes("prefix(tw)") && m.includes('configure({ prefix: "tw" })')),
+    ).toBe(true);
     clearReported();
     await expect(build(`@import "tailwindcss" prefix(tw) layer(base);`, "error")).rejects.toThrow(
       /build-time diagnostic/,
     );
     warn.mockRestore();
+  });
+
+  it("says nothing once the source configures it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    clearReported();
+    const source = `import { configure, ss } from "tailess";\nconfigure({ prefix: "tw" });\nss({ hover: "tw:skew-y-3" })`;
+    await expect(build(`@import "tailwindcss" prefix(tw);`, "error", source)).resolves.toBeTruthy();
+    warn.mockRestore();
+  });
+});
+
+describe("a project that imports Tailwind with a prefix", () => {
+  // The whole loop: the classes the runtime builds once configured, the candidates the
+  // plugin hands Tailwind, and the rules Tailwind generates for them.
+  const source =
+    `import { configure, on, ss } from "tailess";\nconfigure({ prefix: "tw" });\n` +
+    `export const a = ss({ base: "tw:flex", md: "tw:p-4", lg: on("hover", "tw:underline") });`;
+  const entry = `@import "tailwindcss" prefix(tw);\n`;
+
+  /** What the runtime puts on the element, with the same prefix configured. */
+  function built(): string[] {
+    configure({ prefix: "tw" });
+    try {
+      return ss({ base: "tw:flex", md: "tw:p-4", lg: on("hover", "tw:underline") }).split(" ");
+    } finally {
+      configure({ prefix: "" });
+    }
+  }
+
+  /** The ones only the plugin can hand Tailwind: not literal in the source. */
+  const runtimeBuilt = (): string[] => built().filter((cls) => !source.includes(`"${cls}"`));
+
+  /** A folder of its own, away from the fixture the rest of this file shares. */
+  async function project(): Promise<string> {
+    const root = join(dir, "prefixed");
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, "a.tsx"), source);
+    return root;
+  }
+
+  it("builds every class with the prefix first", () => {
+    expect(built()).toEqual(["tw:flex", "tw:md:p-4", "tw:lg:hover:underline"]);
+    expect(runtimeBuilt()).toEqual(["tw:md:p-4", "tw:lg:hover:underline"]);
+  });
+
+  it("gets a rule for each through the PostCSS plugin", async () => {
+    const root = await project();
+    const result = await postcss([
+      tailess({ content: [root], cacheDir: join(root, ".cache"), diagnostics: "error" }),
+      tailwindcss({ base: root, optimize: false }),
+    ]).process(entry, { from: join(root, "index.css") });
+    expect(missingRules(result.css, runtimeBuilt())).toEqual([]);
+  });
+
+  it("gets a rule for each through the Vite plugin", async () => {
+    const root = await project();
+    const plugin = tailessVite({ content: [root], diagnostics: "error" });
+    plugin.configResolved({ root, cacheDir: join(root, ".cache") });
+    const from = join(root, "index.css");
+    const result = await plugin.transform.handler.call({ addWatchFile: () => {} }, entry, from);
+    const compiled = await postcss([tailwindcss({ base: root, optimize: false })]).process(
+      result?.code ?? "",
+      { from },
+    );
+    expect(missingRules(compiled.css, runtimeBuilt())).toEqual([]);
   });
 });
 

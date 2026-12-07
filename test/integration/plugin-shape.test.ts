@@ -109,14 +109,17 @@ describe.runIf(built)("built plugin entry points", () => {
     // ran there, silently, and the declared keys and onWarn did not reach it either.
     const esm = await import(pathToFileURL(dist("index.js")).href);
     const cjs = require(dist("index.cjs"));
-    esm.configure({ merge: (classes: string) => classes });
+    esm.configure({ merge: (classes: string) => classes, prefix: "tw" });
     try {
       expect(cjs.cn("p-2", "p-4")).toBe("p-2 p-4");
+      // The prefix is a function the ES module build made; the CommonJS one calls it.
+      expect(cjs.ss({ md: "tw:p-4" })).toBe("tw:md:p-4");
     } finally {
       const { twMerge } = await import("tailwind-merge");
-      esm.configure({ merge: twMerge });
+      esm.configure({ merge: twMerge, prefix: "" });
     }
     expect(cjs.cn("p-2", "p-4")).toBe("p-4");
+    expect(cjs.ss({ md: "tw:p-4" })).toBe("md:tw:p-4");
   });
 
   it("shares the scanner cache between the CommonJS entries", async () => {
