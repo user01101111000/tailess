@@ -1,16 +1,20 @@
 /// <reference types="node" />
 import type { Dirent } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { extname, join, resolve, sep } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { shared } from "../internal/shared.js";
 import {
+  callsConfigureMerge,
   configuresMerge,
   configuresRender,
   type Diagnostic,
   declaredKeys,
   diagnose,
+  type Links,
+  linksOf,
 } from "./diagnose.js";
 import { extractClasses } from "./extract.js";
+import { helperNames } from "./scan.js";
 
 /** File extensions scanned by default. */
 export const defaultExtensions = [
@@ -180,6 +184,16 @@ interface CacheEntry {
   keys: string[];
   classes: string[];
   diagnostics: Diagnostic[];
+  /** What the file hands on and takes; see `linksOf`. */
+  links: Links;
+  /** Whether it calls `configure({ merge })`, wherever `configure` came from. */
+  mergeCall: boolean;
+  /**
+   * The diagnostics again, with the names the file took from a barrel checked too — and
+   * which names those were, since a barrel that changes changes them without this file
+   * changing at all.
+   */
+  through?: { names: string; diagnostics: Diagnostic[] };
 }
 
 /**
@@ -212,7 +226,7 @@ const mtimeTick = 2000;
  * this module, so a module-level map left `clearCache()` from `tailess/build` unable to
  * reach the plugin's. The key names this entry shape.
  */
-const cache = shared("tailess.scan-cache.4", () => new Map<string, CacheEntry>());
+const cache = shared("tailess.scan-cache.5", () => new Map<string, CacheEntry>());
 
 /**
  * Scans already running, keyed by their options. A build with many stylesheets asks
@@ -344,6 +358,8 @@ async function scanFile(file: string): Promise<CacheEntry> {
     keys: [],
     classes: [],
     diagnostics: [],
+    links: { fromTailess: [], passes: [], takes: [] },
+    mergeCall: false,
   };
   let mtimeMs = 0;
   let size = -1;
@@ -379,9 +395,161 @@ async function scanFile(file: string): Promise<CacheEntry> {
     keys: declaredKeys(code),
     classes: extractClasses(code),
     diagnostics: diagnose(code, file),
+    links: linksOf(code, file),
+    mergeCall: callsConfigureMerge(code),
   };
   cache.set(file, entry);
   return entry;
+}
+
+/** What a module specifier's file can be named, extension and `index` included. */
+const moduleExtensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const moduleExtension = /\.[cm]?[jt]sx?$/;
+/** The helpers the scanner finds by name: renamed, every class they build is lost. */
+const scannedHelpers = new Set<string>(helperNames);
+
+/** The scanned files, as the modules an import can name. */
+interface Modules {
+  has(file: string): boolean;
+  /** Every module whose path ends in `tail`, as a file or a folder's `index`. */
+  fitting(tail: string): readonly string[];
+}
+
+/** {@link Modules} for one scan: each answer worked out on first need, then kept. */
+function modulesOf(files: readonly string[]): Modules {
+  let all: Set<string> | undefined;
+  const fits = new Map<string, string[]>();
+  return {
+    has: (file) => {
+      all ??= new Set(files);
+      return all.has(file);
+    },
+    fitting: (tail) => {
+      let found = fits.get(tail);
+      if (found === undefined) {
+        found = files.filter((file) => {
+          const stem = file.replace(moduleExtension, "").split(sep).join("/");
+          return stem.endsWith(`/${tail}`) || stem.endsWith(`/${tail}/index`);
+        });
+        fits.set(tail, found);
+      }
+      return found;
+    },
+  };
+}
+
+/**
+ * The barrel `specifier`, written in `from`, names — or `undefined` when it names none.
+ *
+ * A relative one is resolved the way a bundler resolves it, to the first of these that
+ * exists: as written, with an extension, or as a folder's `index` — so `./utils` is
+ * `utils.ts` before `utils/index.ts`, and `./utils.js` names `utils.ts`, as TypeScript's ESM
+ * output needs it to. An alias — `@/lib/utils`, `~/utils`, `$lib/utils` — is matched by
+ * everything after its first segment against the project's modules, without reading the
+ * alias config it came from, and counts only when exactly one module fits and that one is
+ * a barrel: a module that fits and is not one may be what the config points at. A wrong
+ * match would check someone else's `on` as tailess's; a missed one leaves the file as it
+ * was before.
+ */
+function barrelFor(
+  from: string,
+  specifier: string,
+  barrels: ReadonlyMap<string, ReadonlySet<string>>,
+  modules: Modules,
+): string | undefined {
+  if (barrels.size === 0) return undefined;
+  let named: string | undefined;
+  if (specifier.startsWith("./") || specifier.startsWith("../")) {
+    const path = resolve(dirname(from), specifier);
+    const stem = path.replace(moduleExtension, "");
+    named = [
+      path,
+      ...moduleExtensions.map((ext) => stem + ext),
+      ...moduleExtensions.map((ext) => join(path, `index${ext}`)),
+    ].find((candidate) => modules.has(candidate));
+  } else {
+    const tail = specifier.split("/").slice(1).join("/");
+    const fits = tail === "" ? [] : modules.fitting(tail);
+    named = fits.length === 1 ? fits[0] : undefined;
+  }
+  return named !== undefined && barrels.has(named) ? named : undefined;
+}
+
+/**
+ * Every file of the project that hands on tailess's helpers, and which: the ones that
+ * re-export from "tailess", then each that re-exports from one of those — an `index.ts`
+ * over the barrel — until no file hands on anything new.
+ */
+function barrelsOf(
+  files: readonly string[],
+  entries: readonly CacheEntry[],
+  modules: Modules,
+): Map<string, Set<string>> {
+  const barrels = new Map<string, Set<string>>();
+  entries.forEach((entry, i) => {
+    if (entry.links.fromTailess.length > 0) {
+      barrels.set(files[i] as string, new Set(entry.links.fromTailess));
+    }
+  });
+  for (let grew = true; grew; ) {
+    grew = false;
+    entries.forEach((entry, i) => {
+      const file = files[i] as string;
+      for (const pass of entry.links.passes) {
+        const target = barrelFor(file, pass.from, barrels, modules);
+        const offered = target === undefined ? undefined : barrels.get(target);
+        if (!offered) continue;
+        const own = barrels.get(file) ?? new Set<string>();
+        for (const name of pass.names === "*" ? offered : pass.names) {
+          if (offered.has(name) && !own.has(name)) {
+            own.add(name);
+            grew = true;
+          }
+        }
+        if (own.size > 0) barrels.set(file, own);
+      }
+    });
+  }
+  return barrels;
+}
+
+/** The helpers `entry` takes from a barrel: under their own names, and renamed. */
+function takenThrough(
+  file: string,
+  entry: CacheEntry,
+  barrels: ReadonlyMap<string, ReadonlySet<string>>,
+  modules: Modules,
+): { names: Set<string>; renamed: Array<{ imported: string; local: string; from: string }> } {
+  const names = new Set<string>();
+  const renamed: Array<{ imported: string; local: string; from: string }> = [];
+  for (const take of entry.links.takes) {
+    const target = barrelFor(file, take.from, barrels, modules);
+    const offered = target === undefined ? undefined : barrels.get(target);
+    if (!offered) continue;
+    for (const { imported, local } of take.names) {
+      if (!offered.has(imported)) continue;
+      if (imported === local) names.add(local);
+      else renamed.push({ imported, local, from: take.from });
+    }
+  }
+  return { names, renamed };
+}
+
+/**
+ * `entry`'s diagnostics with `names` — what it took from a barrel — checked as tailess's.
+ * Read again only when the file or those names changed since the last time.
+ */
+async function diagnosedThrough(
+  file: string,
+  entry: CacheEntry,
+  names: ReadonlySet<string>,
+): Promise<Diagnostic[]> {
+  const key = [...names].sort().join(",");
+  if (entry.through?.names === key) return entry.through.diagnostics;
+  const code = await readFile(file, "utf8").catch(() => "");
+  const diagnostics = diagnose(code, file, names);
+  entry.through = { names: key, diagnostics };
+  return diagnostics;
 }
 
 /**
@@ -426,8 +594,25 @@ async function run(options: CollectOptions): Promise<CollectResult> {
   const diagnostics: FileDiagnostic[] = [];
   const sources = options.provenance ? new Map<string, string[]>() : undefined;
   const perFile = await Promise.all(files.map(scanFile));
-  // The dead-class check assumes the default merge; a project with its own gets none.
-  const ownMerge = perFile.some((entry) => entry.merge);
+  // The project's own barrels, and what each file took through one.
+  const modules = modulesOf(files);
+  const barrels = barrelsOf(files, perFile, modules);
+  const taken = perFile.map((entry, index) =>
+    takenThrough(files[index] as string, entry, barrels, modules),
+  );
+  // The dead-class check assumes the default merge; a project with its own gets none — and
+  // a `configure({ merge })` reached through a barrel is the project's own as surely.
+  const ownMerge = perFile.some(
+    (entry, index) => entry.merge || (entry.mergeCall && taken[index]?.names.has("configure")),
+  );
+  const checked = await Promise.all(
+    perFile.map((entry, index) => {
+      const helpers = new Set([...(taken[index]?.names ?? [])].filter((n) => n !== "configure"));
+      return helpers.size > 0
+        ? diagnosedThrough(files[index] as string, entry, helpers)
+        : entry.diagnostics;
+    }),
+  );
   perFile.forEach((entry, index) => {
     const file = files[index] as string;
     for (const key of entry.keys) keys.add(key);
@@ -438,8 +623,23 @@ async function run(options: CollectOptions): Promise<CollectResult> {
       if (seen) seen.push(file);
       else sources.set(cls, [file]);
     }
-    for (const d of entry.diagnostics) {
+    for (const d of checked[index] ?? []) {
       if (!(ownMerge && d.kind === "dead-class")) diagnostics.push({ ...d, file });
+    }
+    // Renamed on the way in from a barrel loses every class the same way a rename on the
+    // way in from the package does, and nothing in this file's own imports says so. Only
+    // for a helper the scanner finds by name: renaming `match` or `configure` costs nothing.
+    for (const { imported, local, from } of taken[index]?.renamed ?? []) {
+      if (!scannedHelpers.has(imported)) continue;
+      diagnostics.push({
+        kind: "renamed-import",
+        file,
+        message:
+          `${imported}() is imported as "${local}" from "${from}", which hands it on from ` +
+          `tailess — and the scanner finds calls by name, so every class ${local}() builds ` +
+          "in this file reaches the element with no rule behind it. Import it under its own " +
+          "name.",
+      });
     }
   });
 

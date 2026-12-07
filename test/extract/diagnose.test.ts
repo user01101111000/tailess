@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { configuresRender, declaredKeys, diagnose } from "../../src/extract/diagnose.js";
+import { configuresRender, declaredKeys, diagnose, linksOf } from "../../src/extract/diagnose.js";
 
 /**
  * These run on every file in a consumer's project, on every build. A false positive
@@ -380,6 +380,43 @@ describe("a helper imported under another name", () => {
     expect(diagnose(`import type { ss as tw } from "tailess";`)).toEqual([]);
     expect(diagnose(`import { type ss as tw, cn } from "tailess";`)).toEqual([]);
     expect(diagnose(`const s = 'x; import { ss as tw } from "tailess"';`)).toEqual([]);
+  });
+
+  it("reports a helper imported under its own name and exported under another", () => {
+    // `export { ss as tw } from "tailess"` in two statements: every file that imports `tw`
+    // from this barrel loses its classes, and none of them has a rename in it to report.
+    const found = diagnose(
+      `import { cn, ss } from "tailess";\nexport { cn, ss as tw };\n`,
+      "src/lib/utils.ts",
+    );
+    expect(found.map((d) => d.kind)).toEqual(["renamed-import"]);
+    expect(found[0]?.message).toContain(`ss() is re-exported as "tw"`);
+    expect(found[0]?.message).toContain("in every file that imports it from here");
+  });
+
+  it("says nothing about an export that keeps the name, or renames what tailess did not give", () => {
+    const said = (code: string) => diagnose(code, "src/lib/utils.ts").map((d) => d.kind);
+    expect(said(`import { ss } from "tailess";\nexport { ss };`)).toEqual([]);
+    expect(said(`import { cn } from "tailess";\nexport { cn as classNames };`)).toEqual([]);
+    expect(
+      said(
+        `import { ss } from "tailess";\nimport { on } from "./events";\nexport { ss, on as when };`,
+      ),
+    ).toEqual([]);
+    expect(said(`import type { ss } from "tailess";\nexport { ss as tw };`)).toEqual([]);
+    expect(said(`import { type ss } from "tailess";\nexport { ss as tw };`)).toEqual([]);
+    // Text about code, not code — in a template, and in a plain string beside a real import.
+    expect(said('const doc = `\nimport { ss } from "tailess";\nexport { ss as tw };\n`;')).toEqual(
+      [],
+    );
+    expect(said(`import { ss } from "tailess";\nconst doc = "x; export { ss as tw };";`)).toEqual(
+      [],
+    );
+    // Renamed on the way in is reported there, once: handing it back under the helper's own
+    // name undoes the rename for every file that imports it.
+    expect(said(`import { ss as s } from "tailess";\nexport { s as ss };`)).toEqual([
+      "renamed-import",
+    ]);
   });
 });
 
@@ -973,5 +1010,98 @@ describe("configuresRender", () => {
   it("counts nothing it cannot name: a spread, a quoted key", () => {
     expect(configuresRender(withImport(`configure({ ...settings });`))).toBe(false);
     expect(configuresRender(withImport(`configure({ "keys": ["3xl"] });`))).toBe(false);
+  });
+});
+
+describe("what a file hands on, and takes, from tailess", () => {
+  // A project's own barrel — `@/lib/utils` handing on `cn` and `ss` — is how a shadcn/ui
+  // project reaches the helpers. `collect` reads these to check calls made through one.
+  it("names what is handed on from the package, under its own name only", () => {
+    expect(linksOf(`export { ss, on } from "tailess";`).fromTailess).toEqual(["on", "ss"]);
+    expect(linksOf(`import { ss, on } from "tailess";\nexport { ss, on };`).fromTailess).toEqual([
+      "on",
+      "ss",
+    ]);
+    expect(linksOf(`export * from "tailess";`).fromTailess).toEqual(
+      expect.arrayContaining(["configure", "match", "on", "ss", "variants"]),
+    );
+    // Renamed on the way out is handed on under a name the scanner does not look for.
+    expect(linksOf(`export { ss as tw } from "tailess";`).fromTailess).toEqual([]);
+    // No check reads a `cn` call, so handing it on is nothing to follow.
+    expect(linksOf(`export { cn } from "tailess";`).fromTailess).toEqual([]);
+  });
+
+  it("names what is handed on from another of the project's files", () => {
+    expect(linksOf(`export { ss } from "./utils";`).passes).toEqual([
+      { from: "./utils", names: ["ss"] },
+    ]);
+    expect(linksOf(`export * from "./utils";`).passes).toEqual([{ from: "./utils", names: "*" }]);
+    // A namespace is not the helpers themselves.
+    expect(linksOf(`export * as u from "./utils";`).passes).toEqual([]);
+  });
+
+  it("names the helpers a file takes, and as what", () => {
+    const links = linksOf(`import { ss, Button, on as when } from "@/lib/utils";`);
+    expect(links.takes).toEqual([
+      {
+        from: "@/lib/utils",
+        names: [
+          { imported: "ss", local: "ss" },
+          { imported: "on", local: "when" },
+        ],
+      },
+    ]);
+    expect(linksOf(`import { useState } from "react";`).takes).toEqual([]);
+  });
+
+  it("reads nothing out of prose, a comment, or a bundle", () => {
+    expect(linksOf(`export { ss } from "tailess";`, "README.md").fromTailess).toEqual([]);
+    expect(linksOf(`// export { ss } from "tailess";`).fromTailess).toEqual([]);
+    expect(linksOf(`/* import { cn } from "./utils"; */`).takes).toEqual([]);
+    // At the start of a line, inside a comment: what the raw text shows is not code.
+    expect(linksOf(`/*\nimport { on } from "./utils";\n*/`).takes).toEqual([]);
+  });
+
+  it("reads each form however it is laid out, and in whatever order", () => {
+    // Imports are hoisted, so the list can hand on what an import below it brings in.
+    expect(linksOf(`export { ss };\nimport { ss } from "tailess";`).fromTailess).toEqual(["ss"]);
+    expect(linksOf(`import {\n  Button,\n  on,\n} from "@/lib/utils";`).takes).toEqual([
+      { from: "@/lib/utils", names: [{ imported: "on", local: "on" }] },
+    ]);
+    expect(linksOf(`import React, { ss } from "@/lib/utils";`).takes).toHaveLength(1);
+    expect(linksOf(`export {\n  ss,\n} from "./utils";`).passes).toEqual([
+      { from: "./utils", names: ["ss"] },
+    ]);
+  });
+
+  it("finds nothing in a file that hands on and takes none of the helpers", () => {
+    const none = { fromTailess: [], passes: [], takes: [] };
+    // A shadcn/ui component, and one that imports its helpers from the package itself.
+    expect(
+      linksOf(`import { cn } from "@/lib/utils";\nexport { Button, buttonVariants };`),
+    ).toEqual(none);
+    expect(linksOf(`import { ss } from "tailess";\nexport const a = ss("p-4");`)).toEqual(none);
+    expect(linksOf(`import type { on } from "./events";`)).toEqual(none);
+  });
+});
+
+describe("a call made through the project's own barrel", () => {
+  const card = `import { ss } from "@/lib/utils";\nss({ md: size });`;
+
+  it("is checked once collect says the name came from one", () => {
+    expect(diagnose(card, "src/Card.tsx", new Set(["ss"])).map((d) => d.kind)).toEqual([
+      "dynamic-value",
+    ]);
+  });
+
+  it("is left alone when nothing says so — the file never names tailess", () => {
+    expect(diagnose(card, "src/Card.tsx")).toEqual([]);
+    expect(diagnose(card, "src/Card.tsx", new Set())).toEqual([]);
+  });
+
+  it("checks only the names that came through it", () => {
+    // `on` from somewhere else in the same file is not tailess's because `ss` is.
+    const both = `import { ss } from "@/lib/utils";\nimport { on } from "./events";\non("click", { first: true });`;
+    expect(diagnose(both, "src/Card.tsx", new Set(["ss"]))).toEqual([]);
   });
 });

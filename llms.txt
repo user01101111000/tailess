@@ -115,9 +115,12 @@ In development the browser names any variant class on the page with no CSS rule 
 those three shapes included. It only knows what was rendered: a last line, not a reason
 to write them.
 
-The checks only speak about a file that imports from `"tailess"`. Reach the helpers
-through your own re-export and the classes are still enumerated and still verified by
-`check`, but the source-level warnings go quiet.
+The checks speak about a file that imports from `"tailess"`, or from a barrel of the
+project's own that hands the helpers on under their own names (`export { cn, ss } from
+"tailess"` in `@/lib/utils`). An alias is followed only when exactly one file in the
+project fits it and that file is the barrel; where two could, import from `"tailess"` or
+by a relative path in the files you want checked. Never rename a helper on its way into
+or out of a barrel.
 
 ## Docs
 
