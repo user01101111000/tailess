@@ -37,3 +37,18 @@ updates:
       # surprise reformat in a dependency PR hides whatever else is in it.
       - dependency-name: "@biomejs/biome"
         update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+
+      # vitest 5 runs on Node `^22.12 || ^24 || >=26`, and 4.x on `^20 || ^22 || >=24`.
+      # `engines` promises Node >= 20.19, so CI's `verify` runs the whole suite on Node 20,
+      # on Linux and on Windows, which vitest 5 does not support. So 4.x stays, and its
+      # minors and patches still come through `dev-tooling`.
+      #
+      # `@vitest/*` stays with it. The family ships in lockstep, and `@vitest/coverage-v8`
+      # pins `vitest` to its own exact version, so a major of one package alone cannot
+      # install: #103 moved `vitest` to 5.1.2 alone, and `npm ci` stopped on ERESOLVE.
+      # When Node 20 leaves `engines`, remove these two entries and move the whole family
+      # to the next major in one PR.
+      - dependency-name: "vitest"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@vitest/*"
+        update-types: ["version-update:semver-major"]
