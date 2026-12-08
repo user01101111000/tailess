@@ -1,0 +1,101 @@
+name: Release watch
+
+# Two things nobody should have to notice by hand.
+#
+# GitHub's macOS arm64 pool keeps failing to start a job: `verify (macos-latest, 22)` sits
+# queued for 15 minutes, runs no step, and is cancelled with "The job was not acquired by
+# Runner of type hosted even after multiple attempts". In a Release run that skips the
+# publish, and nothing says so: 0.19.0 waited until someone re-ran it by hand. A gate that
+# fails for a real reason is just as quiet. 0.18.0 sat unpublished for three days after a
+# macOS test failed in its gate.
+#
+# - A CI or Release run whose only unfinished jobs are ones GitHub never started is re-run
+#   at once, up to five attempts. Nothing in such a job ran, so the re-run gives the check
+#   its first verdict, not a second chance at one. A job that failed, timed out or was cut
+#   short is never re-run, and release.yml's gate is as strict as it was.
+# - When the version on `main` is not on npm, this finds the Release run that would publish
+#   it. Still going: wait. Stuck on a runner: re-run it, and after five attempts keep
+#   re-running it once an hour. Anything else, or five attempts without a runner: an issue,
+#   assigned to the owner, that closes itself once the version is on npm. A red run was all
+#   0.18.0 ever got, and nobody read it for three days.
+#
+# The logic is scripts/release-watch.mjs, judged against the recorded runs in
+# test/release-watch.test.ts. `workflow_run` and `schedule` run this file as it is on the
+# default branch, so none of it runs on a pull request: its first real run is after merge.
+on:
+  workflow_run:
+    # By name, not by file: a renamed workflow is no error here, just a watch that never runs
+    # again. test/release-watch.test.ts holds these to the names the two files have.
+    workflows: [CI, Release]
+    types: [completed]
+  # Hourly, away from the top of the hour, where GitHub's schedule load peaks. It re-runs a
+  # Release that is still stuck after its five quick attempts, and catches one that ended
+  # with no watch after it.
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+# Nothing by default. Each job asks for what it changes.
+permissions: {}
+
+jobs:
+  rerun:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # re-run the jobs that never started
+      contents: read
+    outputs:
+      rerun: ${{ steps.watch.outputs.rerun }}
+    steps:
+      # The default branch, which is what `workflow_run` checks out: never the code of the
+      # run being judged, which can be a fork's pull request. Pinned to a commit, like every
+      # action in a job that can write.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+
+      - id: watch
+        run: node scripts/release-watch.mjs rerun
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+
+  npm:
+    needs: rerun
+    # After a Release run, on the schedule, and by hand; a CI run publishes nothing. Not when
+    # `rerun` has just re-run the Release run, which is going again, and whose end starts
+    # this once more.
+    if: >-
+      ${{ !cancelled() && needs.rerun.outputs.rerun != 'true'
+      && (github.event_name != 'workflow_run' || github.event.workflow_run.name == 'Release') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # One at a time, so two runs ending together cannot open the same issue twice. A newer
+    # one waiting replaces an older one waiting, which loses nothing: each reads it afresh.
+    concurrency:
+      group: release-watch-npm
+    permissions:
+      actions: write # re-run a Release that is stuck on a runner
+      contents: read
+      issues: write # raise it, and close it again
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+
+      - run: node scripts/release-watch.mjs npm
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
