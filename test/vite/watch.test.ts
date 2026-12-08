@@ -187,6 +187,100 @@ describe("the dev-server watcher", () => {
     expect(server.added).toEqual([]);
   });
 
+  describe("a new file holding only Tailwind's own classes", () => {
+    /**
+     * A server whose stylesheet has been told the list once. The first change after
+     * startup is passed on whatever it holds, which is how a plain class in a new file
+     * used to arrive — by accident, and only that once.
+     */
+    async function told(options?: { ignore: string[] }) {
+      await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4" })`);
+      const plugin = tailess(options);
+      plugin.configResolved({ root: dir, cacheDir: join(dir, ".vite") });
+      const entry = join(dir, "app.css");
+      await plugin.transform.handler.call({ addWatchFile() {} }, '@import "tailwindcss";', entry);
+      const server = fakeServer();
+      plugin.configureServer(server);
+      server.fire("change", join(dir, "a.tsx"));
+      await settle(() => server.emitted.length > 0);
+      expect(server.emitted).toEqual([["change", entry]]);
+      return { server, entry };
+    }
+
+    const quiet = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+    it("re-emits the stylesheet, though tailess's list stays the same", async () => {
+      // Tailwind finds a new file only when the stylesheet is rebuilt, and Vite rebuilds
+      // it only for files it already depends on. With the list unchanged, nothing was
+      // re-emitted, and the class waited for an unrelated save.
+      const { server, entry } = await told();
+      await writeFile(join(dir, "b.tsx"), `export const b = "indent-[317px]";`);
+      server.fire("add", join(dir, "b.tsx"));
+      await settle(() => server.emitted.length > 1);
+      expect(server.emitted).toEqual([
+        ["change", entry],
+        ["change", entry],
+      ]);
+
+      // Once: an edit that changes no list afterwards is Vite's to follow, not this.
+      server.fire("change", join(dir, "b.tsx"));
+      await quiet();
+      expect(server.emitted).toHaveLength(2);
+    });
+
+    it("re-emits for one a rescan has not listed yet", async () => {
+      // A scan already running may have read the folder before the file was written. The
+      // path decides, so the file need not be on disk by the time the rescan runs.
+      const { server } = await told();
+      server.fire("add", join(dir, "later.tsx"));
+      await settle(() => server.emitted.length > 1);
+      expect(server.emitted).toHaveLength(2);
+    });
+
+    it("re-emits once for a burst of them", async () => {
+      const { server } = await told();
+      const names = ["b", "c", "d"];
+      for (const name of names) {
+        await writeFile(join(dir, `${name}.tsx`), `export const ${name} = "gap-[3px]";`);
+      }
+      for (const name of names) server.fire("add", join(dir, `${name}.tsx`));
+      await settle(() => server.emitted.length > 1);
+      await quiet();
+      expect(server.emitted).toHaveLength(2);
+    });
+
+    it("leaves one alone where the scan never reads", async () => {
+      const { server } = await told();
+      for (const file of [".nuxt/types.ts", "node_modules/pkg/x.js", "dist/x.js", "x.txt"]) {
+        await mkdir(join(dir, file, ".."), { recursive: true });
+        await writeFile(join(dir, file), `export const x = "gap-[5px]";`);
+        server.fire("add", join(dir, file));
+      }
+      await quiet();
+      expect(server.emitted).toHaveLength(1);
+    });
+
+    it("leaves one alone in a folder the project's ignore names", async () => {
+      const { server } = await told({ ignore: ["fixtures"] });
+      await mkdir(join(dir, "src", "fixtures"), { recursive: true });
+      await writeFile(join(dir, "src", "fixtures", "x.ts"), `export const x = "gap-[5px]";`);
+      server.fire("add", join(dir, "src", "fixtures", "x.ts"));
+      await quiet();
+      expect(server.emitted).toHaveLength(1);
+    });
+
+    it("does not re-emit for a file removed, which takes no class away", async () => {
+      // A rebuild in dev never drops a class Tailwind has seen, so a removal that leaves
+      // tailess's list as it was has nothing to send.
+      const { server } = await told();
+      await writeFile(join(dir, "b.tsx"), `export const b = "indent-[317px]";`);
+      await rm(join(dir, "b.tsx"));
+      server.fire("unlink", join(dir, "b.tsx"));
+      await quiet();
+      expect(server.emitted).toHaveLength(1);
+    });
+  });
+
   it("ignores a file whose extension is not scanned", async () => {
     await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4" })`);
 

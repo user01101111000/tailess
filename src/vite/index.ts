@@ -1,6 +1,12 @@
 /// <reference types="node" />
 import { isAbsolute, join, resolve, sep } from "node:path";
-import { collect, isScannable, normalizeExtensions } from "../extract/collect.js";
+import {
+  collect,
+  isScannable,
+  normalizeExtensions,
+  scanReads,
+  skippedEverywhere,
+} from "../extract/collect.js";
 import { isTailwindEntry, resolveWithNode } from "../integration/entry.js";
 import { afterImports, afterStatements, buildPrelude } from "../integration/inject.js";
 import { readOptions } from "../integration/options.js";
@@ -269,16 +275,34 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
        */
       let told: string | undefined;
 
-      const onChange = (file: string): void => {
+      /**
+       * Whether a file the scan reads appeared since the last rescan began — which re-emits
+       * the stylesheet even when tailess's list stays the same.
+       *
+       * Tailwind finds a new file only when the stylesheet is rebuilt, and Vite rebuilds it
+       * only for files it already depends on; a file nothing imports is not one. So the
+       * classes Tailwind reads from such a file itself, which tailess never lists, waited
+       * for an unrelated save — with `@tailwindcss/vite` alone as much as beside tailess,
+       * whose re-emit carried them only when the same file changed its list. Not on
+       * `unlink`: a rebuild in dev never drops a class Tailwind has seen.
+       */
+      let appeared = false;
+      const skipped = skippedEverywhere(options.ignore);
+
+      const onChange = (file: string, added = false): void => {
         const path = resolve(file);
         if (!isScannable(path, extensions)) return;
         if (!scanRoots.some((base) => within(path, base))) return;
+        // From the path: a rescan already running may not list the file yet.
+        if (added && scanReads(path, scanRoots, extensions, skipped)) appeared = true;
 
         clearTimeout(timer);
         timer = setTimeout(() => {
+          const arrived = appeared;
+          appeared = false;
           refresh()
             .then(({ css }) => {
-              if (css === told) return;
+              if (css === told && !arrived) return;
               told = css;
               // Rewriting the sidecar is what makes Tailwind rebuild; re-emitting the
               // entry is what makes Vite re-run this chain and push the new CSS. Vite
@@ -295,9 +319,9 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         }, debounceMs);
       };
 
-      server.watcher.on("change", onChange);
-      server.watcher.on("add", onChange);
-      server.watcher.on("unlink", onChange);
+      server.watcher.on("change", (file) => onChange(file));
+      server.watcher.on("add", (file) => onChange(file, true));
+      server.watcher.on("unlink", (file) => onChange(file));
     },
 
     transform: {

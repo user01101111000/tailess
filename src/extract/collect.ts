@@ -1,7 +1,7 @@
 /// <reference types="node" />
-import type { Dirent } from "node:fs";
+import { type Dirent, existsSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, extname, join, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { shared } from "../internal/shared.js";
 import { prefixFirst } from "../internal/tailwind-prefix.js";
 import {
@@ -309,20 +309,70 @@ async function walk(
   for (const entry of entries) {
     const full = join(root, entry.name);
     if (entry.isDirectory()) {
-      // Only the explicit list is skipped — no blanket rule for dot-directories.
-      // Real source lives in some of them (`.storybook/preview.tsx`), and silently
-      // dropping those classes is the exact failure this package exists to prevent.
-      if (ignore.has(entry.name)) continue;
-      if (writesOutput && outputs.has(entry.name)) continue;
+      if (skips(entry.name, writesOutput, ignore, outputs)) continue;
       nested.push(walk(full, extensions, ignore, found, outputs, false, links));
     } else if (entry.isFile() && isScannable(entry.name, extensions)) {
       found.push(full);
     } else if (entry.isSymbolicLink()) {
-      if (ignore.has(entry.name) || (writesOutput && outputs.has(entry.name))) continue;
+      if (skips(entry.name, writesOutput, ignore, outputs)) continue;
       nested.push(follow(full, root, extensions, ignore, found, outputs, links));
     }
   }
   await Promise.all(nested);
+}
+
+/**
+ * Whether {@link walk} passes over a directory, or a link to one, named `name`;
+ * `writesOutput` is whether the folder it sits in is where a build writes. The one rule
+ * the walk and {@link scanReads} share, so a watcher asking about a new file and the scan
+ * that will read it cannot disagree.
+ *
+ * Only the explicit list is skipped — no blanket rule for dot-directories. Real source
+ * lives in some of them (`.storybook/preview.tsx`), and silently dropping those classes
+ * is the exact failure this package exists to prevent.
+ */
+function skips(
+  name: string,
+  writesOutput: boolean,
+  ignore: ReadonlySet<string>,
+  outputs: ReadonlySet<string>,
+): boolean {
+  return ignore.has(name) || (writesOutput && outputs.has(name));
+}
+
+/**
+ * Whether a scan of `roots` reads `file`, decided from its path: a scannable file under
+ * one of them, reached through no directory the walk skips. `ignore` is the set
+ * {@link skippedEverywhere} returns.
+ *
+ * For a watcher that has just seen `file` appear. The files a rescan reports cannot
+ * answer that: a scan already running may have listed the folder before the file was
+ * written, and a wrong "no" leaves its classes waiting for an unrelated save. A link is
+ * not resolved, since the watcher names a file by the path it found it through, as the
+ * walk does.
+ */
+export function scanReads(
+  file: string,
+  roots: readonly string[],
+  extensions: Set<string>,
+  ignore: ReadonlySet<string>,
+): boolean {
+  if (!isScannable(file, extensions)) return false;
+  return roots.some((root) => {
+    const path = relative(root, file);
+    if (path === "") return true;
+    if (path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path)) return false;
+    let parent = root;
+    for (const [depth, name] of path.split(sep).slice(0, -1).entries()) {
+      // The output names count only where a build writes, which takes a look at the disk;
+      // no other name needs one.
+      const writesOutput =
+        depth === 0 || (outputDirs.has(name) && existsSync(join(parent, "package.json")));
+      if (skips(name, writesOutput, ignore, outputDirs)) return false;
+      parent = join(parent, name);
+    }
+    return true;
+  });
 }
 
 /**

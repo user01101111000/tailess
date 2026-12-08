@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   clearCache,
@@ -8,6 +8,8 @@ import {
   defaultExtensions,
   isScannable,
   normalizeExtensions,
+  scanReads,
+  skippedEverywhere,
 } from "../../src/extract/collect.js";
 
 let dir = "";
@@ -70,6 +72,59 @@ describe("collect", () => {
     // Named by the project, a directory is skipped wherever it is.
     const named = await collect({ roots: [dir], ignore: ["coverage"] });
     expect(named.classes).not.toContain("md:route-coverage");
+  });
+
+  it("answers from a path alone what the walk reads, through scanReads", async () => {
+    // A watcher asks this about a file that has just appeared, before a scan could list
+    // it. A "no" the walk would not give leaves the file's classes waiting for another
+    // save; a "yes" it would not give rebuilds the stylesheet for nothing.
+    const files = [
+      "src/a.tsx",
+      "src/node_modules/b.tsx",
+      "node_modules/pkg/c.tsx",
+      ".nuxt/d.ts",
+      ".storybook/preview.tsx",
+      "dist/e.js",
+      "app/build/page.tsx",
+      "app/coverage/page.tsx",
+      "packages/ui/dist/f.js",
+      "packages/ui/src/g.ts",
+      "fixtures/h.tsx",
+      "notes.txt",
+    ];
+    for (const file of files) {
+      await mkdir(dirname(join(dir, file)), { recursive: true });
+      await writeFile(join(dir, file), `ss({ md: "p-4" })`);
+    }
+    await writeFile(join(dir, "packages", "ui", "package.json"), "{}");
+
+    const extensions = normalizeExtensions();
+    const setups: Array<[string[], string[]]> = [
+      [[dir], []],
+      // Named by the project, an output's name is skipped wherever it is.
+      [[dir], ["fixtures", "coverage"]],
+      // Straight under a root is where a build writes, so `app/build` is output here.
+      [[join(dir, "app"), join(dir, "packages")], []],
+    ];
+    for (const [roots, ignore] of setups) {
+      clearCache();
+      const read = new Set((await collect({ roots, ignore })).files);
+      expect(read.size).toBeGreaterThan(0);
+      for (const file of files) {
+        const path = join(dir, file);
+        const answer = scanReads(path, roots, extensions, skippedEverywhere(ignore));
+        expect([file, answer]).toEqual([file, read.has(path)]);
+      }
+    }
+  });
+
+  it("reads nothing outside its roots, and a root that is a file", () => {
+    const extensions = normalizeExtensions();
+    const skipped = skippedEverywhere();
+    expect(scanReads(join(dir, "..", "x.tsx"), [dir], extensions, skipped)).toBe(false);
+    expect(scanReads(join(`${dir}-sibling`, "x.tsx"), [dir], extensions, skipped)).toBe(false);
+    expect(scanReads(join(dir, "..x", "y.tsx"), [dir], extensions, skipped)).toBe(true);
+    expect(scanReads(join(dir, "x.tsx"), [join(dir, "x.tsx")], extensions, skipped)).toBe(true);
   });
 
   it("still scans dot-directories that hold real source", async () => {
