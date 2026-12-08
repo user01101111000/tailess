@@ -33,7 +33,8 @@
  *   --timeout   seconds to wait at each step after that (default 60). A working server
  *               takes about a second, so this only decides how long a broken one costs.
  *
- * Once `--expect` is served, and with the server left alone for a moment before each change:
+ * Once `--expect` is served, and with the server left alone for a moment and the stylesheet
+ * read once before each change:
  *   1. append `void ss({ md: "<fresh>" })` to `--edit`  → its rule is served;
  *   2. restore the file                                → the rule is gone;
  *   3. write `--new-file` with another fresh class     → its rule is served;
@@ -232,6 +233,22 @@ async function waitFor(what, test, timeout, server) {
  */
 const quiet = 2000;
 
+/**
+ * The stylesheet once `quiet` has passed, read right before a change.
+ *
+ * The wait alone does not make a step answer for itself. Work a step set off can end after
+ * the step passed by marking the stylesheet stale, and nothing asks for it during the wait,
+ * so the first request after the next change rebuilds it whatever that change did. That
+ * shows wherever a step passes before its work ends: CI's Linux runners passed most steps
+ * in 10–60 ms, and on Windows, polled every 5 ms, step 5 passed with the Vite plugin's
+ * re-emit for new files taken out. Reading here rebuilds what is stale first; from then on
+ * only the change can make the stylesheet differ.
+ */
+async function settled() {
+  await sleep(quiet);
+  return stylesheet(options);
+}
+
 const used = new Set();
 
 /** A utility no file holds yet: a fresh arbitrary value every time. */
@@ -271,36 +288,36 @@ try {
   await waitFor(`${options.expect} at startup`, served(options.expect), startupTimeout, server);
 
   const edited = `md:${fresh()}`;
-  if (hasRule(await stylesheet(options), edited)) {
+  if (hasRule(await settled(), edited)) {
     throw new Error(`${edited} is served before any file holds it`);
   }
-  await sleep(quiet);
   restore = true;
   writeFileSync(options.edit, `${original}\nvoid ss({ md: "${edited.slice(3)}" });\n`);
   await waitFor(`${edited} after an edit adds it`, served(edited), timeout, server);
-  await sleep(quiet);
+  await settled();
   writeFileSync(options.edit, original);
   restore = false;
   await waitFor(`${edited} gone once the edit is undone`, gone(edited), timeout, server);
 
   const created = `md:${fresh()}`;
-  await sleep(quiet);
+  if (hasRule(await settled(), created)) {
+    throw new Error(`${created} is served before any file holds it`);
+  }
   remove = true;
   writeFileSync(
     options.newFile,
     `import { ss } from "tailess";\n\nexport const probe = ss({ md: "${created.slice(3)}" });\n`,
   );
   await waitFor(`${created} from a file nothing imports`, served(created), timeout, server);
-  await sleep(quiet);
+  await settled();
   rmSync(options.newFile);
   remove = false;
   await waitFor(`${created} gone with the file`, gone(created), timeout, server);
 
   const plain = fresh();
-  if (hasRule(await stylesheet(options), plain)) {
+  if (hasRule(await settled(), plain)) {
     throw new Error(`${plain} is served before any file holds it`);
   }
-  await sleep(quiet);
   remove = true;
   writeFileSync(options.newFile, `export const probe = "${plain}";\n`);
   await waitFor(
