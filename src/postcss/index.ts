@@ -167,7 +167,8 @@ async function isTailwindStylesheet(root: Root, from: string | undefined): Promi
  * **Next.js** and any other PostCSS-based setup. (On Vite, use `tailess/vite`
  * instead, however Tailwind is compiled there: `@tailwindcss/vite` compiles CSS before
  * PostCSS ever runs, and with `@tailwindcss/postcss` Vite's dev server does not rebuild
- * the stylesheet for a file created while it runs. Where both run, this one steps aside.)
+ * the stylesheet for a file created while it runs. Where both run, this one still adds
+ * its own list, and stops warning about what the Vite plugin covers.)
  *
  * tailess builds variant prefixes (`md:`, `hover:`, …) at runtime, so those full
  * class names never appear literally in your source and Tailwind's scanner misses
@@ -252,18 +253,22 @@ function sidecarScope(options: TailessPostcssOptions): string | undefined {
   return createHash("sha256").update(key).digest("hex").slice(0, 10);
 }
 
-let warnedAboutOrder = false;
-
 /**
  * True when this is Vite's dev server running the PostCSS stage: Vite adds its
  * `vite-url-rewrite` plugin to the chain, and sets `NODE_ENV` to `development` for
  * `vite` and to `production` for `vite build`.
  *
- * What is missed if either signal changes is a hint, never a class, so a miss is
- * silence rather than a wrong answer.
+ * A build keeps a `NODE_ENV` the project set itself, though — in the shell or a `.env`
+ * file — and `astro build --devOutput` sets `development` on purpose, while
+ * `storybook build` sets `production` only when nothing else has. Nothing PostCSS sees
+ * tells a build from the dev server, so a `build` command line rules one out.
+ *
+ * What is missed if a signal changes is a hint, never a class, so a miss is silence
+ * rather than a wrong answer.
  */
 function underViteDev(helpers: Helpers): boolean {
   if (process.env.NODE_ENV !== "development") return false;
+  if (process.argv.slice(2).includes("build")) return false;
   const plugins = helpers.result.processor?.plugins ?? [];
   return plugins.some(
     (plugin) =>
@@ -284,19 +289,19 @@ const tailessPostcss = Object.assign(
       async Once(root, helpers) {
         const from = helpers.result.opts?.from;
 
-        // `tailess/vite` already put the list in this stylesheet, before PostCSS ran: a
-        // Vite project whose `postcss.config` is shared with Next.js, say. A second list
-        // adds nothing, and a dir-dependency costs Vite a glob of the project on every
-        // rebuild. First, so a plugin listed after Tailwind's does not report as
-        // unstyled the classes the Vite plugin did hand over.
-        if (carriesList(root.source?.input?.css ?? "", from)) return;
+        // `tailess/vite` already put its list in this stylesheet, before PostCSS ran: a
+        // Vite project whose `postcss.config` is shared with Next.js, say. This plugin
+        // still adds its own, which its options may make wider. What the Vite plugin
+        // covers is no longer worth a warning, though: the classes it handed over have
+        // CSS whatever the order below, and its watcher follows new files.
+        const listed = carriesList(root.source?.input?.css ?? "", from);
 
         // Injecting into a stylesheet Tailwind doesn't compile would leak our
         // directives into the output, so bail unless utilities land here.
         if (!(await isTailwindStylesheet(root, from))) {
-          if (!warnedAboutOrder && ranAfterTailwind(root)) {
-            warnedAboutOrder = true;
-            console.warn(
+          if (!listed && ranAfterTailwind(root)) {
+            warnOnce(
+              "postcss-order",
               '[tailess] "tailess/postcss" ran after "@tailwindcss/postcss", so Tailwind ' +
                 "had already compiled and no md:/hover:/dark: class will have any CSS. " +
                 'List "tailess/postcss" first in your postcss config.',
@@ -309,7 +314,7 @@ const tailessPostcss = Object.assign(
         // expands the dir-dependency below once, when the stylesheet is built. A file
         // created after that is in neither, so its classes wait for some other save. Only
         // the Vite plugin has the dev server's watcher to follow it.
-        if (options.diagnostics !== "off" && underViteDev(helpers)) {
+        if (!listed && options.diagnostics !== "off" && underViteDev(helpers)) {
           warnOnce(
             "postcss-under-vite",
             '[tailess] "tailess/postcss" is running in Vite\'s dev server, which does not ' +
@@ -317,7 +322,7 @@ const tailessPostcss = Object.assign(
               "a new file (a story, a page found by import.meta.glob) has no CSS until another " +
               "source file is saved or the server restarts. Builds are complete either way. " +
               'Add tailess() from "tailess/vite" to the Vite config\'s plugins (in Storybook, ' +
-              "through viteFinal) and this plugin steps aside for it.",
+              "through viteFinal), which follows new files; this plugin can stay beside it.",
           );
         }
 

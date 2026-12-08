@@ -46,27 +46,23 @@ export function sourceLiterals(classes: readonly string[]): string[] {
 }
 
 /**
- * Where a stylesheet's leading block-less statements end: comments, `@charset`,
- * `@import`, `@layer a, b;`, `@namespace`, and Tailwind's own `@source`, `@plugin` or
- * `@config`. The injection goes there rather than at offset 0.
- *
- * CSS ignores an `@import` that follows a rule, and the injection carries one — the
- * marker. Prepended, it pushed a font's `@import url("https://fonts…")` behind
- * `:root{--tailess:1}`, and the font vanished from dev and production CSS alike.
+ * A stylesheet's leading block-less statements, in order: each one's name, lowercased,
+ * and the offset just past its `;`. Comments between them are skipped; the first rule,
+ * block or unterminated statement ends the run.
  */
-export function afterStatements(css: string): number {
-  let end = 0;
+function* leadingStatements(css: string): Generator<{ name: string; end: number }> {
   let i = 0;
   for (;;) {
     while (i < css.length) {
       if (/\s/.test(css[i] as string)) i += 1;
       else if (css.startsWith("/*", i)) {
         const close = css.indexOf("*/", i + 2);
-        if (close === -1) return end;
+        if (close === -1) return;
         i = close + 2;
       } else break;
     }
-    if (css[i] !== "@") return end;
+    if (css[i] !== "@") return;
+    const name = (/^@([\w-]*)/.exec(css.slice(i, i + 64))?.[1] ?? "").toLowerCase();
     let depth = 0;
     let j = i + 1;
     for (; j < css.length; j += 1) {
@@ -78,13 +74,51 @@ export function afterStatements(css: string): number {
         j = k;
       } else if (c === "(") depth += 1;
       else if (c === ")") depth -= 1;
-      else if (c === "{") return end;
+      else if (c === "{") return;
       else if (c === ";" && depth <= 0) break;
     }
-    if (j >= css.length) return end;
-    end = j + 1;
-    i = end;
+    if (j >= css.length) return;
+    yield { name, end: j + 1 };
+    i = j + 1;
   }
+}
+
+/**
+ * Where a stylesheet's leading block-less statements end: comments, `@charset`,
+ * `@import`, `@layer a, b;`, `@namespace`, and Tailwind's own `@source`, `@plugin`,
+ * `@config` or `@custom-variant`. The inline list goes there rather than at offset 0.
+ *
+ * CSS ignores an `@import` that follows a rule, and the inline list carries one — the
+ * marker. Prepended, it pushed a font's `@import url("https://fonts…")` behind
+ * `:root{--tailess:1}`, and the font vanished from dev and production CSS alike.
+ */
+export function afterStatements(css: string): number {
+  let end = 0;
+  for (const statement of leadingStatements(css)) end = statement.end;
+  return end;
+}
+
+/**
+ * Where a stylesheet's own leading `@import`s end: past `@charset`, `@layer a, b;` and
+ * the consecutive `@import`s after them. The one place another `@import` is valid.
+ *
+ * postcss-import, which Vite runs ahead of a project's own PostCSS plugins, deletes an
+ * `@import` that follows any other statement, and says so only in Vite's log. Put after
+ * every leading statement, the sidecar's import followed shadcn/ui's
+ * `@custom-variant dark (…);`, or a `@plugin` or `@source` line, and with Tailwind
+ * compiled through PostCSS every runtime-built class lost its CSS.
+ */
+export function afterImports(css: string): number {
+  let end = 0;
+  let imported = false;
+  for (const { name, end: at } of leadingStatements(css)) {
+    if (name === "import") {
+      imported = true;
+      end = at;
+    } else if (!imported && (name === "charset" || name === "layer")) end = at;
+    else break;
+  }
+  return end;
 }
 
 /** What the build knows about the project that the browser should, beyond its classes. */

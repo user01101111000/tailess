@@ -8,8 +8,13 @@ Not `tailess/postcss`: Vite rebuilds a stylesheet only when a file it already de
 changes, so the PostCSS plugin builds every class but misses a variant class in a file
 created while the dev server runs, until another file is saved. The Vite plugin has the dev server's
 watcher and follows it. A `postcss.config` shared with Next.js, as under Storybook's
-`nextjs-vite`, can keep `tailess/postcss` as well: it steps aside wherever the Vite plugin
-has run.
+`nextjs-vite`, can keep `tailess/postcss` as well: it still adds its own list, and stops
+warning about what the Vite plugin covers.
+
+[`src/app.css`](./src/app.css) has a statement after its import, as shadcn/ui's stylesheet
+does, and limits Tailwind's own scan to `src/`. A class named in a script or in this README
+then cannot stand in for one tailess failed to hand over, so the build check below fails
+when tailess does.
 
 The example installs tailess from the repository, and `dist/` is not committed, so build the
 package at the repository root first:

@@ -180,7 +180,7 @@ describe("carriesList", () => {
 
   it("does not take a file of the same name that no integration here writes", () => {
     // A `tailess.css` of the project's own, or one a `tailess emit` in another process
-    // keeps: only a list a plugin in this process keeps fresh lets the other step aside.
+    // keeps: only a list a plugin in this process keeps fresh lets the other go quiet.
     expect(
       carriesList(`@import "./tailess/tailess.css";`, join(dir, "unregistered", "app.css")),
     ).toBe(false);
@@ -204,5 +204,29 @@ describe("carriesList", () => {
     expect(carriesList(`@import "tailwindcss";\n.a{}\n:root{--tailess:1}`, from())).toBe(false);
     expect(carriesList(`@import "tailwindcss";`, from())).toBe(false);
     expect(carriesList("", from())).toBe(false);
+  });
+
+  it("counts an import only among the stylesheet's own imports, where postcss-import keeps it", () => {
+    // After `@custom-variant`, `@plugin` or `@source`, Vite's postcss-import deletes the
+    // import, so no list arrives however the text reads.
+    const sidecar = createSidecar(join(dir, ".vite"));
+    const specifier = importSpecifier(from(), sidecar.path) as string;
+    for (const statement of [
+      "@custom-variant dark (&:is(.dark *));",
+      '@plugin "@tailwindcss/typography";',
+      '@source "../ui";',
+    ]) {
+      expect(
+        carriesList(`@import "tailwindcss";\n${statement}\n@import "${specifier}";`, from()),
+        statement,
+      ).toBe(false);
+      expect(
+        carriesList(`@import "tailwindcss";\n@import "${specifier}";\n${statement}`, from()),
+        statement,
+      ).toBe(true);
+    }
+    expect(carriesList(`@charset "utf-8";\n@layer a, b;\n@import "${specifier}";`, from())).toBe(
+      true,
+    );
   });
 });

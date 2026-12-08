@@ -12,7 +12,7 @@ import { writeAtomically } from "../integration/sidecar.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 import { hasRule } from "../internal/selector.js";
 import { type Command, commands, jsonResult } from "./result.js";
-import { findHost, readWiring, runDoctor, runInit } from "./setup.js";
+import { findHost, nonCode, readWiring, runDoctor, runInit } from "./setup.js";
 import {
   type CompiledSheet,
   findBrokenAcross,
@@ -523,7 +523,8 @@ async function loadCompiler(cwd: string): Promise<Compile> {
 }
 
 /** A local module a config pulls its plugin list from, which this cannot always follow. */
-const localImport = /^[ \t]*import\b[^;]*?["']\.[^"'\n]*["']|\brequire\(\s*["']\.[^"'\n]*["']/m;
+const localImport =
+  /^[ \t]*import\b[^;]*?["'](\.[^"'\n]*)["']|\brequire\(\s*["'](\.[^"'\n]*)["']/gm;
 
 /** True when `dir` is `root` or inside it. */
 function inside(root: string, dir: string): boolean {
@@ -578,8 +579,11 @@ async function pluginLooksUnwired(cwd: string, roots: readonly string[]): Promis
     // "./vite.base.js"`, the shape every monorepo and shared preset has — may do it
     // through a package this cannot read, and concluding "unwired" there failed a
     // correctly wired project under `--strict`. A guess that cannot see the whole config
-    // has to abstain.
-    if (localImport.test(maskLiterals(host.source))) return false;
+    // has to abstain. `./package.json`, read for a version or a dependency list, holds no
+    // plugins, and abstaining for it passed a project nothing wires.
+    for (const match of maskLiterals(host.source).matchAll(localImport)) {
+      if (!nonCode.test(match[1] ?? match[2] ?? "")) return false;
+    }
   }
   return true;
 }

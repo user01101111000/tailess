@@ -230,9 +230,12 @@ plugin list into a local preset (`plugins: sharedPlugins()` from `./vite.shared`
 PostCSS entry counts only when it is listed, not `false`, and ahead of
 `@tailwindcss/postcss`. A Vite project is asked for the Vite plugin even when Tailwind
 comes from its `postcss.config`; one already wired there with `tailess/postcss` passes,
-with a note about [what that misses](#vite). `init` edits `vite.config` and
-`postcss.config` files; for a framework's config or a JSON or YAML one it prints the line
-to add instead.
+with a note about [what that misses](#vite). That takes a `vite.config` that a
+`package.json` script runs, or that calls `tailess()`: one kept only for Vitest — beside a
+Next.js app, which reads nothing but its `postcss.config` — is left alone. `init` edits
+`vite.config` and `postcss.config` files; for a framework's config or a JSON or YAML one it
+prints the line to add instead. A Vite config it cannot edit, with Tailwind from a
+`postcss.config`, gets `tailess/postcss` added there, and the Vite line printed.
 
 Or do it by hand — an import and a `plugins` entry in Vite, one entry in PostCSS.
 
@@ -264,9 +267,9 @@ Vue or Svelte `<style>` block, or an inline `<style>` in `index.html`, is handle
 when a file it already depends on changes, so `tailess/postcss` there builds every class
 but misses a variant class in a file created while the dev server runs — a new story, a
 page found by `import.meta.glob` — until another file is saved. The Vite plugin watches
-for those files. A `postcss.config` shared with Next.js can keep `tailess/postcss`: it
-steps aside wherever the Vite plugin has run, and when it runs in Vite's dev server
-without it, it says so once. [`examples/vite-postcss`](https://github.com/user01101111000/tailess/tree/main/examples/vite-postcss)
+for those files. A `postcss.config` shared with Next.js can keep `tailess/postcss`: beside
+the Vite plugin it still adds its own list and stops warning, and when it runs in Vite's
+dev server without it, it says so once. [`examples/vite-postcss`](https://github.com/user01101111000/tailess/tree/main/examples/vite-postcss)
 is this setup, and CI adds a file nothing imports under its running dev server.
 
 **Storybook** on its Vite builder loads your `vite.config` by itself, so it needs nothing

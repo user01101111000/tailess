@@ -13,7 +13,7 @@ const css = readdirSync(assets)
 const selectorFor = (cls) =>
   `.${[...cls].map((ch) => (/[a-zA-Z0-9_-]/.test(ch) ? ch : `\\${ch}`)).join("")}`;
 
-const built = ["md:p-10", "hover:shadow-md"];
+const built = ["md:p-10", "hover:shadow-md", "dark:bg-zinc-900"];
 const literal = ["rounded-lg", "border", "p-4"];
 const missing = [...built, ...literal].filter((cls) => !css.includes(selectorFor(cls)));
 if (!/--tailess:\s*1/.test(css)) missing.push("the integration's marker");

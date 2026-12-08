@@ -32,6 +32,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+/** A `package.json` whose scripts run Vite: what says a `vite.config` builds the app. */
+const viteScripts = `{ "scripts": { "dev": "vite", "build": "vite build" } }\n`;
+
 /** Run a command quietly, returning its exit code and what it printed. */
 async function capture(fn: () => Promise<number>) {
   const out: string[] = [];
@@ -237,6 +240,7 @@ describe("finding which integration a project needs", () => {
   it("answers for the Vite config when a Vite project gets Tailwind from PostCSS", async () => {
     // Only the Vite plugin follows a file created while the dev server runs. The PostCSS
     // config rides along, so a `tailess/postcss` wired there is not read as missing.
+    await writeFile(join(dir, "package.json"), viteScripts);
     await writeFile(join(dir, "vite.config.ts"), `export default { plugins: [react()] };\n`);
     await writeFile(
       join(dir, "postcss.config.mjs"),
@@ -436,6 +440,7 @@ describe("a Vite project that gets Tailwind from PostCSS", () => {
   const misordered = `export default {\n  plugins: { "@tailwindcss/postcss": {}, "tailess/postcss": {} },\n};\n`;
 
   const project = async (postcss: string, vite = viteConfig) => {
+    await writeFile(join(dir, "package.json"), viteScripts);
     await writeFile(join(dir, "vite.config.ts"), vite);
     await writeFile(join(dir, "postcss.config.mjs"), postcss);
   };
@@ -556,7 +561,7 @@ describe("a Vite project that gets Tailwind from PostCSS", () => {
   });
 
   it("says nothing about PostCSS once the Vite plugin is there", async () => {
-    // A `postcss.config` shared with Next.js keeps tailess/postcss, which steps aside.
+    // A `postcss.config` shared with Next.js keeps tailess/postcss, which goes quiet.
     await project(
       wiredPostcss,
       `import tailess from "tailess/vite";\nexport default { plugins: [tailess()] };\n`,
@@ -564,6 +569,89 @@ describe("a Vite project that gets Tailwind from PostCSS", () => {
     const { code, output } = await capture(() => runDoctor(dir));
     expect(code).toBe(0);
     expect(output).toBe("[tailess] vite.config.ts calls the plugin. Nothing to do.");
+  });
+
+  it("passes tailess/postcss when the Vite config imports a module doctor cannot read", async () => {
+    // Every build has its classes whatever that module holds. Whether it adds the Vite
+    // plugin, which follows new files, is all it leaves open — and a second `tailess()` is
+    // not an edit to make on a guess.
+    await project(
+      wiredPostcss,
+      `import { defineConfig } from "vite";\nimport { alias } from "./shared-config";\n\nexport default defineConfig({\n  plugins: [react()],\n  resolve: { alias },\n});\n`,
+    );
+    const json = await capture(() => runDoctor(dir, true));
+    expect(json.code).toBe(0);
+    expect(JSON.parse(json.output)).toMatchObject({
+      host: "vite",
+      wired: true,
+      newFiles: null,
+      unread: "./shared-config",
+      fixable: false,
+    });
+    const prose = await capture(() => runDoctor(dir));
+    expect(prose.output).toContain("imports ./shared-config, which doctor could not read");
+    expect(prose.output).not.toContain("no variant class on the page has CSS");
+    expect(prose.output).not.toContain("npx tailess init");
+
+    const before = await readFile(join(dir, "vite.config.ts"), "utf8");
+    const init = await capture(() => runInit(dir, true));
+    expect(init.code).toBe(0);
+    expect(init.output).toContain("Nothing was written");
+    expect(await readFile(join(dir, "vite.config.ts"), "utf8")).toBe(before);
+  });
+
+  it("cannot tell, past a module it cannot read, whether a misordered PostCSS list matters", async () => {
+    // If that module adds the Vite plugin, the order there is moot and the build is whole:
+    // failing it on a guess would fail a working build.
+    await project(
+      misordered,
+      `import { defineConfig } from "vite";\nimport { plugins } from "./shared-config";\n\nexport default defineConfig({ plugins });\n`,
+    );
+    const { code, output } = await capture(() => runDoctor(dir, true));
+    expect(code).toBe(0);
+    expect(JSON.parse(output)).toMatchObject({ wired: null, unread: "./shared-config" });
+  });
+
+  it("has init wire tailess/postcss when it cannot edit the Vite config", async () => {
+    // With no plugins list to add `tailess()` to, the PostCSS config still takes the plugin
+    // that builds every class: the one-command fix this setup had before.
+    const bare = `export default { server: { port: 3000 } };\n`;
+    await project(tailwindOnly, bare);
+    const json = await capture(() => runDoctor(dir, true));
+    expect(json.code).toBe(1);
+    expect(JSON.parse(json.output)).toMatchObject({ host: "vite", wired: false, fixable: true });
+    expect((await capture(() => runDoctor(dir))).output).toContain(
+      'It adds "tailess/postcss" to postcss.config.mjs instead',
+    );
+
+    const init = await capture(() => runInit(dir, true));
+    expect(init.code).toBe(0);
+    expect(init.output).toContain('so this adds "tailess/postcss" to postcss.config.mjs instead');
+    expect(await readFile(join(dir, "vite.config.ts"), "utf8")).toBe(bare);
+    const written = await readFile(join(dir, "postcss.config.mjs"), "utf8");
+    expect(written.indexOf('"tailess/postcss"')).toBeGreaterThan(-1);
+    expect(written.indexOf('"tailess/postcss"')).toBeLessThan(
+      written.indexOf('"@tailwindcss/postcss"'),
+    );
+
+    // Wired that way the project passes, and init has nothing left it can do.
+    expect((await capture(() => runDoctor(dir))).code).toBe(0);
+    const again = await capture(() => runInit(dir, true));
+    expect(again.code).toBe(0);
+    expect(again.output).toContain("nothing was written");
+  });
+
+  it("leaves a framework's postcss.config alone when it cannot edit the framework config", async () => {
+    // Nuxt reads its own `postcss` key and no `postcss.config`, so wiring that file would
+    // be an edit that does nothing.
+    const config = `export default defineNuxtConfig({\n  css: ["~/assets/app.css"],\n});\n`;
+    await writeFile(join(dir, "nuxt.config.ts"), config);
+    await writeFile(join(dir, "postcss.config.mjs"), tailwindOnly);
+    const doctor = await capture(() => runDoctor(dir, true));
+    expect(doctor.code).toBe(1);
+    expect(JSON.parse(doctor.output)).toMatchObject({ file: "nuxt.config.ts", fixable: false });
+    expect((await capture(() => runInit(dir, true))).code).toBe(2);
+    expect(await readFile(join(dir, "postcss.config.mjs"), "utf8")).toBe(tailwindOnly);
   });
 
   it("reads a framework config's own postcss key the same way, and does not edit it", async () => {
@@ -574,12 +662,109 @@ describe("a Vite project that gets Tailwind from PostCSS", () => {
     expect(doctor.output).toContain('nuxt.config.ts runs "tailess/postcss"');
     expect(doctor.output).toContain("vite: { plugins: [tailess()] }");
 
+    // Every build has its classes, so a config init does not edit is no failure here.
     const init = await capture(() => runInit(dir, true));
-    expect(init.code).toBe(2);
+    expect(init.code).toBe(0);
     expect(init.output).toContain("Nuxt's own config");
+    expect(init.output).toContain("nothing was written");
     // Nothing about what it would add, since it adds nothing.
     expect(init.output).not.toContain("follows those too");
     expect(await readFile(join(dir, "nuxt.config.ts"), "utf8")).toBe(config);
+  });
+});
+
+describe("a vite.config that only configures Vitest", () => {
+  // Next.js reads the postcss.config and never the vite.config, which a Next app keeps for
+  // Vitest. Read as a Vite project, init wired the Vitest config, and doctor and
+  // `check --strict` then passed a build with no variant CSS.
+  const vitest = `import { defineConfig } from "vitest/config";\n\nexport default defineConfig({\n  plugins: [],\n  test: { environment: "jsdom" },\n});\n`;
+  const tailwindOnly = `export default {\n  plugins: { "@tailwindcss/postcss": {} },\n};\n`;
+  const wiredPostcss = `export default {\n  plugins: { "tailess/postcss": {}, "@tailwindcss/postcss": {} },\n};\n`;
+
+  const project = async (manifest: object, postcss = tailwindOnly) => {
+    await writeFile(join(dir, "package.json"), JSON.stringify(manifest));
+    await writeFile(join(dir, "vite.config.ts"), vitest);
+    await writeFile(join(dir, "postcss.config.mjs"), postcss);
+  };
+
+  it("reads a Next.js app's postcss.config, and has init wire that", async () => {
+    await project({
+      scripts: { dev: "next dev", build: "next build", test: "vitest" },
+      dependencies: { next: "16.0.0" },
+    });
+    const doctor = await capture(() => runDoctor(dir, true));
+    expect(doctor.code).toBe(1);
+    expect(JSON.parse(doctor.output)).toMatchObject({
+      host: "postcss",
+      file: "postcss.config.mjs",
+      wired: false,
+      fixable: true,
+    });
+
+    expect((await capture(() => runInit(dir, true))).code).toBe(0);
+    expect(await readFile(join(dir, "vite.config.ts"), "utf8")).toBe(vitest);
+    expect(await readFile(join(dir, "postcss.config.mjs"), "utf8")).toContain(
+      `"tailess/postcss": {}, "@tailwindcss/postcss": {}`,
+    );
+    const after = await capture(() => runDoctor(dir));
+    expect(after.code).toBe(0);
+    expect(after.output).toBe("[tailess] postcss.config.mjs calls the plugin. Nothing to do.");
+  });
+
+  it("is not fooled by a tailess() an earlier init put in the Vitest config", async () => {
+    // What a project wired by the misreading looks like: the Vitest config calls the
+    // plugin, Next never loads it, and the build has no variant CSS.
+    await project({ scripts: { test: "vitest" }, devDependencies: { next: "16.0.0" } });
+    await writeFile(
+      join(dir, "vite.config.ts"),
+      `import tailess from "tailess/vite";\nexport default { plugins: [tailess()], test: {} };\n`,
+    );
+    const { code, output } = await capture(() => runDoctor(dir, true));
+    expect(code).toBe(1);
+    expect(JSON.parse(output)).toMatchObject({ host: "postcss", wired: false });
+  });
+
+  it("knows Next.js by its config too, and says nothing about new files", async () => {
+    // A monorepo app whose `next` is declared at the root, say.
+    await project({ scripts: { test: "vitest" } }, wiredPostcss);
+    await writeFile(join(dir, "next.config.ts"), "export default {};\n");
+    await writeFile(
+      join(dir, "vite.config.ts"),
+      `import tailess from "tailess/vite";\nexport default { plugins: [tailess()], test: {} };\n`,
+    );
+    const { code, output } = await capture(() => runDoctor(dir));
+    expect(code).toBe(0);
+    expect(output).toBe("[tailess] postcss.config.mjs calls the plugin. Nothing to do.");
+  });
+
+  it("is a PostCSS project when no script runs Vite", async () => {
+    // `vitest --config vite.config.ts` names the file, and runs no build.
+    await project({ scripts: { build: "webpack", test: "vitest --config vite.config.ts" } });
+    expect((await findHost(dir)).kind).toBe("postcss");
+  });
+
+  it("is a Vite project when a script runs Vite, however it is spelled", async () => {
+    for (const script of [
+      "vite",
+      "tsc -b && vite build",
+      "node_modules/.bin/vite --port 3000",
+      "react-router dev",
+      "remix vite:build",
+    ]) {
+      await project({ scripts: { build: script } });
+      expect((await findHost(dir)).kind, script).toBe("vite");
+    }
+  });
+
+  it("is a Vite project when the vite.config calls the plugin, scripts or not", async () => {
+    await project({});
+    await writeFile(
+      join(dir, "vite.config.ts"),
+      `import tailess from "tailess/vite";\nexport default { plugins: [tailess()] };\n`,
+    );
+    const { code, output } = await capture(() => runDoctor(dir));
+    expect(code).toBe(0);
+    expect(output).toBe("[tailess] vite.config.ts calls the plugin. Nothing to do.");
   });
 });
 
