@@ -27,30 +27,25 @@
  *               for being gone — otherwise reading the wrong stylesheet, or a half-built
  *               one, would pass every "gone" check by never having held the rule at all.
  *   --edit      a file that already imports `ss` from "tailess"; a call is appended to it.
- *   --new-file  a path nothing uses; a file is written there that nothing imports. The
- *               last step writes beside it, with `-plain` before the extension, which
- *               nothing may use either.
+ *   --new-file  a path nothing uses; a file is written there that nothing imports.
  *   --startup-timeout  seconds to wait for the server and `--expect` (default 180). A cold
  *               first compile is slow: Turbopack took over a minute on a Windows laptop.
  *   --timeout   seconds to wait at each step after that (default 60). A working server
  *               takes about a second, so this only decides how long a broken one costs.
  *
- * Once `--expect` is served, and with the server left alone for a moment before each change:
+ * Once `--expect` is served, and with the server left alone for a moment and the stylesheet
+ * read once before each change:
  *   1. append `void ss({ md: "<fresh>" })` to `--edit`  → its rule is served;
  *   2. restore the file                                → the rule is gone;
  *   3. write `--new-file` with another fresh class     → its rule is served;
  *   4. delete the file                                 → the rule is gone;
- *   5. write a file beside it holding only a plain
- *      class, with no tailess call: one Tailwind
- *      reads itself                                    → its rule is served.
+ *   5. write it again holding only a plain class, with
+ *      no tailess call: one Tailwind reads itself      → its rule is served.
  *
  * Step 5 comes after the others on purpose. The Vite plugin re-emits the stylesheet on the
  * first change after startup whatever it holds, so a plain class tried first passes there
- * by accident. It writes to a path no earlier step used: when it re-created the file step 4
- * had just deleted, most of CI's Vite jobs on Linux served the class in 10–17 ms. That is
- * faster than the Vite plugin's debounce lets it react, so the step could not tell whether
- * the plugin did its part. No step checks that the plain class's rule goes: a rebuild in dev
- * never drops a class Tailwind has seen.
+ * by accident. No step checks that its rule goes: a rebuild in dev never drops a class
+ * Tailwind has seen.
  *
  * Each fresh class is a new arbitrary value, so nothing an earlier run left in a cache can
  * answer for it. The edited file is restored and the server stopped however the run ends.
@@ -94,18 +89,10 @@ function parse(argv) {
     expect: flags.expect,
     edit: flags.edit,
     newFile: flags["new-file"],
-    plainFile: beside(flags["new-file"]),
     startupTimeout: seconds(flags["startup-timeout"] ?? "180"),
     timeout: seconds(flags.timeout ?? "60"),
     command,
   };
-}
-
-/** `--new-file` with `-plain` before its extension: where the last step writes. */
-function beside(file) {
-  const name = Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\")) + 1;
-  const dot = file.lastIndexOf(".");
-  return dot > name ? `${file.slice(0, dot)}-plain${file.slice(dot)}` : `${file}-plain`;
 }
 
 function seconds(value) {
@@ -246,6 +233,22 @@ async function waitFor(what, test, timeout, server) {
  */
 const quiet = 2000;
 
+/**
+ * The stylesheet once `quiet` has passed, read right before a change.
+ *
+ * The wait alone does not make a step answer for itself. Work a step set off can end after
+ * the step passed by marking the stylesheet stale, and nothing asks for it during the wait,
+ * so the first request after the next change rebuilds it whatever that change did. That
+ * shows wherever a step passes before its work ends: CI's Linux runners passed most steps
+ * in 10–60 ms, and on Windows, polled every 5 ms, step 5 passed with the Vite plugin's
+ * re-emit for new files taken out. Reading here rebuilds what is stale first; from then on
+ * only the change can make the stylesheet differ.
+ */
+async function settled() {
+  await sleep(quiet);
+  return stylesheet(options);
+}
+
 const used = new Set();
 
 /** A utility no file holds yet: a fresh arbitrary value every time. */
@@ -263,12 +266,8 @@ const original = readFileSync(options.edit, "utf8");
 if (!/import\s*\{[^}]*\bss\b[^}]*\}\s*from\s*["']tailess["']/.test(original)) {
   unusable(`${options.edit} does not import ss from "tailess", and a call to it is appended`);
 }
-for (const path of [options.newFile, options.plainFile]) {
-  if (existsSync(path)) {
-    unusable(
-      `${path} exists; --new-file, and beside it with -plain, have to be paths nothing uses`,
-    );
-  }
+if (existsSync(options.newFile)) {
+  unusable(`${options.newFile} exists; --new-file has to be a path nothing uses`);
 }
 if (options.url && (await answers(options.url))) {
   unusable(`something already answers at ${options.url}, and it would be probed instead`);
@@ -283,53 +282,52 @@ const served = (cls) => (css) => hasRule(css, cls);
 const gone = (cls) => (css) => hasRule(css, options.expect) && !hasRule(css, cls);
 let restore = false;
 let remove = false;
-let removePlain = false;
 
 try {
   const { startupTimeout, timeout } = options;
   await waitFor(`${options.expect} at startup`, served(options.expect), startupTimeout, server);
 
   const edited = `md:${fresh()}`;
-  if (hasRule(await stylesheet(options), edited)) {
+  if (hasRule(await settled(), edited)) {
     throw new Error(`${edited} is served before any file holds it`);
   }
-  await sleep(quiet);
   restore = true;
   writeFileSync(options.edit, `${original}\nvoid ss({ md: "${edited.slice(3)}" });\n`);
   await waitFor(`${edited} after an edit adds it`, served(edited), timeout, server);
-  await sleep(quiet);
+  await settled();
   writeFileSync(options.edit, original);
   restore = false;
   await waitFor(`${edited} gone once the edit is undone`, gone(edited), timeout, server);
 
   const created = `md:${fresh()}`;
-  await sleep(quiet);
+  if (hasRule(await settled(), created)) {
+    throw new Error(`${created} is served before any file holds it`);
+  }
   remove = true;
   writeFileSync(
     options.newFile,
     `import { ss } from "tailess";\n\nexport const probe = ss({ md: "${created.slice(3)}" });\n`,
   );
   await waitFor(`${created} from a file nothing imports`, served(created), timeout, server);
-  await sleep(quiet);
+  await settled();
   rmSync(options.newFile);
   remove = false;
   await waitFor(`${created} gone with the file`, gone(created), timeout, server);
 
   const plain = fresh();
-  if (hasRule(await stylesheet(options), plain)) {
+  if (hasRule(await settled(), plain)) {
     throw new Error(`${plain} is served before any file holds it`);
   }
-  await sleep(quiet);
-  removePlain = true;
-  writeFileSync(options.plainFile, `export const probe = "${plain}";\n`);
+  remove = true;
+  writeFileSync(options.newFile, `export const probe = "${plain}";\n`);
   await waitFor(
-    `${plain}, a plain class, from a new file nothing imports`,
+    `${plain}, a plain class, from a file nothing imports`,
     served(plain),
     timeout,
     server,
   );
-  rmSync(options.plainFile);
-  removePlain = false;
+  rmSync(options.newFile);
+  remove = false;
 
   console.log("the stylesheet followed every change");
 } catch (error) {
@@ -340,6 +338,5 @@ try {
 } finally {
   if (restore) writeFileSync(options.edit, original);
   if (remove) rmSync(options.newFile, { force: true });
-  if (removePlain) rmSync(options.plainFile, { force: true });
   await stop(server);
 }
