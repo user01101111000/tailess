@@ -128,8 +128,10 @@ and that suite now fails loudly rather than skipping when it finds no build ther
 hooks directly, and a production build scans the source once, so neither shows that a save
 reaches the stylesheet while a dev server runs. `scripts/hmr-smoke.mjs` does: it starts one,
 adds a class by an edit and by a new file, and checks that each rule arrives and leaves
-again. CI runs it on the example's Vite server and on `next dev` with both bundlers. To run
-it yourself, after `npm run build` and an `npm install` in `examples/vite-react`:
+again. A last new file holds only a plain class with no tailess call. Tailwind reads that
+class itself, and it arrives only if the stylesheet is rebuilt for the file. CI runs the
+probe on the example's Vite server and on `next dev` with both bundlers. To run it
+yourself, after `npm run build` and an `npm install` in `examples/vite-react`:
 
 ```sh
 cd examples/vite-react

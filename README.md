@@ -265,9 +265,9 @@ Vue or Svelte `<style>` block, or an inline `<style>` in `index.html`, is handle
 `@tailwindcss/postcss` in a `postcss.config` still takes the Vite plugin, alone:
 `plugins: [tailess()]`, with Tailwind left where it is. Vite rebuilds a stylesheet only
 when a file it already depends on changes, so `tailess/postcss` there builds every class
-but misses a variant class in a file created while the dev server runs — a new story, a
-page found by `import.meta.glob` — until another file is saved. The Vite plugin watches
-for those files. A `postcss.config` shared with Next.js can keep `tailess/postcss`: beside
+but misses a class in a file created while the dev server runs — a new story, a page
+found by `import.meta.glob` — until another file is saved. The Vite plugin watches for
+those files. A `postcss.config` shared with Next.js can keep `tailess/postcss`: beside
 the Vite plugin it still adds its own list and stops warning, and when it runs in Vite's
 dev server without it, it says so once. [`examples/vite-postcss`](https://github.com/user01101111000/tailess/tree/main/examples/vite-postcss)
 is this setup, and CI adds a file nothing imports under its running dev server.
@@ -2236,10 +2236,14 @@ wildcard case.
 <summary><strong>New classes only appear after I restart the dev server</strong></summary>
 
 On Vite, check which plugin runs. With `tailess/postcss` — Tailwind through a
-`postcss.config` — a variant class in a file created while the dev server runs waits for
-another save, because Vite rebuilds a stylesheet only for files it already depends on.
-The plugin says so once in the terminal. Add `tailess/vite`: see
-[Tailwind through PostCSS](#vite).
+`postcss.config` — a class in a file created while the dev server runs waits for another
+save, because Vite rebuilds a stylesheet only for files it already depends on. The plugin
+says so once in the terminal. Add `tailess/vite`: see [Tailwind through PostCSS](#vite).
+
+A plain class, written out with no tailess call, in a new file nothing imports yet waits
+the same way under `@tailwindcss/vite` alone. Tailwind reads that file only when the
+stylesheet is rebuilt. `tailess/vite` rebuilds it for every new file its scan reads, so
+with the plugin in the Vite config that class arrives too.
 
 Otherwise, update to the latest patch. An `extensions` list written with leading dots or
 in upper case (`[".tsx"]`, `["TSX"]`) used to gate the watcher against a different

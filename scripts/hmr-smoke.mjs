@@ -37,7 +37,14 @@
  *   1. append `void ss({ md: "<fresh>" })` to `--edit`  → its rule is served;
  *   2. restore the file                                → the rule is gone;
  *   3. write `--new-file` with another fresh class     → its rule is served;
- *   4. delete the file                                 → the rule is gone.
+ *   4. delete the file                                 → the rule is gone;
+ *   5. write it again holding only a plain class, with
+ *      no tailess call: one Tailwind reads itself      → its rule is served.
+ *
+ * Step 5 comes after the others on purpose. The Vite plugin re-emits the stylesheet on the
+ * first change after startup whatever it holds, so a plain class tried first passes there
+ * by accident. No step checks that its rule goes: a rebuild in dev never drops a class
+ * Tailwind has seen.
  *
  * Each fresh class is a new arbitrary value, so nothing an earlier run left in a cache can
  * answer for it. The edited file is restored and the server stopped however the run ends.
@@ -288,6 +295,22 @@ try {
   rmSync(options.newFile);
   remove = false;
   await waitFor(`${created} gone with the file`, gone(created), timeout, server);
+
+  const plain = fresh();
+  if (hasRule(await stylesheet(options), plain)) {
+    throw new Error(`${plain} is served before any file holds it`);
+  }
+  await sleep(quiet);
+  remove = true;
+  writeFileSync(options.newFile, `export const probe = "${plain}";\n`);
+  await waitFor(
+    `${plain}, a plain class, from a file nothing imports`,
+    served(plain),
+    timeout,
+    server,
+  );
+  rmSync(options.newFile);
+  remove = false;
 
   console.log("the stylesheet followed every change");
 } catch (error) {
