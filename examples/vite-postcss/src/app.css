@@ -1,0 +1,6 @@
+/* Tailwind reads only this folder, so a class named in a script or a doc outside it
+   cannot vouch for one tailess failed to hand over. */
+@import "tailwindcss" source(none);
+@source "./";
+/* A statement after the import, as shadcn/ui's stylesheet has. */
+@custom-variant dark (&:where(.dark, .dark *));

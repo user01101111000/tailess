@@ -48,6 +48,9 @@ function base(cwd: string): Parameters<typeof run>[0] {
   };
 }
 
+/** A `package.json` whose scripts run Vite: what says a `vite.config` builds the app. */
+const viteScripts = `{ "scripts": { "dev": "vite", "build": "vite build" } }\n`;
+
 /** Run the check quietly, returning its exit code and what it printed. */
 async function check(extra: Partial<Parameters<typeof run>[0]> = {}) {
   const out: string[] = [];
@@ -1352,6 +1355,65 @@ describe("the unwired-plugin guess", () => {
     // Every one of these builds with no variant CSS and no error, and each passed
     // `--strict` because the file mentioned "tailess/postcss".
     await writeFile(join(dir, "postcss.config.mjs"), config);
+    await writeFile(join(dir, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";`);
+
+    const { code, output } = await check({ strict: true });
+    expect(code).toBe(1);
+    expect(output).toContain("may not be running");
+  });
+
+  it("passes a Vite project wired through the PostCSS config it gets Tailwind from", async () => {
+    // Every build there has its classes; what it misses is a new file in dev, which is
+    // doctor's to say. Failing the gate over it would fail a working build.
+    await writeFile(join(dir, "package.json"), viteScripts);
+    await writeFile(
+      join(dir, "vite.config.ts"),
+      `import { defineConfig } from "vite";\nexport default defineConfig({ plugins: [] });\n`,
+    );
+    await writeFile(
+      join(dir, "postcss.config.mjs"),
+      `export default { plugins: { "tailess/postcss": {}, "@tailwindcss/postcss": {} } };\n`,
+    );
+    await writeFile(join(dir, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";`);
+
+    const { code, output } = await check({ strict: true });
+    expect(code).toBe(0);
+    expect(output).not.toContain("may not be running");
+  });
+
+  it("still catches one whose PostCSS config lists tailess after Tailwind", async () => {
+    await writeFile(join(dir, "package.json"), viteScripts);
+    await writeFile(
+      join(dir, "vite.config.ts"),
+      `import { defineConfig } from "vite";\nexport default defineConfig({ plugins: [] });\n`,
+    );
+    await writeFile(
+      join(dir, "postcss.config.mjs"),
+      `export default { plugins: { "@tailwindcss/postcss": {}, "tailess/postcss": {} } };\n`,
+    );
+    await writeFile(join(dir, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";`);
+
+    const { code, output } = await check({ strict: true });
+    expect(code).toBe(1);
+    expect(output).toContain("may not be running");
+  });
+
+  it("still catches one whose Vite config reads ./package.json, which holds no plugins", async () => {
+    // A version define or an `external` list. Taken for a module the plugin list might
+    // come from, it made the guess abstain, and `--strict` passed a build with no variant
+    // CSS.
+    await writeFile(join(dir, "package.json"), viteScripts);
+    await writeFile(
+      join(dir, "vite.config.js"),
+      `import { defineConfig } from "vite";\nimport pkg from "./package.json" with { type: "json" };\n\nexport default defineConfig({\n  plugins: [],\n  define: { VERSION: JSON.stringify(pkg.version) },\n});\n`,
+    );
+    await writeFile(
+      join(dir, "postcss.config.mjs"),
+      `export default { plugins: { "@tailwindcss/postcss": {} } };\n`,
+    );
     await writeFile(join(dir, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
     await writeFile(join(dir, "a.css"), `@import "tailwindcss";`);
 

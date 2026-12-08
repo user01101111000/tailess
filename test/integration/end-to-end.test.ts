@@ -642,6 +642,7 @@ describe("plugin ordering", () => {
   it("says so when it runs after Tailwind instead of failing silently", async () => {
     // Getting the order wrong is the one setup mistake with no other signal: the
     // build succeeds and every runtime-built class quietly loses its CSS.
+    clearReported();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const result = await postcss([
       tailwindcss({ base: dir, optimize: false }),
@@ -657,10 +658,220 @@ describe("plugin ordering", () => {
   });
 
   it("stays quiet in the correct order", async () => {
+    clearReported();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await compileWithPostcss(`@import "tailwindcss";`);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+describe("a stylesheet the Vite plugin got to first, through PostCSS", () => {
+  // A Vite project whose `postcss.config` is shared with Next.js — Storybook's
+  // nextjs-vite — runs both plugins, and Vite runs PostCSS after every `pre` transform.
+  // The PostCSS one finds the Vite one's injection in the text it is handed. It still adds
+  // its own list, which its options may make wider, and stops warning about what the Vite
+  // plugin covers.
+  const entry = () => join(dir, "index.css");
+  const viteCode = async (given: { cacheDir?: string; content?: string[] } = {}) => {
+    const plugin = tailessVite({ content: given.content ?? [dir] });
+    plugin.configResolved({ root: dir, cacheDir: given.cacheDir ?? join(dir, ".vite") });
+    const call = { addWatchFile: () => {} };
+    const result = await plugin.transform.handler.call(call, `@import "tailwindcss";`, entry());
+    return result?.code ?? "";
+  };
+  const postcssPlugin = () => tailess({ content: [dir], cacheDir: join(dir, ".cache") });
+  const compiler = () => tailwindcss({ base: dir, optimize: false });
+
+  /** The CSS a real Vite build of `entry()` emits, with Tailwind compiled through PostCSS. */
+  const viteBuild = async (plugins: { vite: unknown[]; postcss: unknown[] }) => {
+    const { build } = await import("vite");
+    const output = await build({
+      root: dir,
+      configFile: false,
+      logLevel: "silent",
+      css: { postcss: { plugins: plugins.postcss as never[] } },
+      plugins: plugins.vite as never[],
+      build: { write: false, rollupOptions: { input: entry() } },
+    });
+    const bundle = (Array.isArray(output) ? output : [output]) as Array<{
+      output: Array<{ type: string; fileName: string; source?: string | Uint8Array }>;
+    }>;
+    const asset = bundle[0]?.output.find((file) => file.fileName.endsWith(".css"));
+    return String(asset?.source ?? "");
+  };
+
+  /** shadcn/ui's `globals.css`, in the part that matters: a statement after the import. */
+  const shadcn = [
+    `@import "tailwindcss";`,
+    "@custom-variant dark (&:is(.dark *));",
+    ":root { --radius: 0.625rem; }",
+  ].join("\n");
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("adds its own list beside it, and Tailwind has every class", async () => {
+    const result = await postcss([postcssPlugin(), compiler()]).process(await viteCode(), {
+      from: entry(),
+    });
+    expect(result.messages.some((message) => message.plugin === "tailess")).toBe(true);
+    expect(missingRules(result.css, expected)).toEqual([]);
+  });
+
+  it("keeps the classes only its own options reach", async () => {
+    // A `postcss.config` shared with Next.js can scan a package the Vite plugin does not.
+    // Deferring to the narrower list leaves every class only the wider one has with no CSS,
+    // and nothing printed.
+    const narrow = await viteCode({ content: [join(dir, "app.tsx")] });
+    const alone = await postcss([compiler()]).process(narrow, { from: entry() });
+    expect(missingRules(alone.css, ["lg:p-6", "xl:hover:underline"])).toHaveLength(2);
+    const both = await postcss([postcssPlugin(), compiler()]).process(narrow, { from: entry() });
+    expect(missingRules(both.css, expected)).toEqual([]);
+  });
+
+  it("says nothing about the order when listed after Tailwind's", async () => {
+    // Tailwind compiled with the Vite plugin's list, so "no variant class will have any
+    // CSS" would be false — and Tailwind's output attributes the list's rules to the entry.
+    clearReported();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const result = await postcss([compiler(), postcssPlugin()]).process(await viteCode(), {
+      from: entry(),
+    });
+    expect(warn).not.toHaveBeenCalled();
+    expect(missingRules(result.css, expected)).toEqual([]);
+  });
+
+  it("knows the list the Vite plugin inlined when it could not write a file", async () => {
+    const blocked = join(dir, "blocked");
+    await writeFile(blocked, "not a directory");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const code = await viteCode({ cacheDir: blocked });
+    expect(code).toContain("@source inline(");
+    clearReported();
+    warn.mockClear();
+    const result = await postcss([compiler(), postcssPlugin()]).process(code, { from: entry() });
+    expect(warn).not.toHaveBeenCalled();
+    expect(missingRules(result.css, expected)).toEqual([]);
+  });
+
+  it("keeps every class in a real Vite build, where Vite's own postcss-import ran first", async () => {
+    // Vite hands PostCSS a `from` with forward slashes on Windows, and has inlined the
+    // sidecar by the time the plugin runs: the case the tests above stand in for.
+    await writeFile(entry(), `${shadcn}\n`);
+    const css = await viteBuild({
+      vite: [tailessVite({ content: [dir] })],
+      postcss: [postcssPlugin(), compiler()],
+    });
+    expect(missingRules(css, expected)).toEqual([]);
+  });
+
+  it("has every class from the Vite plugin alone, after a statement like shadcn/ui's", async () => {
+    // Injected after `@custom-variant`, the sidecar's import was one Vite's postcss-import
+    // deletes, and with Tailwind compiled through PostCSS every runtime-built class went.
+    await writeFile(entry(), `${shadcn}\n`);
+    const css = await viteBuild({ vite: [tailessVite({ content: [dir] })], postcss: [compiler()] });
+    expect(missingRules(css, expected)).toEqual([]);
+  });
+
+  it("still injects into a stylesheet that imports a tailess.css of its own", async () => {
+    // Only a sidecar an integration in this process writes, and so keeps fresh, counts.
+    await mkdir(join(dir, "tailess"));
+    await writeFile(join(dir, "tailess", "tailess.css"), ".brand{color:red}");
+    const css = `@import "tailwindcss";\n@import "./tailess/tailess.css";`;
+    const result = await postcss([postcssPlugin(), compiler()]).process(css, { from: entry() });
+    expect(result.messages.some((message) => message.plugin === "tailess")).toBe(true);
+    expect(missingRules(result.css, expected)).toEqual([]);
+  });
+});
+
+describe("tailess/postcss in Vite's dev server", () => {
+  // Vite rebuilds a stylesheet only for files it already depends on, and expands a
+  // dir-dependency once, so a class in a file created while it runs waits for another
+  // save. The plugin says so once, in dev, and names the plugin that follows new files.
+  const viteUrlRewrite = { postcssPlugin: "vite-url-rewrite", Once() {} };
+  const from = () => join(dir, "app.css");
+  const plugin = (options: Parameters<typeof tailess>[0] = {}) =>
+    tailess({ content: [dir], cacheDir: join(dir, ".cache"), ...options });
+  let env: string | undefined;
+
+  beforeEach(() => {
+    env = process.env.NODE_ENV;
+    process.env.NODE_ENV = "development";
+    clearReported();
+  });
+
+  afterEach(() => {
+    if (env === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = env;
+    vi.restoreAllMocks();
+  });
+
+  it("says once that the Vite plugin follows new files, and keeps working", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const chain = () => [plugin(), tailwindcss({ base: dir, optimize: false }), viteUrlRewrite];
+    await postcss(chain()).process(`@import "tailwindcss";`, { from: from() });
+    const again = await postcss(chain()).process(`@import "tailwindcss";`, { from: from() });
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = String(warn.mock.calls[0]?.[0]);
+    expect(message).toContain("a file created after it was built");
+    expect(message).toContain('tailess() from "tailess/vite"');
+    expect(message).toContain("viteFinal");
+    expect(missingRules(again.css, expected)).toEqual([]);
+  });
+
+  it.each([
+    ["in a production build", { env: "production" }],
+    ["under Vitest", { env: "test" }],
+    ["outside Vite", { vite: false }],
+    ['with diagnostics: "off"', { options: { diagnostics: "off" as const } }],
+    ["for a stylesheet Tailwind does not compile", { css: ".card { color: red; }" }],
+  ])(
+    "stays quiet %s",
+    async (_, given: {
+      env?: string;
+      vite?: boolean;
+      options?: Parameters<typeof tailess>[0];
+      css?: string;
+    }) => {
+      if (given.env) process.env.NODE_ENV = given.env;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const chain = [
+        plugin(given.options),
+        tailwindcss({ base: dir, optimize: false }),
+        ...(given.vite === false ? [] : [viteUrlRewrite]),
+      ];
+      await postcss(chain).process(given.css ?? `@import "tailwindcss";`, { from: from() });
+      expect(warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stays quiet in a build that keeps the project's NODE_ENV=development", async () => {
+    // A `.env` or the shell can hold it through `vite build`, and `astro build --devOutput`
+    // sets it on purpose: only the command line tells such a build from the dev server.
+    const argv = process.argv;
+    process.argv = [argv[0] as string, argv[1] as string, "build"];
+    try {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const chain = [plugin(), tailwindcss({ base: dir, optimize: false }), viteUrlRewrite];
+      await postcss(chain).process(`@import "tailwindcss";`, { from: from() });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      process.argv = argv;
+    }
+  });
+
+  it("stays quiet once the Vite plugin is there", async () => {
+    const vite = tailessVite({ content: [dir] });
+    vite.configResolved({ root: dir, cacheDir: join(dir, ".vite") });
+    const call = { addWatchFile: () => {} };
+    const code = await vite.transform.handler.call(call, `@import "tailwindcss";`, from());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const chain = [plugin(), tailwindcss({ base: dir, optimize: false }), viteUrlRewrite];
+    await postcss(chain).process(code?.code ?? "", { from: from() });
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 
@@ -1028,6 +1239,19 @@ describe("a remote @import ahead of Tailwind's", () => {
     );
     await keptFirst(compiled.css);
   });
+
+  it("puts the Vite plugin's import with the stylesheet's own, not after other statements", async () => {
+    // Vite's postcss-import deletes an `@import` that follows `@custom-variant`, `@plugin`
+    // or `@source`; with Tailwind compiled through PostCSS, the list went with it.
+    const plugin = tailessVite({ content: [dir] });
+    plugin.configResolved({ root: dir, cacheDir: join(dir, ".cache") });
+    const from = join(dir, "index.css");
+    const css = `${entry}@custom-variant dark (&:is(.dark *));\n@source "./";\n`;
+    const result = await plugin.transform.handler.call({ addWatchFile: () => {} }, css, from);
+    expect(result?.code).toMatch(
+      /^@import url\([^\n]*\n@import "tailwindcss";\n@import "[^"]*tailess\.css";\s*@custom-variant dark/,
+    );
+  });
 });
 
 describe("Tailwind imported inside a component's <style> block, through Vite", () => {
@@ -1036,6 +1260,9 @@ describe("Tailwind imported inside a component's <style> block, through Vite", (
   // the path before `?`, saw `.vue`, and skipped it: every runtime-built class unstyled.
   it.each([
     ["a Vue block", "App.vue?vue&type=style&index=0&lang.css"],
+    // `<style lang="postcss">`, the spelling Vue's own docs give for Tailwind.
+    ['a Vue block with lang="postcss"', "App.vue?vue&type=style&index=0&lang.postcss"],
+    ['a Vue block with lang="pcss"', "App.vue?vue&type=style&index=0&lang.pcss"],
     ["a Svelte block", "App.svelte?svelte&type=style&lang.css"],
     ["an inline <style> in index.html", "index.html?html-proxy&index=0.css"],
   ])("injects into %s", async (_, query) => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  afterImports,
   afterStatements,
   buildPrelude,
   markerRule,
@@ -69,6 +70,51 @@ describe("afterStatements", () => {
 
   it("stops at an unterminated statement rather than swallowing the file", () => {
     expect(afterStatements(`@import "tailwindcss";\n@import "x"`)).toBe(22);
+  });
+});
+
+describe("afterImports", () => {
+  // postcss-import, which Vite runs ahead of a project's PostCSS plugins, deletes an
+  // `@import` that follows any other statement. Past shadcn/ui's `@custom-variant`, the
+  // sidecar's import was deleted, and every runtime-built class with it.
+  const font = `@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap");`;
+
+  it("is 0 when the stylesheet opens with anything but an import, @charset or @layer", () => {
+    expect(afterImports("")).toBe(0);
+    expect(afterImports(".a { color: red }")).toBe(0);
+    expect(afterImports("@layer base { .a {} }")).toBe(0);
+    expect(afterImports(`@plugin "x";\n@import "tailwindcss";`)).toBe(0);
+  });
+
+  it("ends at the last import, not at the statements after it", () => {
+    for (const statement of [
+      "@custom-variant dark (&:is(.dark *));",
+      '@plugin "@tailwindcss/typography";',
+      '@source "../ui";',
+      '@config "./tailwind.config.js";',
+      "@layer base, components;",
+    ]) {
+      const css = `@import "tailwindcss";\n${statement}\n:root { --radius: 0.625rem; }`;
+      expect(css.slice(afterImports(css)), statement).toBe(
+        `\n${statement}\n:root { --radius: 0.625rem; }`,
+      );
+    }
+  });
+
+  it("steps over @charset, statement-form @layer and comments before the imports", () => {
+    const css = `@charset "utf-8";\n/* fonts */\n@layer theme, base;\n${font}\n@import "tailwindcss" source(none);\n@source "./";`;
+    expect(css.slice(afterImports(css))).toBe('\n@source "./";');
+  });
+
+  it("reads an import's layer() and supports() and a URL's semicolons as part of it", () => {
+    const css = `${font}\n@import "./a.css" layer(base) supports(display: grid);\n.a {}`;
+    expect(css.slice(afterImports(css))).toBe("\n.a {}");
+  });
+
+  it("is 0 with no imports, and past @charset and @layer with nothing after them", () => {
+    const statements = `@charset "utf-8";\n@layer a, b;`;
+    expect(afterImports(statements)).toBe(statements.length);
+    expect(afterImports(`@source "./";\n.a {}`)).toBe(0);
   });
 });
 

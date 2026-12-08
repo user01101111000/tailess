@@ -2,7 +2,7 @@
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { collect, isScannable, normalizeExtensions } from "../extract/collect.js";
 import { isTailwindEntry, resolveWithNode } from "../integration/entry.js";
-import { afterStatements, buildPrelude } from "../integration/inject.js";
+import { afterImports, afterStatements, buildPrelude } from "../integration/inject.js";
 import { readOptions } from "../integration/options.js";
 import { type DiagnosticMode, reportDiagnostics, reportEmptyScan } from "../integration/report.js";
 import { createSidecar, importSpecifier } from "../integration/sidecar.js";
@@ -80,8 +80,13 @@ const cssFile = /\.(?:css|pcss|postcss|scss|sass|less|styl|stylus)$/;
  * (`index.html?html-proxy&index=0.css`). Tailwind compiles an `@import "tailwindcss"`
  * written in either, so the same test it uses decides it here — reading only the path
  * before `?` skipped them, and every runtime-built class went unstyled, silently.
+ *
+ * A block's `lang` takes the extensions {@link cssFile} does: Vue names
+ * `<style lang="postcss">` `&lang.postcss`, and reading only `lang.css` left those
+ * blocks with no list, while `tailess/postcss` beside the plugin told the user to add it.
  */
-const styleBlock = /&lang\.css(?:&|$)|[?&]index=\d+\.css$/;
+const styleBlock =
+  /&lang\.(?:css|pcss|postcss|scss|sass|less|styl|stylus)(?:&|$)|[?&]index=\d+\.css$/;
 
 /** Coalesce bursts of file-system events (editors save in several steps). */
 const debounceMs = 25;
@@ -116,6 +121,11 @@ function within(path: string, base: string): boolean {
  * Note this is a real Vite plugin rather than the PostCSS one — with
  * `@tailwindcss/vite`, Tailwind compiles CSS in an `enforce: "pre"` transform,
  * which is *before* Vite's PostCSS stage, so a PostCSS plugin can never reach it.
+ * It is the one to use when a Vite project gets Tailwind from `postcss.config` too:
+ * Vite rebuilds a stylesheet only for files it already depends on, so only a plugin
+ * with the dev server's watcher follows a file created while it runs. A
+ * `tailess/postcss` beside it, in a config shared with Next.js, keeps adding its own
+ * list and stops warning.
  */
 // Exported only as the default, exactly like `tailess/postcss`, so the CJS build is
 // `module.exports = tailess` — a `vite.config.cjs` doing `require("tailess/vite")`
@@ -338,8 +348,10 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         // the write failed. Inline the list instead: still correct, it just loses
         // the mtime signal that makes Tailwind rebuild in dev.
         const injection = specifier === null ? css : `@import "${specifier}";\n`;
-        // After the file's own leading `@import`s: see `afterStatements`.
-        const at = afterStatements(code);
+        // An import goes with the file's own, the one place postcss-import keeps it: see
+        // `afterImports`. The inline list carries a rule, so it goes after every leading
+        // statement instead: see `afterStatements`.
+        const at = specifier === null ? afterStatements(code) : afterImports(code);
         const head = at === 0 ? "" : `${code.slice(0, at)}\n`;
         return { code: `${head}${injection}${code.slice(at)}`, map: null };
       },
