@@ -38,13 +38,38 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-async function start(root = dir): Promise<void> {
-  watching = await watchSources([root], skippedEverywhere(), normalizeExtensions(), async () => {
-    calls += 1;
-  });
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const count = async (): Promise<void> => {
+  calls += 1;
+};
+
+/** Watch `root`, and return as soon as `watchSources` does. */
+async function watchRoot(root: string, changed = count): Promise<void> {
+  watching = await watchSources([root], skippedEverywhere(), normalizeExtensions(), changed);
 }
 
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Watch `dir` on disk. Return the count once the watch has heard something and the count has
+ * settled.
+ *
+ * On macOS, `watchSources` returning does not mean the watch runs. libuv hands the folders to
+ * an FSEvents stream on a thread of its own, a moment later, and starts that stream again
+ * whenever a folder is added. The stream reports nothing from before it started
+ * (`kFSEventStreamEventIdSinceNow`, in libuv's src/unix/fsevents.c). So a change made right
+ * after the start can go unreported for good: in CI, a folder removed there was not heard in
+ * the four seconds the test waited. Once anything is heard, the stream runs. The settling
+ * lets what happened before the start, which macOS can still report, stop arriving.
+ */
+async function start(changed = count): Promise<number> {
+  await watchRoot(dir, changed);
+  for (let i = 0; i < 50 && calls === 0; i += 1) {
+    await writeFile(join(dir, "ready.tsx"), `// ${i}`);
+    await pause(100);
+  }
+  expect(calls, "nothing was heard: the watch never started").toBeGreaterThan(0);
+  return settled();
+}
 
 async function until(ready: () => boolean): Promise<void> {
   for (let i = 0; i < 200 && !ready(); i += 1) await pause(20);
@@ -65,16 +90,15 @@ async function settled(): Promise<number> {
   return seen;
 }
 
-describe("the source watch behind emit --watch", () => {
+// `start` can wait five seconds for the watch to hear something. With a test's own waits on
+// top, that is past the five seconds a test gets by default.
+describe("the source watch behind emit --watch", { timeout: 15_000 }, () => {
   it("does not watch what the scan skips", async () => {
     // node_modules above all: on Linux, watching it is thousands of inotify watches for
     // files the scan never reads.
     await mkdir(join(dir, "node_modules", "pkg"), { recursive: true });
     await mkdir(join(dir, "src"), { recursive: true });
-    await start();
-    // macOS delivers events late, so the folders made just before the start can arrive
-    // after it. What is measured is what the write below causes, from a settled count.
-    const before = await settled();
+    const before = await start();
 
     await writeFile(join(dir, "node_modules", "pkg", "index.tsx"), `ss({ md: "p-4" })`);
     await pause(300);
@@ -88,8 +112,7 @@ describe("the source watch behind emit --watch", () => {
     // Tailwind writing its output, or emit renaming over the file it keeps, would otherwise
     // be a rescan each that finds nothing new.
     await mkdir(join(dir, "src"), { recursive: true });
-    await start();
-    const before = await settled();
+    const before = await start();
 
     await writeFile(join(dir, "src", "app.css"), "@import 'tailwindcss';");
     await writeFile(join(dir, "src", ".tailess.1.1.tmp"), "");
@@ -102,9 +125,9 @@ describe("the source watch behind emit --watch", () => {
     // each report put the rescan off again, and it never ran.
     await mkdir(join(dir, "src", "gone"), { recursive: true });
     await writeFile(join(dir, "src", "gone", "a.tsx"), `ss({ md: "p-4" })`);
-    await start();
+    const before = await start();
     await rm(join(dir, "src", "gone"), { recursive: true, force: true });
-    await until(() => calls > 0);
+    await until(() => calls > before);
     // Quiet afterwards: no watch is left on it to keep reporting. With one left, the count
     // never settles — a rescan every half second, for as long as the watch runs.
     const after = await settled();
@@ -118,9 +141,9 @@ describe("the source watch behind emit --watch", () => {
     try {
       await mkdir(join(dir, "src"), { recursive: true });
       await symlink(elsewhere, join(dir, "src", "linked"), "junction");
-      await start();
+      const before = await start();
       await writeFile(join(elsewhere, "a.tsx"), `ss({ md: "p-4" })`);
-      await until(() => calls > 0);
+      await until(() => calls > before);
     } finally {
       await watching?.close();
       watching = undefined;
@@ -131,10 +154,14 @@ describe("the source watch behind emit --watch", () => {
   it("keeps watching after a refresh fails, and says so", async () => {
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
     await mkdir(join(dir, "src"), { recursive: true });
-    watching = await watchSources([dir], skippedEverywhere(), normalizeExtensions(), async () => {
+    let fail = false;
+    await start(async () => {
       calls += 1;
-      if (calls === 1) throw new Error("the file went away mid-read");
+      if (!fail) return;
+      fail = false;
+      throw new Error("the file went away mid-read");
     });
+    fail = true;
     await writeFile(join(dir, "src", "a.tsx"), `ss({ md: "p-4" })`);
     await until(() => said.mock.calls.length > 0);
     expect(String(said.mock.calls[0]?.[0])).toContain("could not refresh");
@@ -147,10 +174,7 @@ describe("the source watch behind emit --watch", () => {
 
   it("settles a burst of saves on disk, rather than rescanning for each", async () => {
     await mkdir(join(dir, "src"), { recursive: true });
-    await start();
-    // macOS reports late, so the folder made just before the start can still be heard
-    // after it. What is measured is what the burst causes, from a settled count.
-    const before = await settled();
+    const before = await start();
     // Synchronous, so the five land together: written with awaits between them, a loaded
     // runner spaced them past the settling time, and each one was a burst of its own.
     for (let i = 0; i < 5; i += 1) {
@@ -200,7 +224,7 @@ describe("how the source watch settles a burst", () => {
   }
 
   it("rescans once for five saves inside the settling time, 50 ms after the last", async () => {
-    await start(join(dir, "a.tsx"));
+    await watchRoot(join(dir, "a.tsx"));
     await saves(50);
     // The last save was at 40 ms.
     await vi.advanceTimersByTimeAsync(39);
@@ -214,7 +238,7 @@ describe("how the source watch settles a burst", () => {
   it("still rescans while the saves keep coming, half a second in", async () => {
     // Windows reports a removed folder to its own watch as fast as it can. Each report put
     // the rescan off again, so the rescan that would have dropped that watch never ran.
-    await start(join(dir, "a.tsx"));
+    await watchRoot(join(dir, "a.tsx"));
     await saves(500);
     expect(calls).toBe(0);
     // Half a second in, a save no longer puts it off: the rescan pending runs, saves or not.
