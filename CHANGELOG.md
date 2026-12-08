@@ -1,5 +1,119 @@
 # tailess
 
+## 0.19.0
+
+### Minor Changes
+
+- [#109](https://github.com/user01101111000/tailess/pull/109) [`afdecb1`](https://github.com/user01101111000/tailess/commit/afdecb1cc4f92001b6bb576410d28ba6d3b46613) Thanks [@user01101111000](https://github.com/user01101111000)! - The build-time checks now cover calls made through your project's own barrel. A file that
+  imported `ss` from `@/lib/utils`, where that file hands it on from `"tailess"`, had every
+  class enumerated and none of the checks that read source. It now gets the same checks as
+  a file that imports from `"tailess"`.
+  
+  - Every way of handing a helper on is followed: `export { ss } from "tailess"`,
+    `export * from "tailess"`, an import exported again, and an `index.ts` that re-exports
+    the barrel.
+  - A relative path is resolved the way a bundler resolves it: with or without an extension,
+    or as a folder's `index`.
+  - An alias such as `@/lib/utils` is matched against the project's files without reading
+    the alias config, and counts only when exactly one file fits it and that file is a
+    barrel. When two could, the file is left unchecked rather than checked against the
+    wrong one.
+  - A helper renamed on its way in from a barrel (`import { ss as tw } from "@/lib/utils"`)
+    is reported, as a rename on the way in from the package already was. So is one renamed
+    on its way out in two statements — `import { ss } from "tailess"` and then
+    `export { ss as tw }` — as `export { ss as tw } from "tailess"` already was.
+  - A `configure({ merge })` reached through a barrel counts as the project's own merge, so
+    the conflicting-utilities check stays quiet, as it does for a direct import.
+  
+  These are new reports, so `tailess check --strict` and `diagnostics: "error"` can fail on
+  code that passed before. Each one is a class that cannot work.
+
+- [#111](https://github.com/user01101111000/tailess/pull/111) [`0665027`](https://github.com/user01101111000/tailess/commit/06650279ec1196e5f062a88be81b0298e125f869) Thanks [@user01101111000](https://github.com/user01101111000)! - Tailwind's `prefix()` works. With `@import "tailwindcss" prefix(tw)`, Tailwind generates
+  a rule only for a class that starts with the prefix — `tw:md:p-4`, never `md:tw:p-4` —
+  and every variant tailess added went in front of it, so nothing it built had styles. Name
+  the prefix once, and write your classes the way the CSS asks:
+  
+  ```ts
+  configure({ prefix: "tw" });
+  
+  ss({ base: "tw:flex", md: "tw:p-4", lg: { hover: "tw:p-6" } });
+  // "tw:flex tw:md:p-4 tw:lg:hover:p-6"
+  ```
+  
+  - Every helper puts the variants it adds after the prefix, however the calls nest. A
+    class written without the prefix is left as it is.
+  - The build reads the prefix off the `configure()` call — written as a string literal,
+    imported from `"tailess"` or through one of the project's own barrels — and enumerates
+    the same classes, so each one gets its rule.
+  - `tailess check` asks Tailwind for `tw:p-4`, and names a class handed to tailess without
+    the prefix, with the spelling that works (`--json` adds a `prefix` field to it). A
+    prefix a v3 `@config` file sets works too, with the same call.
+  - In development, `configure({ prefix })` warns about a prefix Tailwind refuses: anything
+    but lowercase letters, such as `"tw:"` or the v3 spelling `"tw-"`.
+  - The browser check that the `configure()` the build saw ran in the browser too now
+    counts a prefix, beside a merge and keys.
+  
+  The build used to report any Tailwind prefix as unsupported. It now reports one that no
+  `configure({ prefix })` names, as the diagnostic `unconfigured-prefix`, which replaces
+  `unsupported-prefix`. `tailess check` exits 1 for it, with `"error": "unconfigured-prefix"`
+  in `--json`, where it used to exit 2: the gate runs, and every class it would check is
+  broken.
+
+- [#112](https://github.com/user01101111000/tailess/pull/112) [`d54a4d4`](https://github.com/user01101111000/tailess/commit/d54a4d4ba105b71652225cc136293995d02e1430) Thanks [@user01101111000](https://github.com/user01101111000)! - On Vite, use `tailess/vite` however Tailwind is compiled — with `@tailwindcss/postcss` in a
+  `postcss.config` too. The README used to call `tailess/postcss` the right plugin there, and
+  it builds every class, but Vite's dev server rebuilds a stylesheet only when a file it
+  already depends on changes: a variant class in a file created while it ran — a new story, a page
+  found by `import.meta.glob` — had no CSS until another file was saved. The Vite plugin has
+  the dev server's watcher, and follows it.
+  
+  ```ts
+  // vite.config.ts — Tailwind stays in postcss.config, so no tailwindcss() here
+  import { defineConfig } from "vite";
+  import tailess from "tailess/vite";
+  
+  export default defineConfig({ plugins: [tailess()] });
+  ```
+  
+  - The Vite plugin puts its `@import` with the stylesheet's own imports. After a statement
+    such as shadcn/ui's `@custom-variant dark (…);`, or an `@plugin` or `@source` line, Vite's
+    `postcss-import` deletes an import, and with Tailwind compiled through PostCSS every
+    runtime-built class lost its CSS.
+  - It also handles a Vue `<style lang="postcss">` or `lang="pcss"` block, which it skipped.
+  - `tailess/postcss` beside it — a `postcss.config` shared with Next.js, as under Storybook's
+    `nextjs-vite` — still adds its own list, which its options may make wider. It does not
+    warn about its order there, since the Vite plugin's list reaches Tailwind either way.
+  - Running in Vite's dev server without the Vite plugin, `tailess/postcss` says so once,
+    with the fix. Builds (`build` on the command line, whatever `NODE_ENV` says), other hosts
+    and `diagnostics: "off"` stay quiet.
+  - `tailess doctor` and `init` read a Vite project as one: they ask for `tailess()` in the
+    Vite config even when Tailwind comes from PostCSS. That takes a `vite.config` a
+    `package.json` script runs, or one that calls `tailess()`; a Next.js app, or a
+    `vite.config` kept only for Vitest, is read through its `postcss.config` as before.
+    - One already wired with `tailess/postcss` passes, exit `0`, with a note about new files.
+      `--json` gives `host: "vite"`, the Vite config as `file`, and `newFiles: false`; it used
+      to give `host: "postcss"` and the PostCSS config.
+    - `init` adds the Vite plugin, also where `tailess/postcss` is listed after Tailwind's,
+      which the Vite plugin fixes. Where it cannot edit the Vite config, it adds
+      `tailess/postcss` to the `postcss.config` instead.
+  - `tailess check --strict` no longer takes a config's `./package.json` import for a module
+    the plugin list might come from, and so no longer passes a project nothing wires.
+
+### Patch Changes
+
+- [#113](https://github.com/user01101111000/tailess/pull/113) [`adc49ba`](https://github.com/user01101111000/tailess/commit/adc49babe998ab90018dda0b12307cfa8ec84044) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess/vite` now brings in the plain classes of a file created while the dev server runs.
+  These are classes written out in full with no tailess call, which Tailwind reads from the
+  file itself. Before, a new file that nothing imports got its CSS only when it also changed
+  the list of classes tailess builds. A file that held only plain classes waited for an
+  unrelated save. `@tailwindcss/vite` alone behaves the same way, because Tailwind reads a new
+  file only when the stylesheet is rebuilt, and Vite rebuilds the stylesheet only for files
+  it already depends on.
+  
+  The plugin now rebuilds the stylesheet for every new file its scan reads, whether or not
+  tailess's list changes. It decides from the file's path, by the same rules the scan uses,
+  so a scan already running when the file appears cannot hide it. A file in a folder the
+  scan skips, such as `.nuxt` or `node_modules`, does not trigger a rebuild, and neither
+  does a deleted file.
+
 ## 0.18.0
 
 ### Minor Changes
