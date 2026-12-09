@@ -2381,8 +2381,8 @@ npm test
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/user01101111000/tailess/main/assets/wordmark-dark.svg">
-  <img src="https://raw.githubusercontent.com/user01101111000/tailess/main/assets/wordmark.svg" alt="tailess" width="150">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/user01101111000/tailess/main/assets/logo-dark.svg">
+  <img src="https://raw.githubusercontent.com/user01101111000/tailess/main/assets/logo.svg" alt="tailess" width="190">
 </picture>
 
 <br>
