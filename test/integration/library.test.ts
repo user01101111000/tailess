@@ -66,6 +66,7 @@ export const plain = "underline decoration-wavy";
     command: "emit",
     content: [join(ui, "src")],
     css: undefined,
+    dist: undefined,
     cwd: ui,
     strict: false,
     extensions: [],

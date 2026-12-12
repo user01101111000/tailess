@@ -22,11 +22,22 @@ import { reportDiagnostics } from "../integration/report.js";
 import { writeAtomically } from "../integration/sidecar.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 import { hasRule } from "../internal/selector.js";
+import { type Built, readBuilt } from "./dist.js";
 import { type Command, commands, jsonResult } from "./result.js";
-import { findHost, nonCode, readWiring, runDoctor, runInit } from "./setup.js";
 import {
+  findHost,
+  importsEmittedList,
+  nonCode,
+  readWiring,
+  runDoctor,
+  runInit,
+  type TailwindFirst,
+  tailwindFirst,
+} from "./setup.js";
+import {
+  type BrokenClass,
   type CompiledSheet,
-  findBrokenAcross,
+  judgeAcross,
   probeList,
   utilityList,
   utilitySentinel,
@@ -47,6 +58,11 @@ export interface Options {
   command: Command;
   content: string[];
   css: string | undefined;
+  /**
+   * What the build wrote — a folder such as `dist` or `.next`, or one stylesheet — whose
+   * CSS every class that compiles has to be in as well.
+   */
+  dist: string | undefined;
   cwd: string;
   /** Make the build-time diagnostics fail the gate too, not just print. */
   strict: boolean;
@@ -68,7 +84,7 @@ export interface Options {
 
 /** Options that take a comma-separated list as well as being repeatable. */
 const listOptions = new Set(["--content", "--extensions", "--ignore"]);
-const pathOptions = new Set(["--css", "--out"]);
+const pathOptions = new Set(["--css", "--dist", "--out"]);
 /**
  * What each option's value actually is, for the message when it is missing.
  *
@@ -78,6 +94,7 @@ const pathOptions = new Set(["--css", "--out"]);
 const nouns: Record<string, string> = {
   "--content": "path",
   "--css": "path",
+  "--dist": "path",
   "--out": "path",
   "--extensions": "list of extensions",
   "--ignore": "directory name",
@@ -87,6 +104,7 @@ const nouns: Record<string, string> = {
 const scoped: Record<string, Options["command"][]> = {
   "--content": ["check", "emit"],
   "--css": ["check"],
+  "--dist": ["check"],
   "--extensions": ["check", "emit"],
   "--ignore": ["check", "emit"],
   "--strict": ["check"],
@@ -111,6 +129,7 @@ export function parse(argv: readonly string[]): Options | "help" | "version" {
   const extensions: string[] = [];
   const ignore: string[] = [];
   let css: string | undefined;
+  let dist: string | undefined;
   let out: string | undefined;
   let strict = false;
   let json = false;
@@ -164,6 +183,7 @@ export function parse(argv: readonly string[]): Options | "help" | "version" {
         throw new UsageError(`${arg} needs a ${nouns[arg] ?? "value"}`);
       }
       if (arg === "--css") css = value;
+      else if (arg === "--dist") dist = value;
       else if (arg === "--out") out = value;
       else {
         const target = arg === "--content" ? content : arg === "--extensions" ? extensions : ignore;
@@ -214,6 +234,7 @@ export function parse(argv: readonly string[]): Options | "help" | "version" {
     command,
     content,
     css,
+    dist,
     cwd: process.cwd(),
     strict,
     extensions,
@@ -237,6 +258,10 @@ export const help = `tailess — prove every class tailess builds has CSS behind
                         Defaults to the working directory.
   --css <file>          your Tailwind entry stylesheet. Found automatically when it
                         is inside a --content root. (check only)
+  --dist <path>         what your build wrote: dist, build, .next, or one stylesheet.
+                        Every class that compiles must have a rule there too, which
+                        proves your build ran the plugin rather than that it would
+                        have. Build first. (check only)
   --extensions <list>   file extensions to scan, replacing the default list.
   --ignore <list>       extra directory names to skip.
   --strict              also fail on the build-time diagnostics, which are otherwise
@@ -261,7 +286,7 @@ Exit codes:
   0  every runtime-built class has a rule (or the scan found no tailess calls)
   1  a class reaches the element with no rule behind it
   2  nothing could be checked — no stylesheet that generates utilities, no files
-     scanned, a Tailwind prefix(), or a bad option`;
+     scanned, no CSS under --dist, a Tailwind prefix(), or a bad option`;
 
 /**
  * The package's own version, for `--version`.
@@ -600,6 +625,31 @@ async function pluginLooksUnwired(cwd: string, roots: readonly string[]): Promis
 }
 
 /**
+ * A bundler plugin that compiles Tailwind before PostCSS runs, in the config that decides
+ * this project's build: the working directory's, or one above a `--content` root inside
+ * it, where a monorepo keeps them.
+ *
+ * Not a guess, unlike {@link pluginLooksUnwired}: it answers only for a plugin that cannot
+ * run after tailess, and it stays quiet when an entry imports the list `tailess emit`
+ * writes, which works beside one.
+ */
+async function tailwindFirstNear(
+  cwd: string,
+  roots: readonly string[],
+  entries: readonly string[],
+): Promise<TailwindFirst | undefined> {
+  const dirs = [cwd];
+  for (const root of roots) {
+    for (let dir = root; inside(cwd, dir) && dir !== cwd; dir = dirname(dir)) dirs.push(dir);
+  }
+  for (const dir of new Set(dirs)) {
+    const first = await tailwindFirst(dir);
+    if (first !== undefined) return (await importsEmittedList(entries)) ? undefined : first;
+  }
+  return undefined;
+}
+
+/**
  * Every Tailwind entry stylesheet under `roots`, skipping what `ignore` names.
  *
  * `--ignore` did not reach this search, so a stale `legacy/old-admin.css` anywhere under
@@ -856,6 +906,31 @@ async function runCheck(options: Options): Promise<number> {
     }
   }
 
+  // What the build wrote, read before anything compiles. Nothing there, or nothing that is
+  // CSS, leaves nothing to compare with: a mistake in the command, or a build not yet run,
+  // and a gate that compared against nothing would pass every class.
+  let built: Built | undefined;
+  const dist =
+    options.dist === undefined
+      ? undefined
+      : isAbsolute(options.dist)
+        ? options.dist
+        : resolve(options.cwd, options.dist);
+  if (dist !== undefined) {
+    built = await readBuilt(dist);
+    if (built === undefined || built.files.length === 0) {
+      complain(
+        built === undefined
+          ? `[tailess] --dist ${options.dist} does not exist. Build first, then point --dist ` +
+              "at what the build writes: dist, build, .next."
+          : `[tailess] --dist ${options.dist} holds no CSS: no .css file, and no page with a ` +
+              "<style> block. Build first, or point --dist at where the build writes its " +
+              "stylesheets.",
+      );
+      return finish(2, { error: "no-dist-css", dist: posix(relative(options.cwd, dist) || dist) });
+    }
+  }
+
   const scanned = await collect({
     ...scanOptions(options, roots),
     provenance: true,
@@ -924,7 +999,9 @@ async function runCheck(options: Options): Promise<number> {
     return finish(failed ? 1 : 0, { checked: 0, files: files.length, diagnostics: asJson });
   }
 
-  const unwired = await pluginLooksUnwired(options.cwd, roots);
+  // What the build wrote answers this for certain, either way: a guess from the config
+  // would only fail a build whose output already proves the plugin ran.
+  const unwired = built === undefined && (await pluginLooksUnwired(options.cwd, roots));
   if (unwired) {
     complain(
       "[tailess] no build config here calls the plugin, so it may not be running at " +
@@ -938,6 +1015,30 @@ async function runCheck(options: Options): Promise<number> {
       // class count told a consumer reading it that a verification had happened.
       return finish(1, {
         error: "plugin-unwired",
+        checked: 0,
+        found: classes.length,
+        diagnostics: asJson,
+      });
+    }
+  }
+
+  // Positive evidence, unlike the guess above. What the build wrote, when given, settles
+  // this as well, and has been read instead.
+  const first =
+    built === undefined ? await tailwindFirstNear(options.cwd, roots, entries) : undefined;
+  if (first) {
+    const config = posix(relative(options.cwd, first.file) || first.file);
+    complain(
+      `[tailess] ${config} compiles Tailwind with ${first.plugin} before PostCSS runs, so ` +
+        '"tailess/postcss" never hands it the list, and no variant class on the page has CSS ' +
+        "behind it. This check compiles your stylesheet itself, so it finds every class " +
+        "styled all the same. `npx tailess doctor` says what to change, and `--dist` after a " +
+        "build reads what the build wrote.",
+    );
+    if (options.strict) {
+      return finish(1, {
+        error: "tailwind-before-postcss",
+        file: config,
         checked: 0,
         found: classes.length,
         diagnostics: asJson,
@@ -1004,7 +1105,10 @@ async function runCheck(options: Options): Promise<number> {
     );
     return finish(2, { error: "no-utilities", stylesheets: shown(silent, options.cwd) });
   }
-  const broken = findBrokenAcross(classes, sheets);
+  const { broken, styled } = judgeAcross(classes, sheets);
+  // Every class that compiles here, and has no rule in what the build wrote.
+  const missing = built === undefined ? [] : styled.filter((cls) => !built.has(cls));
+  const distShown = dist === undefined ? "" : posix(relative(options.cwd, dist) || dist);
 
   const brokenJson = broken.map((b) => ({
     class: b.candidate,
@@ -1018,13 +1122,29 @@ async function runCheck(options: Options): Promise<number> {
     stylesheets: shown(entries, options.cwd),
     broken: brokenJson,
     diagnostics: asJson,
-    ...(unwired ? { warning: "plugin-unwired" } : {}),
+    ...(unwired
+      ? { warning: "plugin-unwired" }
+      : first
+        ? { warning: "tailwind-before-postcss" }
+        : {}),
+    ...(built
+      ? {
+          dist: distShown,
+          built: shown(built.files, options.cwd),
+          missing: missing.map((cls) => ({
+            class: cls,
+            files: shown(sources?.get(cls), options.cwd),
+          })),
+        }
+      : {}),
   };
 
-  if (broken.length === 0) {
+  if (broken.length === 0 && missing.length === 0) {
+    const against = built ? ` and the CSS your build wrote to ${distShown}` : "";
     say(
       `[tailess] ${classes.length} runtime-built classes checked against ` +
-        `${entries.length} stylesheet${entries.length === 1 ? "" : "s"} — every one has CSS.`,
+        `${entries.length} stylesheet${entries.length === 1 ? "" : "s"}${against} — every one ` +
+        "has CSS.",
     );
     if (options.strict && failing > 0) {
       complain(
@@ -1036,8 +1156,41 @@ async function runCheck(options: Options): Promise<number> {
     return finish(0, summary);
   }
 
+  if (broken.length > 0) reportBroken(broken, classes.length, options, sources, complain);
+  if (missing.length > 0) {
+    if (broken.length > 0) complain("");
+    complain(
+      `[tailess] ${missing.length} of ${styled.length} classes that compile here have no rule ` +
+        `in the CSS your build wrote to ${distShown}:\n`,
+    );
+    const listed = options.max > 0 ? missing.slice(0, options.max) : missing;
+    for (const cls of listed) {
+      const where = shown(sources?.get(cls), options.cwd);
+      complain(where.length ? `  ${cls}\n    ${where.join(", ")}` : `  ${cls}`);
+    }
+    if (listed.length < missing.length) {
+      complain(`  …and ${missing.length - listed.length} more. Pass --max 0 to list them all.`);
+    }
+    complain(
+      "\nSo your build never handed Tailwind tailess's list. Nothing runs the plugin, or " +
+        "Tailwind compiled the stylesheet before it ran (@tailwindcss/vite without tailess() " +
+        "beside it, Rsbuild's pluginTailwindcss and the @tailwindcss/webpack loader all do), " +
+        `or ${distShown} is older than the source. \`npx tailess doctor\` reads the wiring.`,
+    );
+  }
+  return finish(1, summary);
+}
+
+/** The classes whose utility resolves and whose variant does not, listed. */
+function reportBroken(
+  broken: readonly BrokenClass[],
+  total: number,
+  options: Options,
+  sources: Map<string, string[]> | undefined,
+  complain: (message: string) => void,
+): void {
   complain(
-    `[tailess] ${broken.length} of ${classes.length} runtime-built classes reach the ` +
+    `[tailess] ${broken.length} of ${total} runtime-built classes reach the ` +
       "element with no rule behind them:\n",
   );
   // `--max 0` means all of them: on a `@theme` that moved a breakpoint the list is the
@@ -1065,7 +1218,6 @@ async function runCheck(options: Options): Promise<number> {
         "arbitrary value Tailwind rejects.",
     );
   }
-  return finish(1, summary);
 }
 
 /**

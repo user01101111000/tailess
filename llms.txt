@@ -109,7 +109,14 @@ export const button = variants({
 ```bash
 npx tailess doctor   # is the plugin wired up at all?
 npx tailess check    # compile for real; exits 1 if a class has no rule
+npx tailess check --strict --dist dist   # in CI, after the build: read what it wrote
 ```
+
+`check` compiles the stylesheet itself, so on its own it proves a class *would* get CSS.
+`--dist` reads what the build wrote and fails on a class with no rule there: the plugin
+never ran, or ran after Tailwind compiled. On Rsbuild, `pluginTailwindcss()` does the
+latter — it compiles Tailwind before PostCSS — so remove it and let
+`"tailess/postcss"` then `"@tailwindcss/postcss"` in `postcss.config` compile instead.
 
 The build plugin reports twelve things it can prove wrong from the source. Of the shapes
 above it reports the variable, the interpolated template and the renamed import — and

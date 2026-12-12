@@ -242,6 +242,7 @@ describe("styles in their own file", () => {
       command: "check",
       content: [dir],
       css: undefined,
+      dist: undefined,
       cwd: dir,
       strict: true,
       extensions: [],

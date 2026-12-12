@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "tailess check --content src --strict",
+    "check": "tailess check --content src --strict --dist dist",
     "verify": "npm run build && npm run check"
   },
   "dependencies": {

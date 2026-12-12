@@ -11,7 +11,7 @@ package at the repository root first — then install here:
 npm ci && npm run build                  # at the repository root
 cd examples/vite-react
 npm install
-npm run verify                           # vite build, then tailess check
+npm run verify                           # vite build, then tailess check --dist dist
 ```
 
 `npm run dev` for the page itself.
@@ -46,7 +46,9 @@ lists them all.
 Delete `tailess()` from `vite.config.ts` and run `npm run verify` again. The build still
 succeeds and the page still renders exactly the right `class` attributes — with no styles
 behind any of them. That is the failure this package exists to prevent, and
-`npm run check` is what turns it into a red build.
+`npm run check` is what turns it into a red build: `--dist dist` reads the CSS the build
+just wrote, and names every class with no rule in it. Run `npm run build` first when you
+run `check` on its own, or it reads the previous build.
 
 Three more, the first two of which should fail the build:
 

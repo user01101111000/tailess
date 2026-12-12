@@ -714,6 +714,70 @@ describe("plugin ordering", () => {
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
+
+  /** Tailwind's output for `css`: what a bundler plugin hands PostCSS when it compiles first. */
+  const precompiled = async (css = `@import "tailwindcss";`) =>
+    (
+      await postcss([tailwindcss({ base: dir, optimize: false })]).process(css, {
+        from: join(dir, "app.css"),
+      })
+    ).css;
+
+  it("does not send a stylesheet compiled before PostCSS ran back to a config that is right", async () => {
+    // Rsbuild's pluginTailwindcss compiles in a webpack loader ahead of postcss-loader, and
+    // @tailwindcss/vite ahead of Vite's PostCSS. "tailess/postcss" was first in the config,
+    // and the warning said to list it first.
+    clearReported();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await postcss([
+        tailess({ content: [dir], cacheDir: join(dir, ".cache") }),
+        tailwindcss({ base: dir, optimize: false }),
+      ]).process(await precompiled(), { from: join(dir, "app.css") });
+      expect(warn).toHaveBeenCalledTimes(1);
+      const said = String(warn.mock.calls[0]?.[0]);
+      expect(said).toContain("Tailwind compiled this stylesheet before PostCSS ran");
+      expect(said).toContain("Your postcss config is not the problem");
+      expect(said).toContain("pluginTailwindcss");
+      expect(said).toContain('With @tailwindcss/vite, add tailess() from "tailess/vite"');
+      expect(said).not.toContain('List "tailess/postcss" first');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("says the same when nothing in the chain compiles Tailwind", async () => {
+    clearReported();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await postcss([tailess({ content: [dir], cacheDir: join(dir, ".cache") })]).process(
+        await precompiled(),
+        { from: join(dir, "app.css") },
+      );
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain("compiled this stylesheet before PostCSS");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("stays quiet on CSS Tailwind compiled with the list tailess emit writes", async () => {
+    // The emitted stylesheet carries the list into the compile, so every class has its
+    // rule whatever compiled Tailwind: a warning there fires on working code.
+    clearReported();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const css = await precompiled(`@import "tailwindcss";\n:root{--tailess:1}`);
+      expect(css).toMatch(/--tailess:\s*1/);
+      await postcss([
+        tailess({ content: [dir], cacheDir: join(dir, ".cache") }),
+        tailwindcss({ base: dir, optimize: false }),
+      ]).process(css, { from: join(dir, "app.css") });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe("a stylesheet the Vite plugin got to first, through PostCSS", () => {

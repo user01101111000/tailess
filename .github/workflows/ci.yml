@@ -321,15 +321,23 @@ jobs:
           # could be checked" — a renamed flag, a moved stylesheet, a typo in this very
           # command line — and treating that as proof leaves the step green while the
           # negative it exists to demonstrate is no longer being demonstrated.
-          set +e
-          npm run check
-          code=$?
-          set -e
-          if [ "$code" != "1" ]; then
-            echo "::error::expected exit 1 (a class with no rule), got $code"
-            exit 1
-          fi
-          echo "the gate failed with exit 1, as it must"
+          expect_1() {
+            set +e
+            "$@"
+            code=$?
+            set -e
+            if [ "$code" != "1" ]; then
+              echo "::error::expected exit 1 (a class with no rule) from $*, got $code"
+              exit 1
+            fi
+          }
+          # With no build to read, `--strict` fails on what the config says.
+          expect_1 npx tailess check --content src --strict
+          # Rebuilt without the plugin, what the build wrote has no variant rule, and the
+          # script's `--dist dist` reads that rather than the config.
+          npm run build
+          expect_1 npm run check
+          echo "the gate failed with exit 1 both ways, as it must"
 
   nextjs:
     # Next.js is the first setup the README documents and the reason `postbuild.mjs`

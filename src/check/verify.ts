@@ -127,6 +127,26 @@ export function findBrokenAcross(
   candidates: readonly string[],
   sheets: ReadonlyArray<string | CompiledSheet>,
 ): BrokenClass[] {
+  return judgeAcross(candidates, sheets).broken;
+}
+
+/** What {@link judgeAcross} makes of the candidates. */
+export interface Judgement {
+  /** The classes whose utility resolves but which have no rule: {@link findBrokenAcross}. */
+  broken: BrokenClass[];
+  /**
+   * The classes whose utility resolves and which have their rule: every real class the
+   * runtime can build, styled. What `check --dist` then looks for in what the build wrote,
+   * since a class compiling here proves only that it would have compiled there.
+   */
+  styled: string[];
+}
+
+/** {@link findBrokenAcross}, with the classes that passed as well. */
+export function judgeAcross(
+  candidates: readonly string[],
+  sheets: ReadonlyArray<string | CompiledSheet>,
+): Judgement {
   const parts: CompiledSheet[] = sheets.map((sheet) =>
     typeof sheet === "string" ? { css: sheet } : sheet,
   );
@@ -163,12 +183,16 @@ export function findBrokenAcross(
   const ruled = (cls: string): boolean => parts.some((_, i) => has(i, "css", cls));
 
   const broken: BrokenClass[] = [];
+  const styled: string[] = [];
   for (const candidate of candidates) {
     const split = splitCandidate(candidate);
     if (split === null) continue;
     const at = resolver(split.utility);
     if (at === -1) continue;
-    if (ruled(candidate)) continue;
+    if (ruled(candidate)) {
+      styled.push(candidate);
+      continue;
+    }
     const prefix = parts[at]?.prefix;
     const unprefixed = prefix && !candidate.startsWith(`${prefix}:`);
     broken.push({
@@ -178,7 +202,7 @@ export function findBrokenAcross(
     });
   }
 
-  return broken;
+  return { broken, styled };
 }
 
 /**

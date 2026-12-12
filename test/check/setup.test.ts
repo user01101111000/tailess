@@ -1340,3 +1340,161 @@ describe("an edit laid out like the file it goes in", () => {
     ).toContain(`{ 'tailess/postcss': {}, '@tailwindcss/postcss': {} }`);
   });
 });
+
+describe("a bundler plugin that compiles Tailwind before PostCSS", () => {
+  // `create-rsbuild --tools tailwindcss` writes this config. Its plugin adds the
+  // @tailwindcss/webpack loader, which compiles the stylesheet before Rsbuild's
+  // postcss-loader runs: measured, the build had none of 11 variant rules while doctor read
+  // the PostCSS config as wired and said "Nothing to do".
+  const rsbuild = [
+    `import { defineConfig } from "@rsbuild/core";`,
+    `import { pluginReact } from "@rsbuild/plugin-react";`,
+    `import { pluginTailwindcss } from "@rsbuild/plugin-tailwindcss";`,
+    ``,
+    `export default defineConfig({`,
+    `  plugins: [pluginReact(), pluginTailwindcss()],`,
+    `});`,
+    ``,
+  ].join("\n");
+  const postcssConfig = `export default {\n  plugins: {\n    "tailess/postcss": {},\n    "@tailwindcss/postcss": {},\n  },\n};\n`;
+
+  it("fails doctor on a PostCSS config that is right and never runs first", async () => {
+    await writeFile(join(dir, "rsbuild.config.ts"), rsbuild);
+    await writeFile(join(dir, "postcss.config.mjs"), postcssConfig);
+    const { code, output } = await capture(() => runDoctor(dir));
+    expect(code).toBe(1);
+    expect(output).toContain(
+      "rsbuild.config.ts compiles Tailwind with @rsbuild/plugin-tailwindcss, which runs before PostCSS",
+    );
+    expect(output).toContain("remove pluginTailwindcss() from rsbuild.config.ts");
+    expect(output).toContain(
+      "Or keep the plugin and @import the stylesheet `tailess emit` writes.",
+    );
+    expect(output).not.toContain("Nothing to do");
+  });
+
+  it("names what compiles Tailwind under --json", async () => {
+    await writeFile(join(dir, "rsbuild.config.ts"), rsbuild);
+    await writeFile(join(dir, "postcss.config.mjs"), postcssConfig);
+    const { code, output } = await capture(() => runDoctor(dir, true));
+    expect(code).toBe(1);
+    expect(JSON.parse(output)).toMatchObject({
+      command: "doctor",
+      ok: false,
+      code: 1,
+      host: "rsbuild",
+      file: "rsbuild.config.ts",
+      wired: false,
+      compiles: "@rsbuild/plugin-tailwindcss",
+      through: "postcss.config.mjs",
+    });
+  });
+
+  it("fails doctor with no PostCSS config too, rather than say there is no config", async () => {
+    await writeFile(join(dir, "rsbuild.config.mjs"), rsbuild);
+    const { code, output } = await capture(() => runDoctor(dir));
+    expect(code).toBe(1);
+    expect(output).toContain("add a postcss.config.mjs, which Rsbuild reads on its own");
+    expect(output).toContain("`npm install -D @tailwindcss/postcss` first");
+    expect(output).toContain('"tailess/postcss": {},');
+    expect(output).not.toContain("no vite.config or postcss.config");
+  });
+
+  it("does not tell a project that has @tailwindcss/postcss to install it", async () => {
+    await writeFile(join(dir, "rsbuild.config.ts"), rsbuild);
+    await writeFile(
+      join(dir, "package.json"),
+      `{ "devDependencies": { "@rsbuild/plugin-tailwindcss": "^2.0.0", "@tailwindcss/postcss": "^4.3.0" } }\n`,
+    );
+    const { output } = await capture(() => runDoctor(dir));
+    expect(output).not.toContain("npm install");
+  });
+
+  it("writes nothing in init, and says the same", async () => {
+    // The fix removes a plugin from the bundler's config: an edit for a person to make.
+    await writeFile(join(dir, "rsbuild.config.ts"), rsbuild);
+    await writeFile(join(dir, "postcss.config.mjs"), postcssConfig);
+    const { code, output } = await capture(() => runInit(dir, true));
+    expect(code).toBe(1);
+    expect(output).toContain("remove pluginTailwindcss() from rsbuild.config.ts");
+    expect(await readFile(join(dir, "rsbuild.config.ts"), "utf8")).toBe(rsbuild);
+    expect(await readFile(join(dir, "postcss.config.mjs"), "utf8")).toBe(postcssConfig);
+
+    const json = await capture(() => runInit(dir, true, true));
+    expect(JSON.parse(json.output)).toMatchObject({
+      command: "init",
+      code: 1,
+      compiles: "@rsbuild/plugin-tailwindcss",
+      written: false,
+    });
+  });
+
+  it("follows the name the plugin was imported as", async () => {
+    const cases: Array<[file: string, config: string, call: string]> = [
+      [
+        "rsbuild.config.ts",
+        `import { pluginTailwindcss as tailwind } from "@rsbuild/plugin-tailwindcss";\nexport default { plugins: [tailwind()] };\n`,
+        "tailwind()",
+      ],
+      [
+        "rsbuild.config.cjs",
+        `const { pluginTailwindcss: tw } = require("@rsbuild/plugin-tailwindcss");\nmodule.exports = { plugins: [tw()] };\n`,
+        "tw()",
+      ],
+      [
+        "rsbuild.config.mts",
+        `import * as tw from "@rsbuild/plugin-tailwindcss";\nexport default { plugins: [tw.pluginTailwindcss({})] };\n`,
+        "tw.pluginTailwindcss()",
+      ],
+    ];
+    for (const [file, config, call] of cases) {
+      await rm(join(dir, "rsbuild.config.ts"), { force: true });
+      await rm(join(dir, "rsbuild.config.cjs"), { force: true });
+      await writeFile(join(dir, file), config);
+      const { code, output } = await capture(() => runDoctor(dir));
+      expect(code, file).toBe(1);
+      expect(output, file).toContain(`remove ${call} from ${file}`);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("does not read an import nothing calls, or a call in a comment or string, as the plugin", async () => {
+    await writeFile(
+      join(dir, "rsbuild.config.ts"),
+      `import { pluginTailwindcss } from "@rsbuild/plugin-tailwindcss";\n// plugins: [pluginTailwindcss()],\nconst note = "pluginTailwindcss()";\nexport default { plugins: [] };\n`,
+    );
+    await writeFile(join(dir, "postcss.config.mjs"), postcssConfig);
+    const { code, output } = await capture(() => runDoctor(dir));
+    expect(code).toBe(0);
+    expect(output).toContain("Nothing to do");
+  });
+
+  it("stays quiet when a stylesheet imports the list tailess emit writes", async () => {
+    // That list is in the CSS before anything compiles it: the route that keeps the plugin.
+    await writeFile(join(dir, "rsbuild.config.ts"), rsbuild);
+    await writeFile(join(dir, "postcss.config.mjs"), postcssConfig);
+    await mkdir(join(dir, "src"));
+    await writeFile(
+      join(dir, "src", "index.css"),
+      `@import "tailwindcss";\n@import "./tailess.css";\n`,
+    );
+    await writeFile(
+      join(dir, "src", "tailess.css"),
+      `:root{--tailess:1}\n@source inline("md:p-4");\n`,
+    );
+    const { code, output } = await capture(() => runDoctor(dir));
+    expect(code).toBe(0);
+    expect(output).not.toContain("compiles Tailwind with");
+  });
+
+  it("stays quiet when the config names a tailess module itself", async () => {
+    // It may hand Tailwind the list some other way; a verdict here would be a guess.
+    await writeFile(
+      join(dir, "rsbuild.config.ts"),
+      `import { buildPrelude } from "tailess/build";\n${rsbuild}`,
+    );
+    await writeFile(join(dir, "postcss.config.mjs"), postcssConfig);
+    const { code } = await capture(() => runDoctor(dir));
+    expect(code).toBe(0);
+  });
+});
