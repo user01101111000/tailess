@@ -186,6 +186,15 @@ describe("staying quiet", () => {
     expect(await said()).toEqual([]);
   });
 
+  it("takes a merge handed over shorthand through a barrel as the project's own", async () => {
+    await files({
+      "src/lib/utils.ts": `export { ss, configure } from "tailess";\n`,
+      "src/setup.ts": `import { configure } from "@/lib/utils";\nconst merge = (...classes) => classes.join(" ");\nconfigure({ merge });\n`,
+      "src/Card.tsx": `import { ss } from "@/lib/utils";\nexport const c = ss("p-4 p-2");\n`,
+    });
+    expect(await said()).toEqual([]);
+  });
+
   it("still calls such a class dead when nothing configures a merge", async () => {
     await files({
       "src/lib/utils.ts": `export { ss } from "tailess";\n`,

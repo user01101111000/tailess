@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { collect, normalizeExtensions } from "../extract/collect.js";
 import { isTailwindEntry, isTailwindSpecifier, resolveWithNode } from "../integration/entry.js";
 import { sourceLiterals } from "../integration/inject.js";
+import { explainMisreads, mergeDiagnostics, misreadClasses } from "../integration/merge.js";
 import { readOptions } from "../integration/options.js";
 import {
   type DiagnosticMode,
@@ -203,9 +204,9 @@ function ranAfterTailwind(root: Root): boolean {
 }
 
 /**
- * Rebuild the at-rules the theme check reads — `@theme` blocks, `@custom-variant`
- * definitions, `@config` (which silences the check), and the `@import`s that might
- * hold more of any of them — as CSS text.
+ * Rebuild the at-rules the theme check reads — `@theme` blocks, `@utility` rules,
+ * `@custom-variant` definitions, `@config` (which silences the check), and the `@import`s
+ * that might hold more of any of them — as CSS text.
  *
  * The same trick {@link isTailwindStylesheet} uses for imports, and for the same
  * reason: it keeps one parser serving both integrations, when only this one has an
@@ -215,7 +216,7 @@ function themeSource(root: Root): string {
   const parts: string[] = [];
   root.walkAtRules((rule) => {
     const name = rule.name.toLowerCase();
-    if (name === "theme") {
+    if (name === "theme" || name === "utility") {
       // Stringify just this block, never the whole AST — the reason `first` is read
       // as a property above rather than the root being serialised.
       parts.push(rule.toString());
@@ -326,14 +327,34 @@ const tailessPostcss = Object.assign(
           );
         }
 
-        const { classes, files, roots, extensions, diagnostics, keys, configures, prefixes } =
-          await collect({
-            roots: options.content?.length ? options.content : [process.cwd()],
-            ignore: options.ignore,
-            extensions: options.extensions,
-          });
+        // The breakpoint keys are compiled in, so a `@theme` that moves them is
+        // invisible to the source scan — and three of the four ways it can are
+        // silent. This is the one place the CSS itself is in hand. Read before the scan,
+        // whose dead-class findings it explains: see `explainMisreads`.
+        const theme = await collectTheme(themeSource(root), from);
+        const misread = misreadClasses(theme.tokens, theme.utilities);
 
-        reportDiagnostics(diagnostics, process.cwd(), options.diagnostics);
+        const {
+          classes,
+          files,
+          roots,
+          extensions,
+          diagnostics,
+          keys,
+          configures,
+          prefixes,
+          ownMerge,
+        } = await collect({
+          roots: options.content?.length ? options.content : [process.cwd()],
+          ignore: options.ignore,
+          extensions: options.extensions,
+        });
+
+        reportDiagnostics(
+          explainMisreads(diagnostics, misread),
+          process.cwd(),
+          options.diagnostics,
+        );
         if (files.length === 0 && (options.content?.length || options.extensions !== undefined)) {
           reportEmptyScan(
             options.content?.length ? options.content : [process.cwd()],
@@ -342,14 +363,11 @@ const tailessPostcss = Object.assign(
           );
         }
 
-        // The breakpoint keys are compiled in, so a `@theme` that moves them is
-        // invisible to the source scan — and three of the four ways it can are
-        // silent. This is the one place the CSS itself is in hand.
-        const theme = await collectTheme(themeSource(root), from);
         reportDiagnostics(
-          themeDiagnostics(theme.breakpoints, theme.variants, theme.prefix, keys, prefixes).map(
-            (d) => ({ ...d, file: from ?? "your stylesheet" }),
-          ),
+          [
+            ...themeDiagnostics(theme.breakpoints, theme.variants, theme.prefix, keys, prefixes),
+            ...mergeDiagnostics(misread, ownMerge),
+          ].map((d) => ({ ...d, file: from ?? "your stylesheet" })),
           process.cwd(),
           options.diagnostics,
         );

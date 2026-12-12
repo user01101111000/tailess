@@ -1053,11 +1053,19 @@ configure({
 ```
 
 **`merge`** is how conflicting classes are resolved, `twMerge` by default.
-`tailwind-merge` only knows Tailwind's own utilities, so a project with its own
-`@utility` or theme scale needs `extendTailwindMerge` — without it `cn("text-sm",
-"text-hero")` emits both and the winner is decided by CSS source order rather than by
-argument order, which is the one guarantee `cn` makes. Pass `(classes) => classes` to
-skip merging entirely.
+`tailwind-merge` only knows Tailwind's own utilities, and it reads a name it does not
+know by its shape: any `text-*` that is not a t-shirt size is a text color to it, any
+unknown `font-*` a font family. A size your theme adds — `--text-hero` — is then a
+color, and `cn("text-hero", "text-red-500")` returns `"text-red-500"`: the size is gone,
+in every recipe that pairs it with a tone, and nothing says so. The same goes for a
+`--shadow-*`, `--inset-shadow-*`, `--drop-shadow-*`, `--text-shadow-*` or
+`--font-weight-*` token, and for a `@utility` named like a color (`bg-grid`,
+`border-hairline`). `extendTailwindMerge` files each class where it belongs, and you do
+not have to work out where: the build reads your CSS and
+[prints the line](#build-time-checks), every class it found already in it. It settles
+the opposite case too, where `cn("text-sm", "text-hero")` emits both and CSS source
+order, not argument order, picks the winner. Pass `(classes) => classes` to skip
+merging entirely.
 
 **`onWarn`** is where a development warning goes, `console.warn` by default. Throw to
 make them fatal in CI, collect to assert on them in a test, or pass `() => {}` to
@@ -1719,16 +1727,22 @@ The plugin reports what it can prove wrong from your source, while the project b
   narrower than "sm", so "lg:max-sm:" can never match a viewport.
 [tailess] src/app.css: your theme removes the "sm" breakpoint, but tailess still offers
   it as a key — ss({ "sm": … }) compiles, emits "sm:", and no rule is generated for it.
+[tailess] src/app.css: the default merge misreads a class your CSS adds: "text-hero" as
+  a text color. So cn("text-hero", "text-red-500") keeps only "text-red-500", … Hand
+  configure() a merge that knows it — configure({ merge: extendTailwindMerge({ extend:
+  { classGroups: { "font-size": ["text-hero"] } } }) }), …
 ```
 
-Eleven things are checked: two conflicting utilities in **one** string, a `between` range
+Twelve things are checked: two conflicting utilities in **one** string, a `between` range
 no viewport can satisfy, an empty prefix, whitespace inside a variant, an arbitrary value
 no class name can carry — a `supports` query, a `has`/`inside` selector, an `nth`
 position — a helper imported under another name, an `ss` map handed to a helper
 that takes a flat class value, a prefixed bucket whose value the scanner cannot read, a
 prefixed class whose `{`, `}` or `\` cannot be handed to Tailwind, CSS that moves the
-variants out from under the keys, and CSS that imports Tailwind with a `prefix(…)` no
-`configure({ prefix })` names. Each is a class that cannot work — nothing is reported for code that merely looks
+variants out from under the keys, CSS that imports Tailwind with a `prefix(…)` no
+`configure({ prefix })` names, and a class your CSS adds that the default merge files
+under another group. Each is a class that cannot work, or a note that says it works
+— nothing is reported for code that merely looks
 unusual, and a later argument overriding an earlier one is never flagged, since that is
 the point of passing `className` last.
 The source checks speak only about calls that are really tailess's: a bare call under a
@@ -1749,8 +1763,11 @@ you want checked there. A barrel reached as a namespace (`import * as u from
 "@/lib/utils"`) is not followed.
 
 Two conflicting utilities are judged with the default `tailwind-merge`, because the build
-cannot run yours. A project that calls `configure({ merge })` gets no reports of that
-kind rather than wrong ones.
+cannot run yours. A project that calls `configure({ merge })` — shorthand or not — gets
+no reports of that kind rather than wrong ones. When the class dropped, or the one that
+replaces it, is one your CSS adds and the default merge misreads, the report says that
+instead of calling a class unused: "drop the unused one" would delete the font size you
+meant to keep.
 
 **A renamed import** is the widest of them. The scanner finds calls by identifier, so
 `import { ss as tw } from "tailess"` is one line that removes every prefixed class its
@@ -1820,8 +1837,8 @@ The check compares the prefix your CSS imports Tailwind with against the ones th
 source passes to `configure()`, written as a string, so you find that out from your
 build rather than from a blank screen.
 
-The theme check is the other one that reads your **CSS** rather than your source, and the
-only one anywhere in the list with cases that are *informational* rather than broken. The breakpoint keys are
+The theme check is another that reads your **CSS** rather than your source, and one of
+the two in the list with cases that are *informational* rather than broken. The breakpoint keys are
 compiled into the package, so `--breakpoint-sm: initial` leaves `ss({ sm: … })` compiling
 and emitting a class nothing generates a rule for, `--breakpoint-md: 50rem` leaves
 `screens.md` returning the old width to your JS, and the resets `--breakpoint-*: initial`
@@ -1841,9 +1858,27 @@ Once a key is declared — in a `CustomKeys` augmentation or in `configure({ key
 either is enough — the note about it stops. A project that has done what the note says
 does not hear it on every build.
 
+**A class the default merge misreads** is the other one that is only ever a note. The
+build reads the tokens your `@theme` declares and the static `@utility` rules your CSS
+defines, and asks `tailwind-merge` as it ships where it files each one: `--text-hero`
+becomes `text-hero`, filed as a text color though it sets a font size, and
+`@utility bg-grid { background-image: … }` is filed as a background color. The note names
+every class like that and prints the `configure({ merge: extendTailwindMerge(…) })` line
+that files each where it belongs — the font sizes with `font-size`, a `@utility` by what
+it sets (a typography preset with the font sizes, a pattern with the background images)
+or by what it `@apply`s. A `@utility` that sets nothing a group of Tailwind's own covers
+gets a group of its own, which
+TypeScript needs named in `extendTailwindMerge<"font-tabular">(…)`; leave the `<…>` out
+in plain JavaScript. It is a note because the class works on its own, and in every call
+that never pairs it with a color — the same pair in one string is a class that cannot
+arrive, and is reported as one. A token Tailwind and the merge read alike says nothing:
+`--text-2xs`, `--color-brand`, `--font-display`. Neither does a `@utility` that sets the
+group's own property too — a gradient text's `color: transparent` — nor any of it once
+the project hands `configure()` a merge of its own.
+
 A `@config` pointing at a v3-style JS config can set `theme.screens` and add variants of
 its own. That is a JavaScript file this never opens, so one anywhere in your stylesheet
-chain silences this check entirely — no answer rather than a wrong one.
+chain silences these checks entirely — no answer rather than a wrong one.
 
 The runtime warns about most of these too, but only once the line renders, in a browser,
 with the console open. A branch that did not run during development ships either way —
@@ -1975,6 +2010,11 @@ part of `tailess` itself: the runtime pulls in no Node types at all, and that st
 Also exported: `extractClasses`, `isTailwindEntry`, `tailwindPrefixIn`, `collectTheme`,
 `reportDiagnostics`, `hasRule`, `selectorFor`, `defaultExtensions`, `defaultIgnore`.
 
+The merge note is three calls: `misreadClasses(theme.tokens, theme.utilities)` on what
+`collectTheme` read, `mergeDiagnostics(misread, ownMerge)` with the `ownMerge` that
+`collect` returns, and `explainMisreads(diagnostics, misread)` over the scan's findings, so
+a class dropped for one the CSS says is of another kind is told so.
+
 ## `tailess emit` — the stylesheet, as a file
 
 The plugins hand Tailwind the class list in memory. `tailess emit` writes exactly the
@@ -2096,8 +2136,9 @@ an unstyled element that ships:
 tailess({ diagnostics: process.env.CI ? "error" : "warn" })
 ```
 
-The theme notes about CSS that *works* — a breakpoint or `@custom-variant` your CSS adds,
-a width it moves — are printed in every mode and fail nothing, so a project that
+The notes about CSS that *works* — a breakpoint or `@custom-variant` your CSS adds, a
+width it moves, a class the default merge misreads — are printed under `"warn"` and
+`"error"` alike and fail nothing, so a project that
 [declared its own keys](#keys-your-own-css-adds) builds under `"error"` too; the note
 for a key it declared is not printed at all. A removed breakpoint still fails it: that
 one leaves classes with no rule.

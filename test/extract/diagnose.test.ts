@@ -43,6 +43,17 @@ describe("a class the merge always discards", () => {
     expect(first?.message).toContain('"p-2" replaces it');
   });
 
+  it("hands over the two classes, for a build that has read the CSS to explain", () => {
+    // `text-hero` is a font size the project's theme adds, which the default merge reads
+    // as a color: the build that knows the theme rewrites the advice, and needs the pair.
+    expect(diag(`ss({ md: "text-hero text-red-500" })`)).toEqual([
+      expect.objectContaining({
+        kind: "dead-class",
+        classes: { dropped: "text-hero", winner: "text-red-500" },
+      }),
+    ]);
+  });
+
   it("finds a conflict that is not adjacent", () => {
     // `flex` and `block` conflict with `p-4` sitting between them, which is exactly
     // the shape a reader skims past.

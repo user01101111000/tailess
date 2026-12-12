@@ -9,6 +9,12 @@ import {
 } from "../extract/collect.js";
 import { isTailwindEntry, resolveWithNode } from "../integration/entry.js";
 import { afterImports, afterStatements, buildPrelude } from "../integration/inject.js";
+import {
+  explainMisreads,
+  type Misread,
+  mergeDiagnostics,
+  misreadClasses,
+} from "../integration/merge.js";
 import { readOptions } from "../integration/options.js";
 import { type DiagnosticMode, reportDiagnostics, reportEmptyScan } from "../integration/report.js";
 import { createSidecar, importSpecifier } from "../integration/sidecar.js";
@@ -147,6 +153,13 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
   const entries = new Set<string>();
 
   /**
+   * The classes each entry's CSS adds that the default merge misreads, as of its last
+   * transform. The scan's findings are project-wide, so it reads all of them; a rescan the
+   * watcher starts uses what the stylesheets last said.
+   */
+  const misreads = new Map<string, Misread[]>();
+
+  /**
    * Watchers already wired up. Scoped to the watcher rather than to this closure
    * because Vite calls `configureServer` again on every restart, and a plugin
    * instance passed through `inlineConfig.plugins` is reused across one — a latch
@@ -191,17 +204,23 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
     wrote: boolean;
     keys: string[];
     prefixes: string[];
+    ownMerge: boolean;
   }> {
     const scanned = roots();
-    const { classes, files, diagnostics, keys, configures, prefixes } = await collect({
+    const { classes, files, diagnostics, keys, configures, prefixes, ownMerge } = await collect({
       roots: scanned,
       ignore: options.ignore,
       extensions: options.extensions,
     });
 
     // What the scanner could prove wrong, said once, while the project builds — the
-    // runtime equivalents only fire once the offending line renders in a browser.
-    reportDiagnostics(diagnostics, root, options.diagnostics);
+    // runtime equivalents only fire once the offending line renders in a browser. A class
+    // dropped for one the CSS says is of another kind is told so: see `explainMisreads`.
+    reportDiagnostics(
+      explainMisreads(diagnostics, [...misreads.values()].flat()),
+      root,
+      options.diagnostics,
+    );
 
     // An explicit `content` or `extensions` that matches nothing is always a mistake;
     // see `reportEmptyScan`, which the PostCSS plugin shares.
@@ -211,7 +230,7 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
 
     try {
       const { css, changed } = await sidecar.refresh(classes, { configures });
-      return { files, css, changed, wrote: true, keys, prefixes };
+      return { files, css, changed, wrote: true, keys, prefixes, ownMerge };
     } catch (error) {
       if (!warnedAboutSidecar) {
         warnedAboutSidecar = true;
@@ -229,6 +248,7 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         wrote: false,
         keys,
         prefixes,
+        ownMerge,
       };
     }
   }
@@ -346,17 +366,22 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
 
         entries.add(entry);
 
-        const { files, css, wrote, keys, prefixes } = await refresh();
-
         // The keys are compiled in, so a `@theme` that moves the breakpoints under
         // them is invisible from the source scan — and three of the four ways it can
-        // are silent. This is the one place the CSS itself is in hand. After the scan,
-        // which is what knows the keys the project has declared for itself.
+        // are silent. This is the one place the CSS itself is in hand. Read before the
+        // scan, whose findings it explains, and reported after it, which is what knows
+        // the keys and the merge the project has declared for itself.
         const theme = await collectTheme(code, entry);
+        const misread = misreadClasses(theme.tokens, theme.utilities);
+        misreads.set(entry, misread);
+
+        const { files, css, wrote, keys, prefixes, ownMerge } = await refresh();
+
         reportDiagnostics(
-          themeDiagnostics(theme.breakpoints, theme.variants, theme.prefix, keys, prefixes).map(
-            (d) => ({ ...d, file: entry }),
-          ),
+          [
+            ...themeDiagnostics(theme.breakpoints, theme.variants, theme.prefix, keys, prefixes),
+            ...mergeDiagnostics(misread, ownMerge),
+          ].map((d) => ({ ...d, file: entry })),
           root,
           options.diagnostics,
         );
