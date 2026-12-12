@@ -44,7 +44,12 @@ export {
 export { buildPrelude, markerProperty, markerRule } from "./integration/inject.js";
 export type { DiagnosticMode } from "./integration/report.js";
 export { clearReported, reportDiagnostics } from "./integration/report.js";
-export type { BreakpointDecl, CollectedTheme } from "./integration/theme.js";
+export type {
+  BreakpointDecl,
+  CollectedTheme,
+  ThemeDecl,
+  UtilityDecl,
+} from "./integration/theme.js";
 export {
   breakpointsIn,
   collectBreakpoints,

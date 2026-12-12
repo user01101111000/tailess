@@ -1254,6 +1254,82 @@ describe("the stylesheet's own build-time checks", () => {
   });
 });
 
+describe("classes the CSS adds that the default merge misreads", () => {
+  /** A heading recipe whose size is a theme token and whose tone is a Tailwind color. */
+  const heading = [
+    `import { ss, variants } from "tailess";`,
+    `export const heading = variants({`,
+    `  base: "font-bold",`,
+    `  variants: { size: { hero: "text-hero" }, tone: { danger: "text-red-500" } },`,
+    `});`,
+    `export const wide = ss({ md: "p-4" });`,
+  ].join("\n");
+  const theme = `@import "tailwindcss";\n@theme { --text-hero: 4rem; }`;
+
+  it("names a theme token it reads as a color, with the line to paste — and passes --strict", async () => {
+    // `heading({ size: "hero", tone: "danger" })` is "font-bold text-red-500": the size is
+    // gone, and the gate said nothing.
+    await writeFile(join(dir, "heading.tsx"), heading);
+    await writeFile(join(dir, "a.css"), theme);
+    const json = await check({ json: true, strict: true });
+    expect(json.code).toBe(0);
+    expect(JSON.parse(json.output).diagnostics).toEqual([
+      expect.objectContaining({ kind: "merge-misread", file: "a.css" }),
+    ]);
+    const { output } = await check({ strict: true });
+    expect(output).toContain('"text-hero" as a text color');
+    expect(output).toContain(
+      'configure({ merge: extendTailwindMerge({ extend: { classGroups: { "font-size": ["text-hero"] } } }) })',
+    );
+  });
+
+  it("fails --strict on the token dropped in one string, and says why rather than call it unused", async () => {
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { ss } from "tailess";\nss({ md: "text-hero text-red-500" });`,
+    );
+    await writeFile(join(dir, "a.css"), theme);
+    const { code, output } = await check({ strict: true });
+    expect(code).toBe(1);
+    expect(output).toContain(
+      '"text-hero" never reaches the element — the default merge reads it as a text color',
+    );
+    expect(output).not.toContain("Drop the unused one");
+  });
+
+  it("says nothing when the project hands configure() its own merge, shorthand included", async () => {
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { ss } from "tailess";\nss({ md: "text-hero text-red-500" });`,
+    );
+    await writeFile(join(dir, "heading.tsx"), heading);
+    await writeFile(
+      join(dir, "setup.ts"),
+      [
+        `import { configure } from "tailess";`,
+        `import { extendTailwindMerge } from "tailwind-merge";`,
+        `const merge = extendTailwindMerge({ extend: { classGroups: { "font-size": ["text-hero"] } } });`,
+        `configure({ merge });`,
+      ].join("\n"),
+    );
+    await writeFile(join(dir, "a.css"), theme);
+    const { code, output } = await check({ json: true, strict: true });
+    expect(code).toBe(0);
+    expect(JSON.parse(output).diagnostics).toEqual([]);
+  });
+
+  it("says nothing about a theme whose tokens it reads right", async () => {
+    await writeFile(join(dir, "heading.tsx"), heading);
+    await writeFile(
+      join(dir, "a.css"),
+      `@import "tailwindcss";\n@theme { --text-2xs: 0.6rem; --color-hero: red; --font-display: "Inter"; }`,
+    );
+    const { code, output } = await check({ json: true, strict: true });
+    expect(code).toBe(0);
+    expect(JSON.parse(output).diagnostics).toEqual([]);
+  });
+});
+
 describe("which stylesheets vouch for a class", () => {
   it("leaves out a stylesheet under an --ignore'd directory", async () => {
     // A stale entry anywhere under --content vouched for the app's broken classes, since

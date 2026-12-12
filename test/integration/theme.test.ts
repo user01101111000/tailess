@@ -381,6 +381,25 @@ describe("following the stylesheets a theme is split across", () => {
     expect(themeDiagnostics(found)[0]?.message).toContain('sets "md" to 50rem');
   });
 
+  it("carries the tokens and @utility rules of an imported file, in CSS order", async () => {
+    // A design system's tokens nearly always live in their own file. A reset in the
+    // entry comes after them, and removes them, as it does in the browser.
+    await writeFile(
+      join(dir, "tokens.css"),
+      `@theme { --text-hero: 4rem; }\n@utility bg-grid { background-image: none; }`,
+    );
+    const theme = await collectTheme(`@import "./tokens.css";`, join(dir, "app.css"));
+    expect(theme.tokens).toEqual([{ name: "text-hero", value: "4rem" }]);
+    expect(theme.utilities).toEqual([
+      { name: "bg-grid", properties: ["background-image"], applies: [] },
+    ]);
+    const reset = await collectTheme(
+      `@import "./tokens.css";\n@theme { --text-*: initial; }`,
+      join(dir, "app.css"),
+    );
+    expect(reset.tokens.map((t) => t.name)).toEqual(["text-hero", "text-*"]);
+  });
+
   it("lets a later import win over an earlier one", async () => {
     // CSS inlines an @import where it stands, so the last one to declare a name is
     // the one that counts. Reading them first-wins made a later import that restores

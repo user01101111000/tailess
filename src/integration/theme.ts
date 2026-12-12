@@ -153,23 +153,8 @@ export interface BreakpointDecl {
 export function breakpointsIn(source: string): BreakpointDecl[] {
   const found: BreakpointDecl[] = [];
   if (hasJsConfig(source)) return [];
-  const css = source.replace(comment, "").replace(stringLiteral, "");
 
-  themeAtRule.lastIndex = 0;
-  for (let match = themeAtRule.exec(css); match !== null; match = themeAtRule.exec(css)) {
-    // Walk to the matching `}` so a declaration after the block is not read as part
-    // of it. Values can hold braces only inside a string, which no breakpoint has.
-    let depth = 1;
-    let end = themeAtRule.lastIndex;
-    while (end < css.length && depth > 0) {
-      const ch = css.charCodeAt(end);
-      if (ch === 123) depth += 1;
-      else if (ch === 125) depth -= 1;
-      end += 1;
-    }
-
-    const body = css.slice(themeAtRule.lastIndex, depth === 0 ? end - 1 : css.length);
-
+  for (const body of themeBodies(source)) {
     // Both patterns, interleaved by position, because `--*: initial` and a
     // `--breakpoint-*` line only mean what they do relative to each other.
     const hits: Array<{ at: number; decl: BreakpointDecl }> = [];
@@ -183,10 +168,129 @@ export function breakpointsIn(source: string): BreakpointDecl[] {
     }
     hits.sort((a, b) => a.at - b.at);
     for (const hit of hits) found.push(hit.decl);
-
-    themeAtRule.lastIndex = end;
   }
 
+  return found;
+}
+
+/**
+ * The text inside each `{ … }` that follows `opener` in `source`, comments and strings
+ * removed first.
+ *
+ * Walks to the matching `}` so a declaration after the block is not read as part of it.
+ * Values can hold braces only inside a string, and the strings are gone.
+ */
+function blocks(source: string, opener: RegExp): Array<{ head: RegExpExecArray; body: string }> {
+  const css = source.replace(comment, "").replace(stringLiteral, "");
+  const found: Array<{ head: RegExpExecArray; body: string }> = [];
+  opener.lastIndex = 0;
+  for (let match = opener.exec(css); match !== null; match = opener.exec(css)) {
+    let depth = 1;
+    let end = opener.lastIndex;
+    while (end < css.length && depth > 0) {
+      const ch = css.charCodeAt(end);
+      if (ch === 123) depth += 1;
+      else if (ch === 125) depth -= 1;
+      end += 1;
+    }
+    found.push({
+      head: match,
+      body: css.slice(opener.lastIndex, depth === 0 ? end - 1 : css.length),
+    });
+    opener.lastIndex = end;
+  }
+  return found;
+}
+
+/** The body of every `@theme` block in `source`. */
+function themeBodies(source: string): string[] {
+  return blocks(source, themeAtRule).map((block) => block.body);
+}
+
+/**
+ * One custom property declared in a `@theme` block, in source order: `text-hero` for
+ * `--text-hero: 4rem`, `text-*` for a namespace reset, `*` for the whole-theme one.
+ */
+export interface ThemeDecl {
+  /** The name without its leading `--`. */
+  name: string;
+  value: string;
+}
+
+/** Any custom property inside a `@theme` block, the resets included. */
+const themeDecl = /--([\w-]*\*|[\w-]+)\s*:\s*([^;}]*)/g;
+
+/**
+ * Every custom property declared in a `@theme` block of `source`, in source order.
+ *
+ * The same reading as {@link breakpointsIn}, for every namespace at once: a theme token
+ * names a utility (`--text-hero` is `text-hero`), and what `tailwind-merge` makes of
+ * that name is a question about the token, not about the breakpoints.
+ */
+export function themeDeclsIn(source: string): ThemeDecl[] {
+  if (hasJsConfig(source)) return [];
+  const found: ThemeDecl[] = [];
+  for (const body of themeBodies(source)) {
+    themeDecl.lastIndex = 0;
+    for (let m = themeDecl.exec(body); m !== null; m = themeDecl.exec(body)) {
+      found.push({ name: m[1] as string, value: (m[2] ?? "").trim() });
+    }
+  }
+  return found;
+}
+
+/**
+ * A static `@utility` the project's CSS defines, with what its body declares.
+ *
+ * Read so the build can tell when `tailwind-merge`, which only knows Tailwind's own
+ * utilities, files the name under a group whose properties it does not set.
+ */
+export interface UtilityDecl {
+  /** The class: `bg-grid` for `@utility bg-grid { … }`. */
+  name: string;
+  /** The properties the body declares, nested rules included, lower-cased but for custom ones. */
+  properties: string[];
+  /** The classes it pulls in with `@apply`. */
+  applies: string[];
+}
+
+/** `@utility <name> {`, the name everything up to the brace. */
+const utilityAtRule = /@utility\s+([^\s{]+)\s*\{/g;
+
+/** A declaration at the start of a statement: the property and its colon. */
+const declaration = /^(--[\w-]+|-?[A-Za-z][\w-]*)\s*:/;
+
+/**
+ * Every static `@utility` in `source`. A functional one (`tab-*`) takes a value the
+ * name does not show, and is left out.
+ */
+export function utilitiesIn(source: string): UtilityDecl[] {
+  if (hasJsConfig(source)) return [];
+  const found: UtilityDecl[] = [];
+  for (const { head, body } of blocks(source, utilityAtRule)) {
+    const name = head[1] as string;
+    if (name.includes("*")) continue;
+    const properties: string[] = [];
+    const applies: string[] = [];
+    // A statement ends at `;` or `}`. One that ends at `{` is a selector or an at-rule's
+    // prelude — `&:hover`, `@media (hover: hover)` — whose colon is not a declaration's.
+    let start = 0;
+    for (let i = 0; i <= body.length; i += 1) {
+      const ch = body[i];
+      if (i < body.length && ch !== "{" && ch !== "}" && ch !== ";") continue;
+      const statement = body.slice(start, i).trim();
+      start = i + 1;
+      if (ch === "{" || statement === "") continue;
+      if (/^@apply\s/.test(statement)) {
+        applies.push(...statement.slice(6).split(/\s+/).filter(Boolean));
+        continue;
+      }
+      const property = declaration.exec(statement)?.[1];
+      if (property === undefined) continue;
+      properties.push(property.startsWith("--") ? property : property.toLowerCase());
+    }
+    found.push({ name, properties, applies });
+  }
   return found;
 }
 
@@ -214,6 +318,13 @@ export interface CollectedTheme {
    * that is JavaScript this never opens.
    */
   prefix?: string | undefined;
+  /**
+   * Every custom property the `@theme` blocks declare, in the order the browser would
+   * apply them — the tokens whose names become utilities, and the resets between them.
+   */
+  tokens: ThemeDecl[];
+  /** The static `@utility` rules, with what each declares. */
+  utilities: UtilityDecl[];
 }
 
 export async function collectTheme(
@@ -223,19 +334,27 @@ export async function collectTheme(
   seen: Set<string> = new Set(),
 ): Promise<CollectedTheme> {
   const prefix = tailwindPrefixIn(css);
-  const empty: CollectedTheme = { breakpoints: [], variants: [], prefix };
+  const empty: CollectedTheme = {
+    breakpoints: [],
+    variants: [],
+    prefix,
+    tokens: [],
+    utilities: [],
+  };
   if (hasJsConfig(css)) return empty;
 
   const own: CollectedTheme = {
     breakpoints: breakpointsIn(css),
     variants: customVariantsIn(css),
     prefix,
+    tokens: themeDeclsIn(css),
+    utilities: utilitiesIn(css),
   };
   if (depth <= 0 || !file) return own;
 
   // Comments stripped here too, so a commented-out `@import` is not followed into a
   // file whose theme has nothing to do with this build.
-  const imported: CollectedTheme = { breakpoints: [], variants: [] };
+  const imported: CollectedTheme = { breakpoints: [], variants: [], tokens: [], utilities: [] };
   const base = dirname(resolve(file));
   for (const specifier of importSpecifiers(css.replace(comment, ""))) {
     if (!specifier.startsWith("./") && !specifier.startsWith("../")) continue;
@@ -250,6 +369,8 @@ export async function collectTheme(
     const from = await collectTheme(nested, path, depth - 1, seen);
     imported.breakpoints.push(...from.breakpoints);
     imported.variants.push(...from.variants);
+    imported.tokens.push(...from.tokens);
+    imported.utilities.push(...from.utilities);
     // Tailwind is often imported from a file the entry pulls in, so the prefix has to
     // travel back up the chain the same way the breakpoints do.
     imported.prefix ??= from.prefix;
@@ -259,6 +380,8 @@ export async function collectTheme(
     breakpoints: [...imported.breakpoints, ...own.breakpoints],
     variants: [...new Set([...imported.variants, ...own.variants])],
     prefix: own.prefix ?? imported.prefix,
+    tokens: [...imported.tokens, ...own.tokens],
+    utilities: [...imported.utilities, ...own.utilities],
   };
 }
 

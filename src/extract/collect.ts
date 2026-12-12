@@ -168,6 +168,13 @@ export interface CollectResult {
    */
   prefixes: string[];
   /**
+   * Whether the project hands `configure()` a merge of its own — `merge: …`, `{ merge }`
+   * — in any scanned file, directly or through one of its barrels. The build cannot run
+   * that merge, so it says nothing about what it would keep: there are no dead-class
+   * findings then, and no note about classes the default merge misreads.
+   */
+  ownMerge: boolean;
+  /**
    * Class name to the absolute paths of the files that build it, present only when
    * `provenance` was asked for. Sorted, so a report reads the same on every run.
    */
@@ -732,6 +739,7 @@ async function run(options: CollectOptions): Promise<CollectResult> {
       (entry, index) => entry.render && !outsideTheApp.test(files[index] as string),
     ),
     prefixes: [...prefixes].sort(),
+    ownMerge,
     ...(sources ? { sources } : {}),
   };
 }

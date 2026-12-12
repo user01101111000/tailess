@@ -3,10 +3,21 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { collect, normalizeExtensions, skippedEverywhere } from "../extract/collect.js";
+import {
+  collect,
+  type FileDiagnostic,
+  normalizeExtensions,
+  skippedEverywhere,
+} from "../extract/collect.js";
 import { maskLiterals } from "../extract/scan.js";
 import { isTailwindEntry, resolveWithNode } from "../integration/entry.js";
 import { buildPrelude } from "../integration/inject.js";
+import {
+  explainMisreads,
+  type Misread,
+  mergeDiagnostics,
+  misreadClasses,
+} from "../integration/merge.js";
 import { reportDiagnostics } from "../integration/report.js";
 import { writeAtomically } from "../integration/sidecar.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
@@ -853,7 +864,10 @@ async function runCheck(options: Options): Promise<number> {
   // The checks both plugins run over the stylesheet itself — a `@theme` that removes a
   // breakpoint, a `@custom-variant` — which a build under `diagnostics: "error"` fails
   // on. `--strict` is documented as the one gate covering both, and never ran them.
-  const diagnostics = [...scanned.diagnostics];
+  const fromCss: FileDiagnostic[] = [];
+  // Every class the stylesheets add that the default merge misreads, for the source
+  // findings it explains: see `explainMisreads`.
+  const misread: Misread[] = [];
   // The prefix each stylesheet imports Tailwind with, where it says so in an `@import`.
   const imported = new Map<string, string>();
   for (const entry of entries) {
@@ -861,18 +875,25 @@ async function runCheck(options: Options): Promise<number> {
     if (css === undefined) continue;
     const theme = await collectTheme(css, entry);
     if (theme.prefix !== undefined) imported.set(entry, theme.prefix);
-    for (const found of themeDiagnostics(
-      theme.breakpoints,
-      theme.variants,
-      theme.prefix,
-      scanned.keys,
-      scanned.prefixes,
-    )) {
-      diagnostics.push({ ...found, file: entry });
+    const own = misreadClasses(theme.tokens, theme.utilities);
+    misread.push(...own);
+    for (const found of [
+      ...themeDiagnostics(
+        theme.breakpoints,
+        theme.variants,
+        theme.prefix,
+        scanned.keys,
+        scanned.prefixes,
+      ),
+      ...mergeDiagnostics(own, scanned.ownMerge),
+    ]) {
+      fromCss.push({ ...found, file: entry });
     }
   }
-  // A note — a variant or breakpoint the project added, a width moved — describes CSS
-  // that works, and fails nothing here any more than it does in the build.
+  const diagnostics = [...explainMisreads(scanned.diagnostics, misread), ...fromCss];
+  // A note — a variant or breakpoint the project added, a width moved, a class the
+  // default merge misreads — describes CSS that works, and fails nothing here any more
+  // than it does in the build.
   const failing = diagnostics.filter((d) => d.informational !== true).length;
   const asJson = diagnostics.map((d) => ({
     kind: d.kind,

@@ -385,6 +385,37 @@ describe("dead-class under a merge the project configures", () => {
     const { diagnostics } = await collect({ roots: [dir] });
     expect(diagnostics.map((d) => d.kind)).toEqual(["dead-class"]);
   });
+
+  it("is not reported for a merge handed over shorthand, or as a method", async () => {
+    // `configure({ merge })` is how a merge built a line earlier is usually handed over.
+    // The check looked for `merge:` and read it as none, failing --strict on working code.
+    for (const call of [
+      "const merge = extendTailwindMerge({});\nconfigure({ merge });",
+      "const merge = extendTailwindMerge({});\nconfigure({ onWarn: console.warn, merge, });",
+      "configure({ merge(classes) { return classes; } });",
+    ]) {
+      clearCache();
+      await writeFile(join(dir, "Hero.tsx"), hero);
+      await writeFile(
+        join(dir, "main.ts"),
+        `import { configure } from "tailess";\nimport { extendTailwindMerge } from "tailwind-merge";\n${call}\n`,
+      );
+      const { diagnostics, ownMerge } = await collect({ roots: [dir] });
+      expect([call, diagnostics.map((d) => d.kind), ownMerge]).toEqual([call, [], true]);
+    }
+  });
+
+  it("is still reported when the merge nearby is some other object's", async () => {
+    // A lodash `merge(a, b)` under a configure() that sets no merge is not one.
+    await writeFile(join(dir, "Hero.tsx"), hero);
+    await writeFile(
+      join(dir, "main.ts"),
+      `import { configure } from "tailess";\nimport merge from "lodash/merge";\nconfigure({ keys: ["hocus"] });\nexport const options = merge({}, { a: 1 });\nexport const pick = { merge, other: 1 };\n`,
+    );
+    const { diagnostics, ownMerge } = await collect({ roots: [dir] });
+    expect(diagnostics.map((d) => d.kind)).toEqual(["dead-class"]);
+    expect(ownMerge).toBe(false);
+  });
 });
 
 describe("keys the project declares", () => {

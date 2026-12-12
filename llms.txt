@@ -57,6 +57,10 @@ finds the literal wherever it really lives.
   Next.js that is two imports of one setup module: first in the root `layout.tsx` (server)
   and in `instrumentation-client.ts` (browser). One side alone is a hydration mismatch,
   and in development the browser names it: "configure() … has not run in this browser".
+- A theme token or `@utility` with a name `tailwind-merge` does not know (`--text-hero`,
+  `@utility bg-grid`) is read by its shape — `text-hero` as a color — so `cn("text-hero",
+  "text-red-500")` keeps only the color. Hand `configure()` a merge that knows it: the build
+  prints the `extendTailwindMerge` line, with every such class in it.
 - With `@import "tailwindcss" prefix(tw)`: `configure({ prefix: "tw" })`, the prefix a
   string literal, and `tw:` on every class you write. `ss({ md: "tw:p-4" })` then builds
   `tw:md:p-4`, the only spelling Tailwind generates a rule for.
@@ -107,7 +111,7 @@ npx tailess doctor   # is the plugin wired up at all?
 npx tailess check    # compile for real; exits 1 if a class has no rule
 ```
 
-The build plugin reports eleven things it can prove wrong from the source. Of the shapes
+The build plugin reports twelve things it can prove wrong from the source. Of the shapes
 above it reports the variable, the interpolated template and the renamed import — and
 **not** the spread, the computed key or the computed prefix: for those the scanner
 enumerates nothing, so there is no candidate for `check` to compile and it exits 0. A

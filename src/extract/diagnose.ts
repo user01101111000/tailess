@@ -60,9 +60,20 @@ export interface Diagnostic {
     /** A prefixed bucket whose value the scanner cannot read. */
     | "dynamic-value"
     /** A prefixed class with a `{`, `}` or `\` in it, which cannot reach Tailwind. */
-    | "uncarried-class";
+    | "uncarried-class"
+    /**
+     * Not from a source file: a class the project's CSS adds — a theme token, a
+     * `@utility` — that the default `tailwind-merge` files under another group.
+     */
+    | "merge-misread";
   /** One line, written for whoever has to fix it. */
   message: string;
+  /**
+   * For a `dead-class` finding about two classes in one string: the one that is dropped,
+   * and the one that replaces it when there is one. A build that has read the CSS uses
+   * them to tell a misread theme token from a class that is really unused.
+   */
+  classes?: { dropped: string; winner?: string | undefined } | undefined;
   /**
    * A note about CSS that works — a breakpoint or variant the theme adds, a width it
    * moves — rather than a class that cannot. Printed like the rest, but it never fails a
@@ -142,6 +153,7 @@ function deadClasses(text: string | undefined, report: (d: Diagnostic) => void):
           `"${cls}" never reaches the element` +
           (winner ? ` — "${winner}" replaces it in the same string` : "") +
           `. Drop the unused one, or move the override into its own argument.`,
+        classes: { dropped: cls, winner },
       });
     }
   }
@@ -1049,11 +1061,31 @@ export function linksOf(source: string, file?: string): Links {
  * cannot see from one file.
  */
 export function callsConfigureMerge(source: string): boolean {
-  return source.includes("configure") && configureMerge.test(maskLiterals(source));
+  if (!source.includes("configure")) return false;
+  return configureMerge.test(maskLiterals(source)) || mergeKeyed(source);
 }
 
 /** `configure({ …, merge: … })`, within reach of the call's opening brace. */
 const configureMerge = /\bconfigure\s*\(\s*\{[\s\S]{0,2000}?\bmerge\s*:/;
+
+/**
+ * True when a `configure({` call in `source` has `merge` among its own keys, written any
+ * way: `merge: …`, the shorthand `{ merge }`, or a method `merge(classes) { … }`.
+ *
+ * The shorthand is how a merge built a line earlier is usually handed over, and
+ * {@link configureMerge} — which needs the colon — read it as no merge at all: every
+ * class the project's own merge keeps was reported dead, and `check --strict` failed on
+ * working code. Read off the call's own object here, so a `merge(a, b)` from lodash a
+ * few lines further down is not taken for one.
+ */
+function mergeKeyed(source: string): boolean {
+  const blank = maskLiterals(source, true);
+  for (const call of blank.matchAll(configureCall)) {
+    const open = call.index + call[0].length - 1;
+    if (topLevelKeys(blank, open).some((key) => key.name === "merge")) return true;
+  }
+  return false;
+}
 
 /**
  * True when `source` hands tailess a merge of its own.
@@ -1068,7 +1100,7 @@ export function configuresMerge(source: string): boolean {
   const code = source.startsWith("﻿") ? source.slice(1) : source;
   if (!code.includes("tailess")) return false;
   const masked = maskLiterals(code);
-  return anyTailessImport.test(masked) && configureMerge.test(masked);
+  return anyTailessImport.test(masked) && (configureMerge.test(masked) || mergeKeyed(code));
 }
 
 /** `configure` taken from `"tailess"` by name: `import { configure } from "tailess"`. */

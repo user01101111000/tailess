@@ -223,6 +223,32 @@ describe("PostCSS integration (Next.js and any PostCSS setup)", () => {
     expect(said.filter((m) => m.includes("breakpoint"))).toEqual([]);
   });
 
+  it("notes a theme token and a @utility the default merge misreads", async () => {
+    // This plugin rebuilds the at-rules the check reads from the AST, and `@utility` was
+    // not one of them: pinned here, since the unit tests hand over the text directly.
+    const said = await warningsFrom(
+      [
+        `@import "tailwindcss";`,
+        "@theme { --text-hero: 4rem; }",
+        "@utility bg-grid { background-image: url(/grid.svg); }",
+      ].join("\n"),
+    );
+    expect(said.filter((m) => m.includes("misreads classes your CSS adds"))).toEqual([
+      expect.stringContaining('"text-hero" as a text color, "bg-grid" as a background color'),
+    ]);
+  });
+
+  it("explains a misread token dropped in one string, rather than call it unused", async () => {
+    await writeFile(
+      join(dir, "hero.tsx"),
+      `import { ss } from "tailess";\nexport const h = ss({ md: "text-hero text-red-500" });\n`,
+    );
+    const said = await warningsFrom(`@import "tailwindcss";\n@theme { --text-hero: 4rem; }`);
+    expect(said.filter((m) => m.includes('"text-hero" never reaches the element'))).toEqual([
+      expect.stringContaining("the default merge reads it as a text color"),
+    ]);
+  });
+
   it("injects the runtime marker so a missing integration is detectable", async () => {
     const css = await compileWithPostcss(`@import "tailwindcss";`);
     expect(css).toMatch(/--tailess:\s*1/);
@@ -624,6 +650,30 @@ describe("Vite integration", () => {
       const said = warn.mock.calls.map((args) => String(args[0]));
       expect(said.some((m) => m.includes('"4xl" breakpoint'))).toBe(true);
       expect(said.some((m) => m.includes('"3xl" breakpoint'))).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("explains a misread token dropped in one string, having read the theme first", async () => {
+    // The scan reports its findings before this plugin reached the CSS, so a dead class
+    // the theme explains has to wait for the theme: read first, reported after.
+    await writeFile(
+      join(dir, "hero.tsx"),
+      `import { ss } from "tailess";\nexport const h = ss({ md: "text-hero text-red-500" });\n`,
+    );
+    clearReported();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { run } = makePlugin();
+      await run(`@import "tailwindcss";\n@theme { --text-hero: 4rem; }`, entryId());
+      const said = warn.mock.calls.map((args) => String(args[0]));
+      expect(said.filter((m) => m.includes('"text-hero" never reaches the element'))).toEqual([
+        expect.stringContaining("the default merge reads it as a text color"),
+      ]);
+      expect(said.some((m) => m.includes('misreads a class your CSS adds: "text-hero"'))).toBe(
+        true,
+      );
     } finally {
       warn.mockRestore();
     }
@@ -1060,6 +1110,13 @@ describe('diagnostics: "error" and a theme that adds rather than removes', () =>
       build(`@custom-variant sidebar-open (&:is(.sidebar-open *));`),
     ).resolves.toBeTruthy();
     await expect(build(`@theme { --breakpoint-md: 50rem; }`)).resolves.toBeTruthy();
+    warn.mockRestore();
+  });
+
+  it("builds a project whose theme token the default merge misreads: that is a note", async () => {
+    // The token works on its own, and in every call that never pairs it with a color.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(build(`@theme { --text-hero: 4rem; }`)).resolves.toContain("--tailess");
     warn.mockRestore();
   });
 
