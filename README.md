@@ -1088,7 +1088,10 @@ make them fatal in CI, collect to assert on them in a test, or pass `() => {}` t
 silence them. Each warning is reported once per process, so passing `onWarn` also clears
 that history — otherwise a collector set up after the code under test had already warned
 would stay empty and the assertion would pass without asserting anything. `resetWarnings()`
-clears it on its own, for a test that asserts on the same warning twice.
+clears it on its own, for a test that asserts on the same warning twice. Two checks report
+a moment after the code they are about, because each loads as a chunk of its own: the
+browser's rule check, and the check `configure()` runs on what was built before it. A test
+that collects those waits a tick for them.
 
 **`keys`** is the runtime half of the next section.
 
@@ -1115,10 +1118,14 @@ cannot read that file, so there it is `tailess check` that points at the missing
 
 The settings are **process-global** — one set, shared by the ES module and CommonJS
 builds when a process loads both — and the last call wins for every render already in
-flight. That is why it belongs at module scope of your entry. Calling it per request —
-or per tenant in a shared SSR process — is not supported;
-two requests configuring different `merge` functions produce wrong output for one of
-them, with no error.
+flight. That is why it belongs in a module of its own that your entry imports first
+([before the first style is built](#before-the-first-style-is-built)). Calling it per
+request — or per tenant in a shared SSR process — is not supported; two requests
+configuring different `merge` functions produce wrong output for one of them, with no
+error. For the same reason a component library never calls it: its call would replace the
+app's settings for every class on the page. In development, a call that replaces a prefix
+an earlier call set says so. A second `merge` cannot be told apart from the same call run
+again by a hot update, so that one stays silent.
 
 #### On Next.js, and anywhere else that renders on the server
 
@@ -1466,6 +1473,22 @@ import { App } from "./App";
 
 Recipes are not affected — a recipe builds its string when it is called — so this only
 matters for a project that both calls `configure` and exports plain `ss(…)` strings.
+
+Get the order wrong and development says so when the call runs, naming a class it would
+have built differently:
+
+```txt
+[tailess] configure() ran after tailess had built classes without it, and those keep what
+they were built with: "md:tw:text-4xl" has no rule, where the prefix makes it
+"tw:md:text-4xl". …
+```
+
+It finds them by re-running what was built before it, so a call that comes late but
+changes nothing is quiet: no class there has the prefix behind a variant, and the merge
+agrees with the default on every string. A key declared late costs only the warning that
+it is unknown, since the classes are the same either way. When the page uses such a class,
+the browser's rule check names it the same way. On a page rendered on the server, "before
+the call" can mean on the server.
 
 Shipping the styles as a package of their own is the
 [component-library case](#tailess-emit--the-stylesheet-as-a-file) of `tailess emit`: your
@@ -2138,6 +2161,11 @@ Ship only the emitted file and the prefixed classes arrive while every literal o
 unstyled in the consumer — nothing in either build says so. `test/integration/library.test.ts`
 builds this recipe end to end, through Tailwind's own `@import` and through Vite's.
 
+Your package calls no `configure()`. The settings are process-global, so its call would
+replace the app's for every class on the page, its own included. If your classes use a
+key or a theme token of your own, say so in your README: the app declares the key, and
+extends its merge with the token, in its own call.
+
 The file is deterministic — same source, same bytes — so it diffs cleanly and caches.
 
 ## Plugin options
@@ -2288,6 +2316,10 @@ If the build says "Tailwind compiled this stylesheet before PostCSS ran", your
 It's almost certainly not a literal at the call site — see
 [what the scanner can and cannot see](#what-the-scanner-can-and-cannot-see). In
 development the browser console names it: `[tailess] No CSS rule for "md:p-6"`.
+
+With a Tailwind prefix, a class like `md:tw:p-6` has a variant in front of the prefix. It
+was built before `configure({ prefix })` ran, and the console says that instead — see
+[before the first style is built](#before-the-first-style-is-built).
 
 </details>
 

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { watch } from "../../src/internal/rules.js";
 import { firstTime } from "../../src/internal/settings.js";
+import { prefixFirst } from "../../src/internal/tailwind-prefix.js";
 
 /**
  * The dev-time check that a variant class on the page has a CSS rule — the one silent
@@ -145,11 +146,19 @@ afterEach(() => {
 
 /**
  * Start the check. `configured` is whether `configure()` set a merge, keys or a prefix
- * here, and `built` whether this browser has built a class — whether not all of the page
- * was rendered on the server.
+ * here, `built` whether this browser has built a class — whether not all of the page
+ * was rendered on the server — and `prefix` the one `configure()` set, if any.
  */
-function start(configured = false, built: () => boolean = () => true): void {
-  watch("--tailess", warn as (message: string) => void, firstTime, () => configured, built);
+function start(configured = false, built: () => boolean = () => true, prefix = ""): void {
+  const lead = prefix ? (cls: string) => prefixFirst(cls, prefix) : undefined;
+  watch(
+    "--tailess",
+    warn as (message: string) => void,
+    firstTime,
+    () => configured,
+    built,
+    () => lead,
+  );
 }
 
 describe("the configure() the build saw", () => {
@@ -269,6 +278,51 @@ describe("a class on the page with no rule", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(warn).toHaveBeenCalledOnce();
     expect(String(warn.mock.calls[0]?.[0])).toContain('"md:p-7"');
+  });
+});
+
+describe("a class with a variant in front of the prefix configure() set", () => {
+  // `md:tw:text-4xl` is what a styles module builds when it is imported before the module
+  // that calls `configure({ prefix: "tw" })` — or what a server built before its call. The
+  // build enumerated `tw:md:text-4xl` from that very literal, so the generic message, which
+  // blames a variable or a template, sent people looking in the wrong place.
+  it("is named with the cause: built before the call, or written so", async () => {
+    page([{ cssRules: [marker, rule(".tw\\:md\\:text-4xl")] }], [["md:tw:text-4xl"]]);
+    start(true, () => true, "tw");
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(warn).toHaveBeenCalledOnce();
+    const message = String(warn.mock.calls[0]?.[0]);
+    expect(message).toContain('No CSS rule for "md:tw:text-4xl"');
+    expect(message).toContain('a variant comes before the prefix "tw"');
+    expect(message).toContain('"tw:md:text-4xl"');
+    expect(message).toContain('once configure({ prefix: "tw" }) has run');
+    expect(message).toContain("#before-the-first-style-is-built");
+    expect(message).not.toContain("literals at the call site");
+  });
+
+  it("is told apart from a class the build never read, found in the same check", async () => {
+    page([{ cssRules: [marker] }], [["md:tw:p-4", "tw:md:p-7", "lg:hover:tw:grid"]]);
+    start(true, () => true, "tw");
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(warn).toHaveBeenCalledTimes(2);
+    const [behind, unread] = warn.mock.calls.map((call) => String(call[0]));
+    expect(behind).toContain('No CSS rule for "md:tw:p-4", "lg:hover:tw:grid"');
+    expect(behind).toContain('"tw:md:p-4"');
+    // Already prefix-first: the class tailess builds, so the build is what missed it.
+    expect(unread).toContain('No CSS rule for "tw:md:p-7"');
+    expect(unread).toContain("literals at the call site");
+  });
+
+  it("gets the generic message where configure() set no prefix", async () => {
+    // Nothing here says "tw" is Tailwind's prefix rather than a variant of the project's.
+    page([{ cssRules: [marker] }], [["md:tw:p-4"]]);
+    start(true, () => true);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0]?.[0])).toContain("literals at the call site");
   });
 });
 

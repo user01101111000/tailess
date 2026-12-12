@@ -30,6 +30,9 @@ Do these instead:
 - With `@import "tailwindcss" prefix(tw)`, call `configure({ prefix: "tw" })` — the prefix
   a string literal — and write `tw:` on every class: tailess then builds `tw:md:p-4`, the
   only spelling Tailwind has a rule for
+- Call `configure()` in a module of its own that the entry imports first. A styles file
+  builds its classes when it is imported, so a call in the entry's body comes too late for
+  them: `md:tw:p-4` has no rule. A component library never calls it
 
 `base` is exempt: it adds no prefix, so Tailwind finds the literal wherever it lives.
 

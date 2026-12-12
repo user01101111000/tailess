@@ -79,6 +79,9 @@ const warnings = [
   "not a config object",
   "names a recipe without slots",
   "No CSS rule for",
+  "a variant comes before the prefix",
+  "configure() ran after tailess had built",
+  "replaced the prefix",
 ];
 
 describe("the browser bundle", () => {
@@ -88,17 +91,25 @@ describe("the browser bundle", () => {
     expect(all).toContain("getComputedStyle");
   });
 
-  it("keeps the rule check out of what a page loads up front", async () => {
+  it("keeps the dev-time checks out of what a page loads up front", async () => {
     // A class on the page with no rule is checked by `rules.ts`, behind an `import()` that
     // only a development page runs. In the initial load it would cost every consumer
     // 1,290 characters (574 gzipped) of code that never runs — a fifth of `ss` + `cn`.
+    // What a `configure()` call changes about the classes built before it is checked by
+    // `late.ts` the same way: inline, it cost every project that calls `configure()` 1,239
+    // characters (499 gzipped), measured, for code no production page runs.
     const { initial, all } = await bundleFor("production");
-    expect(initial).not.toContain("No CSS rule for");
-    expect(all).toContain("No CSS rule for");
-    // The chunk itself: 1,654 characters (971 gzipped) when it moved out, 2,264 (1,262)
-    // once it also said when the configure() the build saw never ran in the browser, and
-    // 2,600 (1,421) once it fetched a stylesheet from another origin to read it.
-    expect(all.length - initial.length).toBeLessThan(2_750);
+    for (const message of ["No CSS rule for", "configure() ran after tailess had built"]) {
+      expect(initial).not.toContain(message);
+      expect(all).toContain(message);
+    }
+    // The chunks themselves. The rule check: 1,654 characters (971 gzipped) when it moved
+    // out, 2,264 (1,262) once it also said when the configure() the build saw never ran in
+    // the browser, 2,600 (1,421) once it fetched a stylesheet from another origin to read
+    // it, and 3,142 (1,690) once it named a class with a variant in front of the prefix as
+    // built before configure() rather than blaming a variable. The `configure()` check:
+    // 1,295 (740).
+    expect(all.length - initial.length).toBeLessThan(4_650);
   });
 
   it("stays within its size budget", async () => {
@@ -273,12 +284,22 @@ describe("the browser bundle", () => {
     // `configure`, which a project with a prefix calls anyway, so the projects without one
     // pay 57 characters for it.
     //
+    // Raised to 17,650 for a `configure()` that comes too late: 17,118 -> 17,511 chars
+    // (7,144 -> 7,331 gzipped). A module builds its classes when it is imported, so a call
+    // in the body of an entry ran after every styles file it imported — with a prefix that
+    // is `md:tw:p-4`, a class with no rule; with a merge, a theme token dropped — and
+    // nothing said so. +143 in `ss` + `cn` (+70 gzipped), which keep a bounded record of
+    // what they build before a prefix or a merge is set, in development; the call re-runs
+    // it, so it speaks only when something would have come out differently. +246 in
+    // `configure`, which reads that record and loads the check — a chunk of its own — only
+    // when there is something to check.
+    //
     // Note what this number is and isn't: every module here is side-effect free, so it
     // is the cost of importing *everything*. A consumer using only `ss` and `cn` loads
-    // 6,379 chars (2,998 gzipped), which is the number worth watching, since it is what
-    // most projects actually pay; `variants` on top costs 4,809 (11,188). Measured with the
+    // 6,522 chars (3,068 gzipped), which is the number worth watching, since it is what
+    // most projects actually pay; `variants` on top costs 4,811 (11,333). Measured with the
     // same esbuild settings as `bundleFor`, over `export { ss, cn } from "src/index.ts"`.
-    expect(code.length).toBeLessThan(17_250);
+    expect(code.length).toBeLessThan(17_650);
   });
 
   it("pulls in no Node builtins", async () => {

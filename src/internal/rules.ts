@@ -19,6 +19,11 @@
 type Warn = (message: string) => void;
 type FirstTime = (seen: Set<string>, key: string) => boolean;
 type Flag = () => boolean;
+/** What puts the prefix `configure()` set first in a class, when it set one. */
+type Lead = () => ((cls: string) => string) | undefined;
+
+/** Where each message points: written once, since a minifier keeps every copy of a string. */
+const readme = "https://github.com/user01101111000/tailess#";
 
 /**
  * How long a class has to be on the page without a rule before it is reported. A save
@@ -141,6 +146,11 @@ function readSheets(marker: string, fetchedOne: () => void): Set<string>[] | und
  * It is asked only once `built` says this browser built a class, and again at every check
  * until it has: a page whose every class came from the server has nothing here to get
  * wrong.
+ *
+ * A class with a variant in front of the prefix `configure()` set is told apart: the build
+ * did read it — tailess builds it with the prefix first, which is the class the build
+ * enumerated — so blaming a variable would send someone looking in the wrong place. It
+ * was built before that call ran, here or on the server, or written so by hand.
  */
 export function watch(
   marker: string,
@@ -148,6 +158,7 @@ export function watch(
   firstTime: FirstTime,
   configured: Flag,
   built: Flag,
+  lead: Lead,
 ): void {
   let wanted =
     getComputedStyle(document.documentElement).getPropertyValue(`${marker}-configure`).trim() !==
@@ -161,7 +172,7 @@ export function watch(
         "server rendered the page with your settings, the two differ, and " +
         "React reports a hydration mismatch. Import the module that calls configure() in the " +
         "browser too, before anything renders — on Next.js, from instrumentation-client.ts. " +
-        "https://github.com/user01101111000/tailess#on-nextjs-and-anywhere-else-that-renders-on-the-server",
+        `${readme}on-nextjs-and-anywhere-else-that-renders-on-the-server`,
     );
   };
   askConfigure();
@@ -193,6 +204,8 @@ export function watch(
 
     const now = Date.now();
     const missing: string[] = [];
+    const behind: string[] = [];
+    const moved = lead();
     for (const cls of onPage) {
       if (reported.has(cls)) continue;
       const escaped = CSS.escape(cls);
@@ -204,16 +217,31 @@ export function watch(
       suspects.set(cls, since);
       if (now - since < settle) continue;
       suspects.delete(cls);
-      if (firstTime(reported, cls)) missing.push(`"${cls}"`);
+      if (firstTime(reported, cls)) {
+        if (moved && moved(cls) !== cls) behind.push(cls);
+        else missing.push(`"${cls}"`);
+      }
     }
 
+    if (moved && behind.length > 0) {
+      const fixed = moved(behind[0] as string);
+      const prefix = fixed.slice(0, fixed.indexOf(":"));
+      warn(
+        `[tailess] No CSS rule for "${behind.join('", "')}", which the page uses: a variant ` +
+          `comes before the prefix "${prefix}", and Tailwind has rules only for classes that ` +
+          `start with it, such as "${fixed}". tailess builds a class that way once ` +
+          `configure({ prefix: "${prefix}" }) has run, so one spelled like this was built ` +
+          "before that call — in this browser or on the server — or written by hand. " +
+          `${readme}before-the-first-style-is-built`,
+      );
+    }
     if (missing.length > 0) {
       warn(
         `[tailess] No CSS rule for ${missing.join(", ")}, which the page uses. Either ` +
           "Tailwind does not know the class, or the build never read it: it reads only " +
           "classes written as literals at the call site, not ones from a variable, a " +
           "template, a spread or a computed key. " +
-          "https://github.com/user01101111000/tailess#what-the-scanner-can-and-cannot-see",
+          `${readme}what-the-scanner-can-and-cannot-see`,
       );
     }
     if (suspects.size > 0) schedule();
