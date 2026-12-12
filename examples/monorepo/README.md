@@ -18,8 +18,11 @@ button is unstyled.
 **[`apps/consumer`](./apps/consumer) uses it from its build**, the way npm would serve it. It
 has no tailess plugin and does not scan the package. One line in
 [`src/app.css`](./apps/consumer/src/app.css) — `@import "@acme/ui/styles.css";` — and the
-package's [`styles.css`](./packages/ui/styles.css) brings both halves: its bundle as an
-`@source`, and the file `tailess emit` writes at the package's build.
+package's [`styles.css`](./packages/ui/styles.css) brings both halves: the file
+`tailess emit` writes at the package's build, imported first, and its bundle as an
+`@source`. The `@import` has to come first: Vite drops one that follows another
+statement, so a consumer with a `postcss.config` would get none of the classes tailess
+builds.
 
 **The design system's own Storybook** is where it gets worked on. Storybook's Vite builder
 loads a project's `vite.config` by itself, but `packages/ui` has none — it builds with

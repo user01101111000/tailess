@@ -965,6 +965,58 @@ describe("tailess emit", () => {
     expect(code).toBe(2);
     expect(output).toContain("Wildcards are not expanded");
   });
+
+  describe("beside the stylesheet a library publishes", () => {
+    // The README's library recipe put `@source` above the `@import` of this file. CSS
+    // ignores an `@import` there, and Vite inlines by that rule before a postcss.config
+    // runs: a consumer on Vite and @tailwindcss/postcss got none of the built classes.
+    const library = async (styles: string, exports: Record<string, string>) => {
+      await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4" })`);
+      await writeFile(join(dir, "package.json"), JSON.stringify({ name: "@acme/ui", exports }));
+      await writeFile(join(dir, "styles.css"), styles);
+      return emit({ out: join(dir, "dist", "tailess.css") });
+    };
+    const published = { ".": "./dist/index.js", "./styles.css": "./styles.css" };
+
+    it("says so when that stylesheet imports this file where CSS ignores it", async () => {
+      const { code, output } = await library(
+        `@source "./dist";\n@import "./dist/tailess.css";\n`,
+        published,
+      );
+      expect(code).toBe(0);
+      expect(output).toContain(
+        "[tailess] styles.css:2 imports ./dist/tailess.css after @source, and CSS ignores",
+      );
+      expect(output).toContain("with Vite and @tailwindcss/postcss gets no rule for the 1 class");
+      expect(output).toContain("Put the @import first in styles.css.");
+    });
+
+    it("names the stylesheet between them, and counts every class", async () => {
+      await writeFile(join(dir, "b.tsx"), `ss({ lg: "p-8" })`);
+      await writeFile(join(dir, "parts.css"), `@import "./dist/tailess.css";\n`);
+      const { output } = await library(`:root { --x: 1 }\n@import "./parts.css";\n`, published);
+      expect(output).toContain(
+        "styles.css:2 imports ./parts.css (which imports dist/tailess.css) after a style rule",
+      );
+      expect(output).toContain("the 2 classes tailess builds");
+    });
+
+    it("says nothing when the @import comes first", async () => {
+      const { output } = await library(
+        `@import "./dist/tailess.css";\n@source "./dist";\n`,
+        published,
+      );
+      expect(output).not.toContain("CSS ignores");
+    });
+
+    it("says nothing about a stylesheet the package does not publish", async () => {
+      // Its own build reads it, and Tailwind's own `@import` reads one anywhere.
+      const { output } = await library(`@source "./dist";\n@import "./dist/tailess.css";\n`, {
+        ".": "./dist/index.js",
+      });
+      expect(output).not.toContain("CSS ignores");
+    });
+  });
 });
 
 describe("tailess emit --watch", () => {

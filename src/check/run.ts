@@ -23,6 +23,7 @@ import { writeAtomically } from "../integration/sidecar.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 import { hasRule } from "../internal/selector.js";
 import { type Built, readBuilt } from "./dist.js";
+import { type DroppedList, droppedLists } from "./imports.js";
 import { type Command, commands, jsonResult } from "./result.js";
 import {
   findHost,
@@ -729,6 +730,25 @@ function emitted(classes: readonly string[], files: readonly string[]): string {
   );
 }
 
+/**
+ * What `emit` says about a stylesheet its package publishes that imports the list where
+ * CSS ignores an `@import`. See {@link droppedLists}.
+ */
+function droppedNote(dropped: DroppedList, list: string, classes: number, cwd: string): string {
+  const where = (path: string): string => posix(relative(cwd, path) || path);
+  const through = dropped.direct ? "" : ` (which imports ${where(list)})`;
+  const count = `${classes} class${classes === 1 ? "" : "es"}`;
+  return (
+    `[tailess] ${where(dropped.file)}:${dropped.line} imports ${dropped.specifier}${through} ` +
+    `after ${dropped.after}, and CSS ignores an @import that follows another statement. ` +
+    "Tailwind's own @import reads it anyway, so it works with @tailwindcss/vite. Vite " +
+    "inlines @imports before a postcss.config runs and drops this one: a project that " +
+    `builds your package's CSS with Vite and @tailwindcss/postcss gets no rule for the ` +
+    `${count} tailess builds, and its build passes. Put the @import first in ` +
+    `${where(dropped.file)}.`
+  );
+}
+
 /** Aborted on Ctrl+C or a terminate signal: how long `emit --watch` runs from the binary. */
 function untilStopped(): AbortSignal {
   const controller = new AbortController();
@@ -855,6 +875,11 @@ async function runEmit(options: Options, signal?: AbortSignal): Promise<number> 
   // build from half a list.
   await writeAtomically(path, css);
   console.log(`${note} written to ${relative(options.cwd, path) || path}.`);
+  // A library's own build is the one place that sees the stylesheet it ships beside this
+  // file, so this is where a misplaced `@import` of it gets said.
+  for (const dropped of await droppedLists(path)) {
+    console.error(droppedNote(dropped, path, classes.length, options.cwd));
+  }
   if (options.watch) return keepEmitting(options, roots, path, css, signal ?? untilStopped());
   return 0;
 }
