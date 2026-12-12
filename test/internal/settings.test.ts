@@ -1,4 +1,4 @@
-import { twMerge } from "tailwind-merge";
+import { extendTailwindMerge, twMerge } from "tailwind-merge";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configure, configured, firstTime } from "../../src/internal/settings.js";
 import { cn } from "../../src/utils/cn.js";
@@ -10,7 +10,19 @@ import { ss } from "../../src/utils/ss.js";
  * from leaking. Everything else about tailess is deliberately fixed.
  */
 
-afterEach(() => {
+/**
+ * Let what a `configure()` call said about the classes built before it arrive. The check is
+ * a chunk of its own, loaded with `import()` (`late.ts`), so it reports a moment after the
+ * call returns — once that import is settled, and the call's own callback has run.
+ */
+async function settled(): Promise<void> {
+  await import("../../src/internal/late.js");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+afterEach(async () => {
+  // A check one test started reports to that test, not to whichever one runs next.
+  await settled();
   // Back to the shipped behaviour, so one test cannot change another's answer.
   configure({
     merge: twMerge,
@@ -67,16 +79,21 @@ describe("configure({ prefix })", () => {
     expect(seen).toHaveLength(1);
   });
 
-  it("reads as none from a shared object an older copy created without it", () => {
+  it("reads as none from a shared object an older copy created without it", async () => {
     const shared = (globalThis as unknown as Record<symbol, Record<string, unknown>>)[
       Symbol.for("tailess.settings.1")
     ] as Record<string, unknown>;
     delete shared.prefix;
     delete shared.lead;
     expect(withPrefix("md", "tw:p-4")).toBe("md:tw:p-4");
-    // And this copy's configure() still sets it there.
-    configure({ prefix: "tw" });
+    // And this copy's configure() still sets it there — after a class was built without it,
+    // which it says.
+    const seen: string[] = [];
+    configure({ prefix: "tw", onWarn: (message) => seen.push(message) });
     expect(withPrefix("md", "tw:p-4")).toBe("tw:md:p-4");
+    await settled();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('"md:tw:p-4" has no rule');
   });
 });
 
@@ -90,7 +107,12 @@ describe("configure({ merge })", () => {
     // project's own theme does not displace `text-sm` — the winner ends up decided by
     // CSS source order rather than by argument order, which is cn's one guarantee.
     expect(cn("text-sm", "text-hero")).toBe("text-sm text-hero");
-    configure({ merge: (classes) => classes.split(" ").slice(-1).join(" ") });
+    // That call came before this one, which says so — "configure() after tailess built
+    // classes", below, is where that is asserted.
+    configure({
+      merge: (classes) => classes.split(" ").slice(-1).join(" "),
+      onWarn: () => {},
+    });
     expect(cn("text-sm", "text-hero")).toBe("text-hero");
   });
 
@@ -113,10 +135,169 @@ describe("configure({ merge })", () => {
     const heading = ss({ base: "text-sm text-hero" });
     const title = variants({ base: "text-sm text-hero" });
 
-    configure({ merge: (classes) => classes.split(" ").slice(-1).join(" ") });
+    const seen: string[] = [];
+    configure({
+      merge: (classes) => classes.split(" ").slice(-1).join(" "),
+      onWarn: (message) => seen.push(message),
+    });
 
     expect(heading).toBe("text-sm text-hero");
     expect(title()).toBe("text-hero");
+    // In development the call says which string it came too late for.
+    await settled();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('made "text-sm text-hero" into "text-sm text-hero"');
+    expect(seen[0]).toContain('which this one makes "text-hero"');
+  });
+});
+
+describe("configure() after tailess built classes", () => {
+  // A module builds its classes when it is imported, before the code of the file that
+  // imports it runs, so a call in the body of an entry file comes after every styles file
+  // the entry imports. Those strings keep what they were built with — with a Tailwind
+  // prefix, a class that has no rule — and the call said nothing. It re-runs what was built
+  // now, and speaks only when something comes out differently: the rest is working code.
+  const ownMerge = () =>
+    extendTailwindMerge({ extend: { classGroups: { "font-size": ["text-hero"] } } });
+  let seen: string[];
+  beforeEach(() => {
+    seen = [];
+    configure({ onWarn: (message) => seen.push(message) });
+  });
+
+  it("names a class it would have put the prefix first in", async () => {
+    const title = ss({ base: "tw:text-xl", md: "tw:text-4xl" });
+    configure({ prefix: "tw" });
+    await settled();
+
+    expect(title).toBe("tw:text-xl md:tw:text-4xl");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain("configure() ran after tailess had built classes without it");
+    expect(seen[0]).toContain(
+      '"md:tw:text-4xl" has no rule, where the prefix makes it "tw:md:text-4xl"',
+    );
+    expect(seen[0]).toContain("import that first");
+    expect(seen[0]).toContain("#before-the-first-style-is-built");
+  });
+
+  it("names a string its merge would have merged differently", async () => {
+    // The theme-token case `merge` exists for: the default reads `text-hero` as a colour.
+    const heading = cn("text-hero text-red-500");
+    configure({ merge: ownMerge() });
+    await settled();
+
+    expect(heading).toBe("text-red-500");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain(
+      'the default merge made "text-hero text-red-500" into "text-red-500", which this ' +
+        'one makes "text-hero text-red-500"',
+    );
+  });
+
+  it("says both in one warning when one call sets both", async () => {
+    ss({ md: "tw:p-4" });
+    cn("tw:text-hero tw:text-red-500");
+    configure({
+      prefix: "tw",
+      merge: extendTailwindMerge({
+        prefix: "tw",
+        extend: { classGroups: { "font-size": ["text-hero"] } },
+      }),
+    });
+    await settled();
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('"md:tw:p-4" has no rule');
+    expect(seen[0]).toContain('; and the default merge made "tw:text-hero tw:text-red-500"');
+  });
+
+  it("is quiet when nothing built would come out differently", async () => {
+    // Late, but harmless: no class here has a variant in front of the prefix, and the merge
+    // agrees with the default on every string built. A warning would be about working code.
+    ss({ md: "p-4", hover: "underline" });
+    cn("px-2 px-4", "text-sm");
+    configure({ prefix: "tw", merge: ownMerge() });
+    await settled();
+    expect(seen).toEqual([]);
+  });
+
+  it("is quiet for the same call run again, as a hot update runs it", async () => {
+    // A fresh `extendTailwindMerge` each time, as a re-run module makes one.
+    const setup = () => configure({ prefix: "tw", keys: ["3xl"], merge: ownMerge() });
+    setup();
+    ss({ md: "tw:p-4", "3xl": "tw:p-8" } as never);
+    cn("tw:text-hero tw:text-red-500");
+    setup();
+    await settled();
+    expect(seen).toEqual([]);
+  });
+
+  it("checks only what was built since that setting last changed", async () => {
+    ss({ md: "tw:p-4" });
+    configure({ prefix: "tw" });
+    await settled();
+    expect(seen).toHaveLength(1);
+
+    // Built with the prefix in effect: the class Tailwind has a rule for.
+    ss({ lg: "tw:p-8" });
+    configure({ prefix: "" });
+    configure({ prefix: "tw" });
+    await settled();
+    expect(seen).toHaveLength(1);
+  });
+
+  it("says so when a call replaces the prefix an earlier one set", async () => {
+    // What a component library that calls configure() does to the app that installs it:
+    // every class built after it has the app's prefix behind a variant.
+    configure({ prefix: "tw" });
+    configure({ prefix: "ds" });
+    await settled();
+
+    expect(ss({ md: "tw:p-4" })).toBe("md:tw:p-4");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('configure({ prefix: "ds" }) replaced the prefix "tw"');
+    expect(seen[0]).toContain('a "tw:" class it adds a variant to has no rule');
+    expect(seen[0]).toContain("a component library never calls it");
+  });
+
+  it("is quiet when a prefix is switched off, or replaces one Tailwind refuses", async () => {
+    // Off is how a test puts things back. A prefix Tailwind refuses never had a rule to
+    // lose, and has a warning of its own — the one call here that says anything.
+    configure({ prefix: "tw" });
+    configure({ prefix: "" });
+    configure({ prefix: "tw-" });
+    configure({ prefix: "tw" });
+    await settled();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('configure({ prefix: "tw-" }): prefix(tw) is { prefix: "tw" }');
+  });
+
+  it("leaves a merge that throws, or returns no string, to what it already gets", async () => {
+    // The first cn() after the call throws, or says it returned no string: this check has
+    // nothing to add, and must not throw out of configure() for it.
+    cn("px-2 px-4");
+    configure({
+      merge: () => {
+        throw new Error("not this one");
+      },
+    });
+    configure({ merge: twMerge });
+    cn("px-2 px-4");
+    configure({ merge: () => undefined as unknown as string });
+    await settled();
+    expect(seen).toEqual([]);
+  });
+
+  it("keeps a bounded record, so a dev server that never calls it does not grow", () => {
+    for (let i = 0; i < 2_000; i += 1) {
+      withPrefix("md", `p-[${i}px]`);
+      cn(`m-[${i}px]`);
+    }
+    const shared = (
+      globalThis as unknown as Record<symbol, { built?: Set<string>; merged?: Set<string> }>
+    )[Symbol.for("tailess.settings.1")];
+    expect(shared?.built?.size).toBe(500);
+    expect(shared?.merged?.size).toBe(500);
   });
 });
 

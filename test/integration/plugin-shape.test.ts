@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import postcss from "postcss";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 /**
  * How the built plugins are *shaped* — not what they do.
@@ -120,6 +120,24 @@ describe.runIf(built)("built plugin entry points", () => {
     }
     expect(cjs.cn("p-2", "p-4")).toBe("p-4");
     expect(cjs.ss({ md: "tw:p-4" })).toBe("md:tw:p-4");
+  });
+
+  it("checks a late configure() against what the other build built", async () => {
+    // The record of what was built before the call sits beside the settings, so the app's
+    // call sees a class the CommonJS library's copy built before it.
+    const esm = await import(pathToFileURL(dist("index.js")).href);
+    const cjs = require(dist("index.cjs"));
+    const seen: string[] = [];
+    // A prefix set, even to none, starts the record afresh.
+    esm.configure({ prefix: "", onWarn: (message: string) => seen.push(message) });
+    try {
+      expect(cjs.ss({ md: "tw:p-6" })).toBe("md:tw:p-6");
+      esm.configure({ prefix: "tw" });
+      await vi.waitFor(() => expect(seen).toHaveLength(1));
+      expect(seen[0]).toContain('"md:tw:p-6" has no rule, where the prefix makes it "tw:md:p-6"');
+    } finally {
+      esm.configure({ prefix: "", onWarn: (message: string) => console.warn(message) });
+    }
   });
 
   it("shares the scanner cache between the CommonJS entries", async () => {

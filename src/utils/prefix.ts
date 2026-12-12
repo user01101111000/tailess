@@ -1,6 +1,6 @@
 import { isDev } from "../internal/env.js";
 import { join } from "../internal/join.js";
-import { firstTime, prefixLead, warn } from "../internal/settings.js";
+import { firstTime, keep, prefixLead, warn } from "../internal/settings.js";
 import { verifyIntegration } from "../internal/verify.js";
 import type { ClassValue } from "../types.js";
 
@@ -105,6 +105,10 @@ export function withPrefix(prefix: string, value: ClassValue): string {
   }
 
   if (out === "") return "";
+
+  // Built with no prefix set: what a `configure({ prefix })` that comes after this checks
+  // itself against.
+  if (isDev && !lead) keep("built", out);
 
   // A prefixed class only has CSS if the build integration told Tailwind about it.
   verifyIntegration();

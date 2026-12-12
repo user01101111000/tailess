@@ -169,11 +169,15 @@ describe("the check that each class on the page has a rule", () => {
       expect.any(Function),
       expect.any(Function),
       expect.any(Function),
+      expect.any(Function),
     );
     expect(warn).not.toHaveBeenCalled();
     // A class was built here, which is what started it.
     const built = watch.mock.calls[0]?.[4] as () => boolean;
     expect(built()).toBe(true);
+    // And what moves the prefix `configure()` set, read at each check rather than once.
+    const lead = watch.mock.calls[0]?.[5] as () => unknown;
+    expect(lead()).toBeUndefined();
   });
 
   it("is not loaded while the integration is missing, which is reported instead", async () => {
