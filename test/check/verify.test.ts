@@ -6,12 +6,13 @@ import { describe, expect, it } from "vitest";
 import {
   type CompiledSheet,
   findBroken,
+  judgeAcross,
   probeList,
   splitCandidate,
   utilityList,
 } from "../../src/check/verify.js";
 import { extractClasses } from "../../src/extract/extract.js";
-import { hasRule } from "../../src/internal/selector.js";
+import { classesIn, hasRule } from "../../src/internal/selector.js";
 
 /**
  * `tailess check` exists because everything else proves the *bridge* and nothing
@@ -248,5 +249,78 @@ describe("asking whether a stylesheet has a rule for a class", () => {
     expect(classes.filter((cls) => !hasRule(css, cls))).toEqual([]);
     // And a longer name is still a longer name when it continues past ASCII.
     expect(hasRule(".geö { }", "ge")).toBe(false);
+  });
+});
+
+describe("judging every candidate, styled ones included", () => {
+  it("names the classes with a rule beside the broken ones, and leaves the junk out of both", async () => {
+    // `check --dist` looks for the styled ones in what the build wrote. Junk, which no
+    // build has a rule for either, would read as missing from every one.
+    const entry = `@import "tailwindcss";\n@theme { --breakpoint-md: initial; }`;
+    const classes = ["md:p-4", "lg:p-6", "dark:hover:bg-black", "md:state", "p-2"];
+    const judged = judgeAcross(classes, [await sheet(entry, classes)]);
+    expect(judged.broken).toEqual([{ candidate: "md:p-4", utility: "p-4" }]);
+    expect(judged.styled).toEqual(["lg:p-6", "dark:hover:bg-black"]);
+  });
+
+  it("counts a class as styled when any one stylesheet has its rule", async () => {
+    const classes = ["md:p-4"];
+    const removed = await sheet(
+      `@import "tailwindcss";\n@theme { --breakpoint-md: initial; }`,
+      classes,
+    );
+    const kept = await sheet(`@import "tailwindcss";`, classes);
+    expect(judgeAcross(classes, [removed, kept])).toEqual({ broken: [], styled: ["md:p-4"] });
+  });
+});
+
+describe("reading the class names a build's CSS has rules for", () => {
+  it("undoes the escapes a minifier may write instead of Tailwind's", () => {
+    // The same class, three ways: Tailwind's `\:`, a hex escape with the space that ends
+    // it, and one a CRLF ends. A reader that took only the first would report a working
+    // build's classes missing.
+    const found = classesIn(".md\\:p-4{} .lg\\3a p-6{} .xl\\3A\r\np-8{}");
+    expect([...found]).toEqual(["md:p-4", "lg:p-6", "xl:p-8"]);
+  });
+
+  it("reads a leading digit, brackets and a slash the way Tailwind escapes them", () => {
+    const found = classesIn(
+      ".\\32 xl\\:flex{} .w-\\[var\\(--w\\)\\]{} .md\\:w-1\\/2{} .hover\\:bg-red-500\\/50:hover{}",
+    );
+    expect([...found]).toEqual(["2xl:flex", "w-[var(--w)]", "md:w-1/2", "hover:bg-red-500/50"]);
+  });
+
+  it("keeps characters outside ASCII, past the BMP included", () => {
+    const found = classesIn(
+      ".after\\:content-\\[\\'🎉\\'\\]::after{} .data-\\[state\\=geöffnet\\]\\:p-3{}",
+    );
+    expect([...found]).toEqual(["after:content-['🎉']", "data-[state=geöffnet]:p-3"]);
+    expect([...classesIn(".x\\1F389 y{}")]).toEqual(["x🎉y"]);
+  });
+
+  it("reads a code point CSS cannot name as U+FFFD, as a browser does", () => {
+    expect([...classesIn(".a\\0 b{} .c\\D800 d{} .e\\110000 f{}")]).toEqual([
+      "a\uFFFDb",
+      "c\uFFFDd",
+      "e\uFFFDf",
+    ]);
+  });
+
+  it("ends a name at a backslash before a line break, which escapes nothing", () => {
+    // Not "ab", and not a name with a line break in it.
+    expect([...classesIn(".a\\\nb{}")]).toEqual(["a"]);
+  });
+
+  it("skips what comments and strings say", () => {
+    const css = `/* .md\\:p-4 */ .a{content:".md\\:p-6"} .b{content:'.lg\\:p-8'}`;
+    expect([...classesIn(css)]).toEqual(["a", "b"]);
+  });
+
+  it("agrees with hasRule on the compiler's own output", async () => {
+    const classes = ["md:p-4", "2xl:flex", "md:w-1/2", "w-[var(--w)]", "has-[[lang='日本']]:p-5"];
+    const css = await build(`@import "tailwindcss";`, classes);
+    const found = classesIn(css);
+    expect(classes.filter((cls) => !found.has(cls))).toEqual([]);
+    expect(classes.filter((cls) => !hasRule(css, cls))).toEqual([]);
   });
 });

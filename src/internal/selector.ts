@@ -50,3 +50,78 @@ export function hasRule(css: string, cls: string): boolean {
   }
   return false;
 }
+
+/** The whitespace a hex escape may end with, and which then belongs to the escape. */
+const escapeEnd = /[ \t\n\f]/;
+
+/** A code point a hex escape may not name, which CSS reads as U+FFFD. */
+const invalid = (code: number): boolean =>
+  code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff);
+
+/**
+ * Every class name a selector in `css` names, with its escapes undone.
+ *
+ * {@link hasRule} looks for the spelling Tailwind writes. What a build wrote may have
+ * passed through its own minifier, which can spell the same class another way: `\3a `
+ * is the colon `\:` is, to a browser, and a class it finds one way and not the other
+ * would be reported missing from a working build. So a build's CSS is asked both ways,
+ * and only a class neither finds is missing.
+ *
+ * Comments and strings are skipped. Any other `.` that starts a name counts, which reads
+ * too much — `.5rem`, the `.png` of an unquoted `url()` — and never too little.
+ */
+export function classesIn(css: string): Set<string> {
+  const found = new Set<string>();
+  const n = css.length;
+  let i = 0;
+  while (i < n) {
+    const ch = css[i] as string;
+    if (ch === "/" && css[i + 1] === "*") {
+      const end = css.indexOf("*/", i + 2);
+      i = end === -1 ? n : end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < n && css[j] !== ch && css[j] !== "\n") j += css[j] === "\\" ? 2 : 1;
+      i = j + 1;
+      continue;
+    }
+    if (ch !== ".") {
+      i += 1;
+      continue;
+    }
+    let j = i + 1;
+    let name = "";
+    while (j < n) {
+      const at = css[j] as string;
+      if (at === "\\") {
+        const next = css[j + 1];
+        // A backslash before a line break, or at the end, escapes nothing: the name ends.
+        if (next === undefined || next === "\n" || next === "\r" || next === "\f") break;
+        const hex = /^[0-9a-fA-F]{1,6}/.exec(css.slice(j + 1, j + 7))?.[0];
+        if (hex === undefined) {
+          const code = css.codePointAt(j + 1) as number;
+          name += String.fromCodePoint(code);
+          j += 1 + (code > 0xffff ? 2 : 1);
+          continue;
+        }
+        const code = Number.parseInt(hex, 16);
+        name += invalid(code) ? "\uFFFD" : String.fromCodePoint(code);
+        j += 1 + hex.length;
+        if (css[j] === "\r" && css[j + 1] === "\n") j += 2;
+        else if (escapeEnd.test(css[j] ?? "") || css[j] === "\r") j += 1;
+        continue;
+      }
+      const code = at.codePointAt(0) as number;
+      if (!(/[\w-]/.test(at) || code >= 0x80)) break;
+      // A character past the BMP is two code units, and both belong to the name.
+      const width = (css.codePointAt(j) as number) > 0xffff ? 2 : 1;
+      name += css.slice(j, j + width);
+      j += width;
+    }
+    if (name !== "") found.add(name);
+    i = j;
+  }
+  return found;
+}

@@ -1,9 +1,11 @@
 /// <reference types="node" />
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { collect } from "../extract/collect.js";
 import { maskLiterals } from "../extract/scan.js";
+import { markerProperty } from "../internal/marker.js";
 import { jsonResult } from "./result.js";
 
 /**
@@ -434,6 +436,188 @@ async function findPostcss(
     }
     return { kind: "postcss", file, source: text, data: yaml ? "yaml" : "json" };
   }
+}
+
+/** The text of `file`, or `undefined` when there is none to read. */
+async function readText(file: string): Promise<string | undefined> {
+  try {
+    return await readFile(file, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Rsbuild's config, in the order Rsbuild looks for it. */
+const rsbuildNames = ["ts", "mts", "cts", "js", "mjs", "cjs"].map((ext) => `rsbuild.config.${ext}`);
+
+/** `text`, safe to put in a regular expression as itself. */
+const literally = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** A bundler plugin that compiles Tailwind before PostCSS runs, and the config calling it. */
+export interface TailwindFirst {
+  /** The config: `rsbuild.config.ts`. */
+  file: string;
+  /** The package: `@rsbuild/plugin-tailwindcss`. */
+  plugin: string;
+  /** What the config calls: `pluginTailwindcss`, or the name it was imported as. */
+  call: string;
+}
+
+/**
+ * The name `code` gives the export `name` of `specifier`: `pluginTailwindcss` for
+ * `import { pluginTailwindcss } from …`, `tw` for `{ pluginTailwindcss as tw }` or
+ * `const { pluginTailwindcss: tw } = require(…)`, and `ns.pluginTailwindcss` for a
+ * namespace import.
+ */
+function exportBinding(code: string, specifier: string, name: string): string | undefined {
+  const quoted = `["']${literally(specifier)}["']`;
+  const lists: Array<[list: string | undefined, separator: RegExp]> = [
+    [
+      new RegExp(`import\\s*(?:[\\w$]+\\s*,\\s*)?\\{([^}]*)\\}\\s*from\\s*${quoted}`).exec(
+        code,
+      )?.[1],
+      /\s+as\s+/,
+    ],
+    [
+      new RegExp(`(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=\\s*require\\(\\s*${quoted}\\s*\\)`).exec(
+        code,
+      )?.[1],
+      /\s*:\s*/,
+    ],
+  ];
+  for (const [list, separator] of lists) {
+    for (const part of list?.split(",") ?? []) {
+      const [imported, local] = part.split(separator).map((word) => word.trim());
+      if (imported === name) return local || imported;
+    }
+  }
+  const namespace =
+    new RegExp(`import\\s*\\*\\s*as\\s+([\\w$]+)\\s*from\\s*${quoted}`).exec(code) ??
+    new RegExp(`(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*require\\(\\s*${quoted}\\s*\\)`).exec(code);
+  return namespace ? `${namespace[1]}.${name}` : undefined;
+}
+
+/**
+ * The bundler plugin that compiles Tailwind before PostCSS runs, when the config in `cwd`
+ * calls one: Rsbuild's `pluginTailwindcss()`, which `create-rsbuild --tools tailwindcss`
+ * writes.
+ *
+ * It adds the `@tailwindcss/webpack` loader, which compiles the stylesheet before
+ * Rsbuild's postcss-loader runs. So "tailess/postcss" in a `postcss.config` only ever saw
+ * finished CSS: the build had no variant rule, while `doctor` read the config as wired and
+ * `check --strict` passed. A webpack or Rspack config is not read here, since where its
+ * `@tailwindcss/webpack` runs depends on the order of its loaders: `check --dist` settles
+ * that one. A config that names a tailess module itself is left alone, as it may hand
+ * Tailwind the list some other way.
+ */
+export async function tailwindFirst(cwd: string): Promise<TailwindFirst | undefined> {
+  let present: Set<string>;
+  try {
+    present = new Set(await readdir(cwd));
+  } catch {
+    return undefined;
+  }
+  const name = rsbuildNames.find((file) => present.has(file));
+  if (name === undefined) return undefined;
+  const file = join(cwd, name);
+  const source = (await readText(file)) ?? "";
+  const code = maskLiterals(source);
+  if (/["']tailess(?:\/[\w-]+)?["']/.test(code)) return undefined;
+  const plugin = "@rsbuild/plugin-tailwindcss";
+  const call = exportBinding(code, plugin, "pluginTailwindcss");
+  if (call === undefined) return undefined;
+  // Called, not only imported: an import nothing uses compiles nothing.
+  const called = new RegExp(`(?:^|[^\\w$.])${literally(call)}\\s*\\(`);
+  return called.test(maskLiterals(source, true)) ? { file, plugin, call } : undefined;
+}
+
+/**
+ * Every stylesheet under `cwd` the scanner would read, for questions about the project's
+ * CSS: the same walk, and the same folders left out, as `check` finds its entries with.
+ */
+export async function stylesheetsIn(cwd: string): Promise<string[]> {
+  return (await collect({ roots: [cwd], extensions: ["css"] })).files;
+}
+
+/**
+ * True when one of `stylesheets` imports a file `tailess emit` wrote. That file carries
+ * the list in the CSS itself, before anything compiles it, so it works whatever compiles
+ * Tailwind: the route to keep a bundler plugin that runs before PostCSS.
+ */
+export async function importsEmittedList(stylesheets: readonly string[]): Promise<boolean> {
+  for (const sheet of stylesheets) {
+    const css = await readText(sheet);
+    if (css === undefined || !css.includes("@import")) continue;
+    const code = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const match of code.matchAll(/@import\s+(?:url\(\s*)?(["'])([^"']+)\1/gi)) {
+      const specifier = match[2] as string;
+      // A URL is never a file `emit` wrote. Anything else is tried beside the stylesheet,
+      // which is where a package name fails to be found, too.
+      if (/^[a-z][\w+.-]*:/i.test(specifier)) continue;
+      const text = await readText(resolve(dirname(sheet), specifier));
+      if (text?.includes(`${markerProperty}:1`)) return true;
+    }
+  }
+  return false;
+}
+
+/** What `doctor` and `init` say about a {@link TailwindFirst}, and answer under `--json`. */
+interface FirstVerdict {
+  message: string;
+  edit: string;
+  body: Record<string, unknown>;
+}
+
+/**
+ * The verdict on a bundler plugin in `cwd` that compiles Tailwind before PostCSS runs, or
+ * `undefined` when there is none — or when a stylesheet imports what `tailess emit`
+ * writes, which works beside it.
+ */
+async function tailwindFirstVerdict(
+  cwd: string,
+  host: Host,
+  where: (file: string) => string,
+): Promise<FirstVerdict | undefined> {
+  const first = await tailwindFirst(cwd);
+  if (first === undefined || (await importsEmittedList(await stylesheetsIn(cwd)))) {
+    return undefined;
+  }
+  const postcss = host.kind === "postcss" ? host : host.kind === "vite" ? host.postcss : undefined;
+  const wired = postcss !== undefined && (await readAs(postcss, "postcss")).state === "wired";
+  const pkg = await readPackage(cwd);
+  const installed = [...keysOf(pkg.dependencies), ...keysOf(pkg.devDependencies)].includes(
+    "@tailwindcss/postcss",
+  );
+  const config = where(first.file);
+  const message =
+    `[tailess] ${config} compiles Tailwind with ${first.plugin}, which runs before PostCSS, ` +
+    (wired
+      ? `so "tailess/postcss" in ${where((postcss as PostcssHost).file)} only ever sees CSS ` +
+        "Tailwind has already compiled"
+      : 'so "tailess/postcss" cannot hand Tailwind its list') +
+    ", and no variant class on the page has CSS behind it. Compile Tailwind through PostCSS " +
+    `instead: remove ${first.call}() from ${config}` +
+    (postcss
+      ? `. Rsbuild reads ${where(postcss.file)} on its own, and "@tailwindcss/postcss" there ` +
+        "then compiles Tailwind after tailess has written its list"
+      : ", and add a postcss.config.mjs, which Rsbuild reads on its own") +
+    (installed ? ":" : " (`npm install -D @tailwindcss/postcss` first):");
+  const edit =
+    (postcss
+      ? handEdit(postcss)
+      : '  export default {\n    plugins: {\n      "tailess/postcss": {},\n      "@tailwindcss/postcss": {},\n    },\n  };') +
+    "\n\nOr keep the plugin and @import the stylesheet `tailess emit` writes.";
+  return {
+    message,
+    edit,
+    body: {
+      host: "rsbuild",
+      file: config,
+      wired: false,
+      compiles: first.plugin,
+      ...(postcss ? { through: where(postcss.file) } : {}),
+    },
+  };
 }
 
 /** What `init` would write, or `null` when there is nothing to change. */
@@ -876,6 +1060,15 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
     return code;
   };
 
+  // Before the PostCSS config is read as wiring: a plugin that compiles Tailwind ahead of
+  // PostCSS makes a correct config there irrelevant, and has no PostCSS config to find.
+  const first = await tailwindFirstVerdict(cwd, host, where);
+  if (first) {
+    say(first.message, true);
+    say(`\n${first.edit}`, true);
+    return done(1, first.body);
+  }
+
   if (host.kind === "unknown") {
     say(
       "[tailess] no vite.config or postcss.config here, so there is nothing to wire the " +
@@ -1246,6 +1439,15 @@ export async function runInit(cwd: string, write: boolean, json = false): Promis
     if (json) console.log(jsonResult("init", code, body));
     return code;
   };
+
+  // "tailess/postcss" would be written, or found, where it can never run first. The edit
+  // that fixes it removes a plugin from the bundler's config, which init leaves to a person.
+  const first = await tailwindFirstVerdict(cwd, host, where);
+  if (first) {
+    say(first.message, true);
+    say(`\n${first.edit}`, true);
+    return done(1, { ...first.body, written: false });
+  }
 
   if (host.kind === "unknown") {
     say(

@@ -237,6 +237,10 @@ Next.js app, which reads nothing but its `postcss.config` — is left alone. `in
 prints the line to add instead. A Vite config it cannot edit, with Tailwind from a
 `postcss.config`, gets `tailess/postcss` added there, and the Vite line printed.
 
+An `rsbuild.config` that calls `pluginTailwindcss()` fails both, whatever its
+`postcss.config` says, or with none at all: that plugin compiles Tailwind before PostCSS
+runs. `init` leaves it to you to remove — see [Other PostCSS setups](#other-postcss-setups).
+
 Or do it by hand — an import and a `plugins` entry in Vite, one entry in PostCSS.
 
 ### Vite
@@ -341,6 +345,18 @@ module.exports = {
 > PostCSS stage, so a PostCSS plugin can never reach it. With `@tailwindcss/postcss` in a
 > `postcss.config` it does, and builds are complete, but the dev server misses a file
 > created while it runs: see [Tailwind through PostCSS](#vite).
+
+> [!IMPORTANT]
+> **On Rsbuild, remove `pluginTailwindcss()`.** `create-rsbuild --tools tailwindcss`
+> writes it, and its `@tailwindcss/webpack` loader compiles the stylesheet before
+> Rsbuild's `postcss-loader` runs: `tailess/postcss` is handed finished CSS, and no
+> variant class has a rule. Rsbuild reads `postcss.config.*` on its own, so with the
+> plugin gone `@tailwindcss/postcss` there compiles Tailwind after tailess. A webpack or
+> Rspack config whose `@tailwindcss/webpack` loader runs before `postcss-loader` is the
+> same trap. To keep such a plugin, `@import` the stylesheet
+> [`tailess emit`](#tailess-emit--the-stylesheet-as-a-file) writes instead. The build
+> says "Tailwind compiled this stylesheet before PostCSS ran" when it happens, and
+> `npx tailess check --dist` finds it in what the build wrote.
 
 That's the whole setup:
 
@@ -1910,24 +1926,39 @@ npx tailess check
 Usually a @theme that moved a breakpoint, a variant your CSS redefines, or an arbitrary value Tailwind rejects.
 ```
 
-It exits `1` when something is wrong, so it can gate a build:
+It exits `1` when something is wrong, so it can gate a build. In CI, run it after the
+build, and point `--dist` at what the build wrote:
 
 ```yaml
-- run: npx tailess check --strict
+- run: npm run build
+- run: npx tailess check --strict --dist dist
 ```
 
-Use `--strict` in CI. The check compiles your stylesheet with the candidates the plugin
-*would* inject, so on its own it proves the far end, not that the plugin is wired up:
+On its own the check is a model of your build. It compiles your stylesheet with the
+candidates the plugin *would* inject, so it proves the far end, not that the plugin ran:
 with `tailess()` deleted from the config it prints a "no build config here calls the
-plugin" warning and still exits `0`. `--strict` turns that warning — and the
-[build-time checks](#build-time-checks) — into exit `1`. It is what CI runs on
+plugin" warning and still exits `0`.
+
+`--dist` closes that gap. It reads the CSS your build wrote — `dist`, `build`, `.next`,
+or one stylesheet — and fails on every class that compiles in the check and has no rule
+there. A plugin that never ran, one that ran after Tailwind had compiled, and a bundler
+plugin that compiles Tailwind before PostCSS all look the same from there, so it needs
+no guess about your config. It reads `.css` files and the `<style>` blocks of `.html`
+pages, so build first: with no CSS there it exits `2` rather than pass.
+
+`--strict` turns the wiring warning — and the [build-time checks](#build-time-checks) —
+into exit `1`, which is what fails a project when there is no build to read. It also
+fails on a config that calls Rsbuild's `pluginTailwindcss()`, which compiles Tailwind
+before PostCSS ([why](#other-postcss-setups)). With `--dist`, what the build wrote
+answers both questions instead. It is what CI runs on
 [`examples/vite-react`](https://github.com/user01101111000/tailess/tree/main/examples/vite-react), which asserts the gate goes red with the
-plugin removed.
+plugin removed, both with a build to read and without one.
 
 | | |
 | --- | --- |
 | `--content <dir>` | where your source lives. Repeatable, or comma-separated. Defaults to the working directory. |
 | `--css <file>` | your Tailwind entry stylesheet. Found automatically when it sits inside a `--content` root. |
+| `--dist <path>` | what your build wrote: a folder such as `dist`, `build` or `.next`, or one stylesheet. Every class that compiles must have a rule there too. Build first. |
 | `--extensions <list>` | file extensions to scan, **replacing** the default list. |
 | `--ignore <list>` | extra directory names to skip. |
 | `--strict` | also fail on the [build-time checks](#build-time-checks), which are otherwise printed without affecting the exit code. |
@@ -1960,11 +1991,14 @@ Every finding names the file it came from, and `--json` gives a CI job something
 }
 ```
 
+With `--dist` it adds `dist`, `built` (the files it read) and `missing`, each class with
+no rule there and the files it came from, in the shape of `broken`.
+
 | Exit | Meaning |
 | ---: | --- |
 | `0` | every runtime-built class has a rule — or the scan ran and found no tailess calls |
-| `1` | a class reaches the element with no rule behind it — every one of them, when the CSS imports Tailwind with a `prefix()` that no `configure({ prefix })` names |
-| `2` | nothing could be checked: no entry stylesheet (or none that generates utilities), no files scanned, or a bad option |
+| `1` | a class reaches the element with no rule behind it — every one of them, when the CSS imports Tailwind with a `prefix()` that no `configure({ prefix })` names, or, with `--dist`, the ones your build wrote no rule for |
+| `2` | nothing could be checked: no entry stylesheet (or none that generates utilities), no files scanned, no CSS under `--dist`, or a bad option |
 
 `2` is the one worth wiring an alert to. It means the gate did not run, which in CI looks
 nothing like a failure but proves exactly as much: a `--content` typo, a task runner in
@@ -2230,6 +2264,11 @@ has already compiled, and the plugin says so in the build output.
 
 On Vite with `@tailwindcss/vite`, `tailess/postcss` cannot work — use `tailess/vite`.
 
+If the build says "Tailwind compiled this stylesheet before PostCSS ran", your
+`postcss.config` is right and something compiles Tailwind ahead of it: Rsbuild's
+`pluginTailwindcss()`, a `@tailwindcss/webpack` loader, or `@tailwindcss/vite`. See
+[Other PostCSS setups](#other-postcss-setups).
+
 </details>
 
 <details>
@@ -2305,6 +2344,9 @@ grep -rF 'md\:text-2xl' dist
 
 A class starting with a digit is escaped further: `2xl:flex` becomes `.\32 xl\:flex`
 (note the space).
+
+`npx tailess check --dist dist` does this for every class the runtime builds, and reads a
+minifier's spelling (`.md\3a text-2xl`) as the same class.
 
 </details>
 

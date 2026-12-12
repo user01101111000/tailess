@@ -36,6 +36,7 @@ function base(cwd: string): Parameters<typeof run>[0] {
     command: "check",
     content: [cwd],
     css: undefined,
+    dist: undefined,
     cwd,
     strict: false,
     extensions: [],
@@ -62,6 +63,7 @@ async function check(extra: Partial<Parameters<typeof run>[0]> = {}) {
     command: "check",
     content: [dir],
     css: undefined,
+    dist: undefined,
     cwd: dir,
     strict: false,
     extensions: [],
@@ -895,6 +897,7 @@ describe("tailess emit", () => {
       command: "emit",
       content: [dir],
       css: undefined,
+      dist: undefined,
       cwd: dir,
       strict: false,
       extensions: [],
@@ -1069,6 +1072,7 @@ describe("whether the plugin is wired up", () => {
       command: "check",
       content: [dir],
       css: undefined,
+      dist: undefined,
       cwd: dir,
       strict: false,
       extensions: [],
@@ -1120,6 +1124,7 @@ describe("tailess emit --json", () => {
       command: "emit",
       content: [dir],
       css: undefined,
+      dist: undefined,
       cwd: dir,
       strict: false,
       extensions: [],
@@ -1202,6 +1207,7 @@ describe("tailess emit --json", () => {
       command: "emit",
       content: [empty],
       css: undefined,
+      dist: undefined,
       cwd: dir,
       strict: false,
       extensions: [],
@@ -1567,5 +1573,200 @@ describe("the JSON contract, on the paths that throw", () => {
       message: "boom",
     });
     expect(JSON.parse(jsonResult("emit", 0, { files: 3 }))).toMatchObject({ ok: true, code: 0 });
+  });
+});
+
+describe("checking what the build wrote, with --dist", () => {
+  // Everything else `check` does is a model: it compiles the project's stylesheet itself,
+  // so a build that never handed Tailwind the list passed. The default Rsbuild template
+  // was one — `check --strict` green, and no variant rule in what it shipped.
+  const source = `import { ss } from "tailess";\nss({ md: "p-4", lg: "p-6" });`;
+
+  async function project(built: string | undefined) {
+    await writeFile(join(dir, "a.tsx"), source);
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";`);
+    if (built === undefined) return;
+    await mkdir(join(dir, "dist", "assets"), { recursive: true });
+    await writeFile(join(dir, "dist", "assets", "index-4f2a.css"), built);
+  }
+
+  it("passes when every class that compiles has its rule in what the build wrote", async () => {
+    // One spelled the way Tailwind writes it, one the way a minifier may: `\3a ` is `\:`.
+    await project(
+      ".md\\:p-4{padding:calc(var(--spacing)*4)}@media (width>=64rem){.lg\\3a p-6{padding:1.5rem}}",
+    );
+    const { code, output } = await check({ dist: "dist" });
+    expect(code).toBe(0);
+    expect(output).toContain("and the CSS your build wrote to dist — every one has CSS.");
+  });
+
+  it("fails on a build that never handed Tailwind the list, naming each class and its file", async () => {
+    // Tailwind ran, and found the literals it could see: none of the runtime's.
+    await project(".flex{display:flex}");
+    const { code, output } = await check({ dist: "dist" });
+    expect(code).toBe(1);
+    expect(output).toContain(
+      "2 of 2 classes that compile here have no rule in the CSS your build wrote to dist:",
+    );
+    expect(output).toContain("  md:p-4\n    a.tsx");
+    expect(output).toContain("So your build never handed Tailwind tailess's list.");
+
+    const json = JSON.parse((await check({ dist: "dist", json: true })).output);
+    expect(json).toMatchObject({
+      ok: false,
+      code: 1,
+      broken: [],
+      dist: "dist",
+      built: ["dist/assets/index-4f2a.css"],
+    });
+    expect(json.missing).toEqual(
+      expect.arrayContaining([
+        { class: "md:p-4", files: ["a.tsx"] },
+        { class: "lg:p-6", files: ["a.tsx"] },
+      ]),
+    );
+  });
+
+  it("lists at most --max of them", async () => {
+    await project(".flex{display:flex}");
+    const { output } = await check({ dist: "dist", max: 1 });
+    expect(output).toContain("…and 1 more. Pass --max 0 to list them all.");
+  });
+
+  it("reports a class the theme broke apart from one the build left out", async () => {
+    // Different causes, different fixes: the first is the stylesheet, the second the build.
+    await writeFile(join(dir, "a.tsx"), source);
+    await writeFile(
+      join(dir, "a.css"),
+      `@import "tailwindcss";\n@theme { --breakpoint-md: initial; }`,
+    );
+    await mkdir(join(dir, "dist"), { recursive: true });
+    await writeFile(join(dir, "dist", "app.css"), ".flex{display:flex}");
+    const { code, output } = await check({ dist: "dist" });
+    expect(code).toBe(1);
+    expect(output).toContain("1 of 2 runtime-built classes reach the element with no rule");
+    expect(output).toContain("1 of 1 classes that compile here have no rule in the CSS");
+  });
+
+  it("stops with exit 2 when there is no build to read", async () => {
+    await project(undefined);
+    const missing = await check({ dist: "dist" });
+    expect(missing.code).toBe(2);
+    expect(missing.output).toContain("--dist dist does not exist. Build first");
+
+    // A folder with no CSS in it: a build that inlines its styles into JavaScript, or the
+    // wrong folder. Comparing against nothing would pass every class.
+    await mkdir(join(dir, "dist"), { recursive: true });
+    await writeFile(join(dir, "dist", "index.js"), "");
+    const empty = await check({ dist: "dist", json: true });
+    expect(empty.code).toBe(2);
+    expect(JSON.parse(empty.output)).toMatchObject({ error: "no-dist-css", dist: "dist" });
+  });
+
+  it("trusts what the build wrote over the unwired-plugin guess", async () => {
+    // The guess reads the config, and fails `--strict` on one it cannot see the plugin in.
+    // A build whose output has every rule has already answered that.
+    await writeFile(join(dir, "package.json"), viteScripts);
+    await writeFile(
+      join(dir, "vite.config.ts"),
+      `import { defineConfig } from "vite";\nexport default defineConfig({ plugins: [] });\n`,
+    );
+    await project(".md\\:p-4{padding:1rem}.lg\\:p-6{padding:1.5rem}");
+    expect((await check({ strict: true })).code).toBe(1);
+    const { code, output } = await check({ strict: true, dist: "dist" });
+    expect(code).toBe(0);
+    expect(output).not.toContain("may not be running");
+  });
+
+  it("parses --dist as a path, for check alone", () => {
+    expect(parse(["check", "--dist", "build"])).toMatchObject({ dist: "build" });
+    expect(parse([])).toMatchObject({ dist: undefined });
+    expect(() => parse(["--dist"])).toThrow(/needs a path/);
+    expect(() => parse(["check", "--dist", ""])).toThrow(/needs a/);
+    expect(() => parse(["emit", "--out", "a.css", "--dist", "dist"])).toThrow(
+      /--dist does not apply to emit/,
+    );
+    expect(() => parse(["doctor", "--dist", "dist"])).toThrow(/--dist does not apply to doctor/);
+  });
+});
+
+describe("a bundler plugin that compiles Tailwind before PostCSS", () => {
+  // `create-rsbuild --tools tailwindcss` writes this. Its plugin compiles the stylesheet in
+  // the @tailwindcss/webpack loader, before Rsbuild's postcss-loader runs "tailess/postcss":
+  // measured, none of 11 variant classes had a rule, and `check --strict` passed.
+  const rsbuild = [
+    `import { defineConfig } from "@rsbuild/core";`,
+    `import { pluginReact } from "@rsbuild/plugin-react";`,
+    `import { pluginTailwindcss } from "@rsbuild/plugin-tailwindcss";`,
+    ``,
+    `export default defineConfig({`,
+    `  plugins: [pluginReact(), pluginTailwindcss()],`,
+    `});`,
+    ``,
+  ].join("\n");
+  const postcssConfig = `export default { plugins: { "tailess/postcss": {}, "@tailwindcss/postcss": {} } };\n`;
+  const app = async (root = dir) => {
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, "rsbuild.config.ts"), rsbuild);
+    await writeFile(join(root, "postcss.config.mjs"), postcssConfig);
+    await writeFile(join(root, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+    await writeFile(join(root, "a.css"), `@import "tailwindcss";`);
+  };
+
+  it("says so though the PostCSS config is right, and fails --strict", async () => {
+    await app();
+    const loose = await check();
+    expect(loose.code).toBe(0);
+    expect(loose.output).toContain(
+      "rsbuild.config.ts compiles Tailwind with @rsbuild/plugin-tailwindcss before PostCSS runs",
+    );
+    expect(loose.output).not.toContain("may not be running");
+
+    const strict = await check({ strict: true, json: true });
+    expect(strict.code).toBe(1);
+    expect(JSON.parse(strict.output)).toMatchObject({
+      error: "tailwind-before-postcss",
+      file: "rsbuild.config.ts",
+      checked: 0,
+      found: 1,
+    });
+  });
+
+  it("finds the config of an app below the working directory, as in a monorepo", async () => {
+    const web = join(dir, "apps", "web");
+    await app(web);
+    const { code, output } = await check({ strict: true, content: [web] });
+    expect(code).toBe(1);
+    expect(output).toContain("apps/web/rsbuild.config.ts compiles Tailwind");
+  });
+
+  it("says nothing once the entry imports the stylesheet tailess emit writes", async () => {
+    // That list is in the CSS before anything compiles it, so the plugin is no obstacle.
+    await app();
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";\n@import "./tailess.css";`);
+    await writeFile(join(dir, "tailess.css"), `:root{--tailess:1}\n@source inline("md:p-4");\n`);
+    const { code, output } = await check({ strict: true });
+    expect(code).toBe(0);
+    expect(output).not.toContain("compiles Tailwind with");
+  });
+
+  it("leaves the question to what the build wrote, under --dist", async () => {
+    await app();
+    await mkdir(join(dir, "dist"), { recursive: true });
+    await writeFile(join(dir, "dist", "app.css"), ".md\\:p-4{padding:1rem}");
+    const { code, output } = await check({ strict: true, dist: "dist" });
+    expect(code).toBe(0);
+    expect(output).not.toContain("compiles Tailwind with");
+  });
+
+  it("does not read an import nothing calls, or a call in a comment, as the plugin", async () => {
+    await app();
+    await writeFile(
+      join(dir, "rsbuild.config.ts"),
+      `import { pluginTailwindcss } from "@rsbuild/plugin-tailwindcss";\n// plugins: [pluginTailwindcss()],\nconst note = "pluginTailwindcss()";\nexport default { plugins: [] };\n`,
+    );
+    const { code, output } = await check({ strict: true });
+    expect(code).toBe(0);
+    expect(output).not.toContain("compiles Tailwind with");
   });
 });

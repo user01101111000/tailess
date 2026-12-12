@@ -14,7 +14,7 @@ import {
 } from "../integration/report.js";
 import { carriesList, createSidecar, importSpecifier } from "../integration/sidecar.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
-import { configureProperty } from "../internal/marker.js";
+import { configureProperty, markerProperty } from "../internal/marker.js";
 
 /**
  * Options for the tailess PostCSS plugin.
@@ -90,7 +90,10 @@ interface Helpers {
     // `ResultOptions.from` is — and the whole point of these structural types is that
     // the plugin stays assignable to `AcceptedPlugin` in a typed `postcss.config.ts`.
     opts?: { from?: string | undefined } | undefined;
-    /** Read only for the plugins it runs, to recognise Vite's; see {@link underViteDev}. */
+    /**
+     * Read only for the plugins it runs: to recognise Vite's ({@link underViteDev}), and
+     * to tell whether Tailwind's runs before this one ({@link tailwindAheadInChain}).
+     */
     processor?: { plugins?: readonly unknown[] | undefined } | undefined;
   };
   postcss: {
@@ -191,7 +194,8 @@ async function isTailwindStylesheet(root: Root, from: string | undefined): Promi
  */
 /**
  * True when this stylesheet is Tailwind's *output* rather than its input — which
- * means `@tailwindcss/postcss` was listed first and has already compiled.
+ * means something compiled it already: `@tailwindcss/postcss` listed first, or a
+ * bundler plugin before PostCSS ran at all ({@link tailwindAheadInChain} tells which).
  *
  * Order is the one thing a consumer has to get right, and getting it wrong is
  * otherwise completely silent: the build succeeds, and every runtime-built class
@@ -201,6 +205,44 @@ async function isTailwindStylesheet(root: Root, from: string | undefined): Promi
 function ranAfterTailwind(root: Root): boolean {
   const first = root.first;
   return first?.type === "comment" && (first.text ?? "").startsWith("! tailwindcss");
+}
+
+/** tailess's marker, declared: what a list Tailwind compiled leaves in its output. */
+const marked = new RegExp(`${markerProperty}\\s*:\\s*1(?![\\w-])`);
+
+/**
+ * True when Tailwind's output carries tailess's marker, which only a list Tailwind read
+ * puts there: the stylesheet `tailess emit` writes, imported ahead of the compile. A
+ * project on that route has every class beside a bundler plugin that compiles first, and
+ * the warning below told it the opposite.
+ */
+function compiledWithList(root: Root): boolean {
+  return marked.test(root.source?.input?.css ?? "");
+}
+
+/** A plugin of Tailwind's in the PostCSS chain: `@tailwindcss/postcss` nests its own. */
+const isTailwindPlugin = (name: unknown): boolean =>
+  typeof name === "string" &&
+  (name === "tailwindcss" || name.startsWith("tailwindcss-") || name.startsWith("@tailwindcss/"));
+
+/**
+ * True when Tailwind's PostCSS plugin runs before this one in the chain: the order that
+ * listing "tailess/postcss" first fixes.
+ *
+ * When Tailwind's comes after it, or is not in the chain at all, the stylesheet reached
+ * PostCSS already compiled, because a bundler plugin did it first: `@tailwindcss/vite`
+ * before Vite runs PostCSS, or Rsbuild's `pluginTailwindcss`, whose
+ * `@tailwindcss/webpack` loader runs before postcss-loader. Both projects were told to
+ * list "tailess/postcss" first while it was first, which sent them back to a config that
+ * was right. A chain this cannot read keeps the old advice.
+ */
+function tailwindAheadInChain(helpers: Helpers): boolean {
+  const names = (helpers.result.processor?.plugins ?? []).map(
+    (plugin) => (plugin as { postcssPlugin?: unknown } | null)?.postcssPlugin,
+  );
+  const own = names.indexOf("tailess");
+  const tailwind = names.findIndex(isTailwindPlugin);
+  return own === -1 || (tailwind !== -1 && tailwind < own);
 }
 
 /**
@@ -300,13 +342,27 @@ const tailessPostcss = Object.assign(
         // Injecting into a stylesheet Tailwind doesn't compile would leak our
         // directives into the output, so bail unless utilities land here.
         if (!(await isTailwindStylesheet(root, from))) {
-          if (!listed && ranAfterTailwind(root)) {
-            warnOnce(
-              "postcss-order",
-              '[tailess] "tailess/postcss" ran after "@tailwindcss/postcss", so Tailwind ' +
-                "had already compiled and no md:/hover:/dark: class will have any CSS. " +
-                'List "tailess/postcss" first in your postcss config.',
-            );
+          if (!listed && ranAfterTailwind(root) && !compiledWithList(root)) {
+            if (tailwindAheadInChain(helpers)) {
+              warnOnce(
+                "postcss-order",
+                '[tailess] "tailess/postcss" ran after "@tailwindcss/postcss", so Tailwind ' +
+                  "had already compiled and no md:/hover:/dark: class will have any CSS. " +
+                  'List "tailess/postcss" first in your postcss config.',
+              );
+            } else {
+              warnOnce(
+                "postcss-precompiled",
+                "[tailess] Tailwind compiled this stylesheet before PostCSS ran, so " +
+                  '"tailess/postcss" got finished CSS and no md:/hover:/dark: class will have ' +
+                  "any CSS. Your postcss config is not the problem: a bundler plugin compiled " +
+                  'Tailwind ahead of it. With @tailwindcss/vite, add tailess() from "tailess/vite" ' +
+                  "to vite.config. With Rsbuild's pluginTailwindcss or the @tailwindcss/webpack " +
+                  'loader, remove it and let "@tailwindcss/postcss", after "tailess/postcss", ' +
+                  "compile Tailwind, or @import the stylesheet `tailess emit` writes. " +
+                  "`npx tailess doctor` says what to change.",
+              );
+            }
           }
           return;
         }

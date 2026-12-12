@@ -35,7 +35,11 @@ Do these instead:
 
 Run `npx tailess check` after generating class-building code. It compiles the project
 and exits 1 if a class has no CSS. `npx tailess doctor` answers whether the plugin is
-wired up at all.
+wired up at all. In CI, build first and run `npx tailess check --strict --dist <output>`
+(`dist`, `build`, `.next`): `check` alone compiles the stylesheet itself, so it proves a
+class would get CSS, and `--dist` proves the build gave it some. On Rsbuild, leave out
+`pluginTailwindcss()` unless the CSS imports what `tailess emit` writes: it compiles
+Tailwind before `tailess/postcss` can run.
 
 **A green `check` is not proof for three of the four shapes above.** It verifies the
 classes the scanner enumerated, and a spread, a computed key and a computed prefix
