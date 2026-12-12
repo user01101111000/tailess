@@ -1,6 +1,8 @@
 /// <reference types="node" />
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { normalizeExtensions } from "../extract/collect.js";
 import { markerProperty } from "../internal/marker.js";
 import { shared } from "../internal/shared.js";
 import { afterImports, afterStatements, buildPrelude, type PreludeOptions } from "./inject.js";
@@ -144,12 +146,52 @@ export async function writeAtomically(path: string, text: string): Promise<void>
   }
 }
 
+/** What one instance scans: all its candidate list depends on. */
+export interface Scan {
+  /** The roots it scans. A relative one resolves against the working directory. */
+  readonly roots: readonly string[];
+  readonly extensions?: readonly string[] | undefined;
+  readonly ignore?: readonly string[] | undefined;
+}
+
+/**
+ * The directory of its own a sidecar needs under `cacheDir`, or `undefined` when it
+ * needs none.
+ *
+ * A list depends on nothing but what an instance scans, so only instances that scan the
+ * same thing can share a file. The cache directory a root implies when none is set,
+ * `<root>/node_modules/<own>`, is written only by instances that scan that root. One
+ * that scans it with the default extensions and ignore list keeps the plain path. Any
+ * other instance gets a directory keyed on its roots, extensions and ignore list.
+ *
+ * Without that, two apps shared a file wherever they shared a cache directory: two Vite
+ * roots under one package.json, which Vite gives one `<package>/node_modules/.vite`, or
+ * apps given one `cacheDir`. Built in parallel, each could compile the other's list. Its
+ * own variant classes had no rule, the marker was there, and nothing was printed.
+ */
+export function sidecarScope(cacheDir: string, own: string, scan: Scan): string | undefined {
+  const roots = scan.roots.map((root) => resolve(root));
+  const [root, ...more] = roots;
+  const plain =
+    root !== undefined &&
+    more.length === 0 &&
+    scan.extensions === undefined &&
+    scan.ignore === undefined &&
+    pathKey(cacheDir) === pathKey(join(root, "node_modules", own));
+  if (plain) return undefined;
+  const key = JSON.stringify([
+    roots,
+    scan.extensions === undefined ? null : [...normalizeExtensions(scan.extensions)].sort(),
+    scan.ignore === undefined ? null : [...scan.ignore].sort(),
+  ]);
+  return createHash("sha256").update(key).digest("hex").slice(0, 10);
+}
+
 /**
  * Create a sidecar writer rooted at `cacheDir`.
  *
- * `scope` gives the file a directory of its own, for a caller that runs more than one
- * differently configured instance against one cache directory: sharing the file let one
- * app's candidate list silently replace the other's.
+ * `scope` gives the file a directory of its own: see {@link sidecarScope}, which says
+ * when one is needed.
  */
 export function createSidecar(cacheDir: string, scope?: string): Sidecar {
   const path = join(resolve(cacheDir), "tailess", ...(scope ? [scope] : []), "tailess.css");

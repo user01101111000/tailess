@@ -2185,9 +2185,13 @@ for a key it declared is not printed at all. A removed breakpoint still fails it
 one leaves classes with no rule.
 
 The PostCSS plugin takes one more, `cacheDir`, since it has no host to borrow one
-from — on Vite it is not an option at all, and Vite's own `cacheDir` is used. Instances
-with different `content`, `extensions` or `ignore` write their lists to separate files
-under it, so two apps' pipelines in one working directory do not share one.
+from — on Vite it is not an option at all, and Vite's own `cacheDir` is used. Two apps
+never share a list file under it, even when they share the directory. Vite gives every
+root under one `package.json` the same `node_modules/.vite`, and a monorepo can point
+every app at one `cacheDir`. So each app writes to a folder of its own there, keyed on
+what it scans (`content`, `extensions`, `ignore`), and builds run in parallel cannot
+swap lists. An app that scans its own directory with the defaults, in its own cache,
+writes to the plain `tailess/tailess.css`.
 
 ```js
 // postcss.config.mjs

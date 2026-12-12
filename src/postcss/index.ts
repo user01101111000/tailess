@@ -1,7 +1,6 @@
 /// <reference types="node" />
-import { createHash } from "node:crypto";
-import { join, resolve } from "node:path";
-import { collect, normalizeExtensions } from "../extract/collect.js";
+import { join } from "node:path";
+import { collect } from "../extract/collect.js";
 import { isTailwindEntry, isTailwindSpecifier, resolveWithNode } from "../integration/entry.js";
 import { sourceLiterals } from "../integration/inject.js";
 import { explainMisreads, mergeDiagnostics, misreadClasses } from "../integration/merge.js";
@@ -12,7 +11,12 @@ import {
   reportEmptyScan,
   warnOnce,
 } from "../integration/report.js";
-import { carriesList, createSidecar, importSpecifier } from "../integration/sidecar.js";
+import {
+  carriesList,
+  createSidecar,
+  importSpecifier,
+  sidecarScope,
+} from "../integration/sidecar.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 import { configureProperty, markerProperty } from "../internal/marker.js";
 
@@ -31,8 +35,9 @@ export interface TailessPostcssOptions {
   /** File extensions to scan, without the dot. Defaults to the usual source types. */
   extensions?: string[] | undefined;
   /**
-   * Where to write the generated stylesheet tailess `@import`s. Defaults to
-   * `node_modules/.cache/tailess`.
+   * The directory the generated stylesheet tailess `@import`s is written under, in
+   * `tailess/`. Defaults to `node_modules/.cache`. Apps that share one, or scan
+   * differently, each get a file of their own in it.
    */
   cacheDir?: string | undefined;
   /**
@@ -277,26 +282,6 @@ function themeSource(root: Root): string {
 }
 
 /**
- * The sidecar's scope for these options: none for the defaults, and one keyed on what the
- * instance scans otherwise.
- *
- * Every instance used to write one file in the working directory's cache, so two
- * configured differently — a monorepo root running two apps' pipelines, a multi-compiler
- * build with per-entry options — each got the other's list, with the marker present and
- * nothing printed. Instances that scan the same thing still share a file, which is right.
- */
-function sidecarScope(options: TailessPostcssOptions): string | undefined {
-  const { content, extensions, ignore } = options;
-  if (!content?.length && extensions === undefined && ignore === undefined) return undefined;
-  const key = JSON.stringify([
-    (content ?? []).map((path) => resolve(path)),
-    extensions === undefined ? null : [...normalizeExtensions(extensions)].sort(),
-    ignore === undefined ? null : [...ignore].sort(),
-  ]);
-  return createHash("sha256").update(key).digest("hex").slice(0, 10);
-}
-
-/**
  * True when this is Vite's dev server running the PostCSS stage: Vite adds its
  * `vite-url-rewrite` plugin to the chain, and sets `NODE_ENV` to `development` for
  * `vite` and to `production` for `vite build`.
@@ -322,9 +307,17 @@ function underViteDev(helpers: Helpers): boolean {
 const tailessPostcss = Object.assign(
   (given: TailessPostcssOptions = {}): TailessPostcssPlugin => {
     const options = readOptions<TailessPostcssOptions>(given, "tailess/postcss");
+    // A file of its own unless this is the working directory's own cache and the default
+    // scan, so two apps given one `cacheDir`, or two pipelines that scan differently, never
+    // compile each other's list: see `sidecarScope`.
+    const cacheDir = options.cacheDir ?? join(process.cwd(), "node_modules", ".cache");
     const sidecar = createSidecar(
-      options.cacheDir ?? join(process.cwd(), "node_modules", ".cache"),
-      sidecarScope(options),
+      cacheDir,
+      sidecarScope(cacheDir, ".cache", {
+        roots: options.content?.length ? options.content : [process.cwd()],
+        extensions: options.extensions,
+        ignore: options.ignore,
+      }),
     );
 
     return {
