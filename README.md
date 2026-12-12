@@ -2115,9 +2115,16 @@ consumer nothing scans your package unless your stylesheet says so.
 
 ```css
 /* styles.css, at your package root, committed */
-@source "./dist";            /* your bundle: every literal class in it */
 @import "./dist/tailess.css"; /* the classes tailess builds at runtime */
+@source "./dist";             /* your bundle: every literal class in it */
 ```
+
+The `@import` comes first. CSS ignores an `@import` that follows any other statement, and
+Vite applies that rule when it inlines `@import`s, before a `postcss.config` runs. With the
+`@source` above it, a consumer that builds with Vite and `@tailwindcss/postcss` gets no
+rule for any class tailess builds, and its build passes. Tailwind's own `@import` reads it
+anyway, so under `@tailwindcss/vite` the wrong order looks fine. `tailess emit` says so
+when a stylesheet your package exports imports its file from there.
 
 `@source` resolves relative to the file it is in, so your consumer still adds one line,
 and needs neither the plugin nor a scan of your source:
@@ -2129,7 +2136,7 @@ and needs neither the plugin nor a scan of your source:
 
 Ship only the emitted file and the prefixed classes arrive while every literal one is
 unstyled in the consumer — nothing in either build says so. `test/integration/library.test.ts`
-builds this recipe end to end.
+builds this recipe end to end, through Tailwind's own `@import` and through Vite's.
 
 The file is deterministic — same source, same bytes — so it diffs cleanly and caches.
 
@@ -2299,6 +2306,19 @@ for it to your CSS. `content` finds the classes tailess builds; the literal ones
 Tailwind's to find, and its scan stops at your project's root. With `content` alone the
 gate passes while every `base` class in that folder is unstyled — see
 [Plugin options](#plugin-options).
+
+</details>
+
+<details>
+<summary><strong>A library's built classes have no styles in my Vite app</strong></summary>
+
+If the build warned that an `@import` must precede all other statements, at your `@import`
+of the library's stylesheet, that stylesheet imports its list after another statement — an
+`@source`, as this README's [library recipe](#tailess-emit--the-stylesheet-as-a-file) once
+had it. Vite drops that `@import` before your `postcss.config` runs, so no class the
+library builds has a rule, while its literal classes do. Your line is right: the library's
+`@import` has to come first, and `tailess emit` tells its author so. Until it does,
+`@tailwindcss/vite` reads the stylesheet anyway.
 
 </details>
 
