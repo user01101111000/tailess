@@ -2010,6 +2010,11 @@ part of `tailess` itself: the runtime pulls in no Node types at all, and that st
 Also exported: `extractClasses`, `isTailwindEntry`, `tailwindPrefixIn`, `collectTheme`,
 `reportDiagnostics`, `hasRule`, `selectorFor`, `defaultExtensions`, `defaultIgnore`.
 
+The merge note is three calls: `misreadClasses(theme.tokens, theme.utilities)` on what
+`collectTheme` read, `mergeDiagnostics(misread, ownMerge)` with the `ownMerge` that
+`collect` returns, and `explainMisreads(diagnostics, misread)` over the scan's findings, so
+a class dropped for one the CSS says is of another kind is told so.
+
 ## `tailess emit` — the stylesheet, as a file
 
 The plugins hand Tailwind the class list in memory. `tailess emit` writes exactly the

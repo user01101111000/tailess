@@ -34,3 +34,7 @@ not the build, not `tailess check --strict`, not the browser.
 `configure({ merge })` written shorthand, or as a method, now counts as the project's own
 merge. The build looked for `merge:` only, so a project that handed its merge over that
 way was told that classes its merge keeps were dead, and `check --strict` failed.
+
+`tailess/build` exports `misreadClasses`, `mergeDiagnostics` and `explainMisreads`, and
+what they read: `collectTheme` returns the theme's `tokens` and `utilities`, and `collect`
+returns `ownMerge`. An integration of your own prints the same note as the plugins.

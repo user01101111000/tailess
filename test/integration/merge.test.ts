@@ -462,3 +462,27 @@ describe("taking the variants off a class", () => {
     expect(bare("supports-(display:grid):grid")).toBe("grid");
   });
 });
+
+describe("tailess/build", () => {
+  it("gives an integration of its own the note the plugins print, in three calls", async () => {
+    const build = await import("../../src/build.js");
+    const css = `@import "tailwindcss";\n@theme { --text-hero: 4rem; }\n@utility bg-grid { background-size: 1rem; }`;
+    const theme = await build.collectTheme(css, join(process.cwd(), "app.css"));
+    const misread = build.misreadClasses(theme.tokens, theme.utilities);
+    expect(build.mergeDiagnostics(misread, false)).toEqual(
+      mergeDiagnostics(misreadClasses(themeDeclsIn(css), utilitiesIn(css))),
+    );
+    expect(build.mergeDiagnostics(misread, true)).toEqual([]);
+    const [explained] = build.explainMisreads(
+      [
+        {
+          kind: "dead-class",
+          message: "…",
+          classes: { dropped: "text-hero", winner: "text-red-500" },
+        },
+      ],
+      misread,
+    );
+    expect(explained?.message).toContain("reads it as a text color");
+  });
+});
