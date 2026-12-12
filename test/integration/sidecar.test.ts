@@ -1,7 +1,13 @@
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { carriesList, createSidecar, importSpecifier } from "../../src/integration/sidecar.js";
+import {
+  carriesList,
+  createSidecar,
+  importSpecifier,
+  type Scan,
+  sidecarScope,
+} from "../../src/integration/sidecar.js";
 
 let dir = "";
 
@@ -150,6 +156,76 @@ describe("importSpecifier", () => {
     expect(importSpecifier(join(dir, "app.css"), dir)).toBeNull();
     expect(win32.relative(win32.dirname("C:\\a\\app.css"), "D:\\cache\\x.css")).toBe(
       "D:\\cache\\x.css",
+    );
+  });
+});
+
+describe("sidecarScope", () => {
+  // Two instances may share a file only when they scan the same thing: the list depends on
+  // the roots, the extensions and the ignore list, and on nothing else.
+  const app = (name: string) => join(dir, "apps", name);
+  const scoped = /^[0-9a-f]{10}$/;
+
+  it("keeps the plain path for a root in the cache it implies, scanned by default", () => {
+    expect(sidecarScope(join(dir, "node_modules", ".vite"), ".vite", { roots: [dir] })).toBe(
+      undefined,
+    );
+    expect(sidecarScope(join(dir, "node_modules", ".cache"), ".cache", { roots: [dir] })).toBe(
+      undefined,
+    );
+    // The same directory, however it is spelled.
+    expect(
+      sidecarScope(`${dir}/node_modules/./.vite/`, ".vite", { roots: [`${dir}/`] }),
+    ).toBeUndefined();
+  });
+
+  it.runIf(process.platform === "win32")("reads that cache without regard to case", () => {
+    expect(
+      sidecarScope(join(dir, "NODE_MODULES", ".VITE"), ".vite", { roots: [dir] }),
+    ).toBeUndefined();
+  });
+
+  it("gives two roots that share a cache a file each", () => {
+    // Vite gives every root under one package.json `<package>/node_modules/.vite`, and a
+    // monorepo can point every app's PostCSS plugin at one `cacheDir`.
+    for (const [cache, own] of [
+      [join(dir, "node_modules", ".vite"), ".vite"],
+      [join(dir, "shared"), ".cache"],
+    ] as const) {
+      const a = sidecarScope(cache, own, { roots: [app("a")] });
+      const b = sidecarScope(cache, own, { roots: [app("b")] });
+      expect(a).toMatch(scoped);
+      expect(b).toMatch(scoped);
+      expect(a).not.toBe(b);
+      // Another instance scanning A's root shares A's file, which is right: same list.
+      expect(sidecarScope(cache, own, { roots: [app("a")] })).toBe(a);
+    }
+  });
+
+  it("gives a scan narrowed by extensions or ignore a file of its own, even in that cache", () => {
+    const cache = join(dir, "node_modules", ".cache");
+    const tsx = sidecarScope(cache, ".cache", { roots: [dir], extensions: ["tsx"] });
+    const stories = sidecarScope(cache, ".cache", { roots: [dir], ignore: ["stories"] });
+    expect(tsx).toMatch(scoped);
+    expect(stories).toMatch(scoped);
+    expect(tsx).not.toBe(stories);
+    expect(sidecarScope(cache, ".cache", { roots: [dir, app("a")] })).toMatch(scoped);
+  });
+
+  it("does not take another integration's cache for the root's own", () => {
+    // The Vite plugin pointed at `.cache`, or the PostCSS plugin at `.vite`, scopes.
+    expect(sidecarScope(join(dir, "node_modules", ".cache"), ".vite", { roots: [dir] })).toMatch(
+      scoped,
+    );
+  });
+
+  it("reads extensions and ignore as the scan does, so the same scan shares a file", () => {
+    const scope = (scan: Partial<Scan>) =>
+      sidecarScope(join(dir, "cache"), ".cache", { roots: [dir], ...scan });
+    expect(scope({ extensions: [".TSX", "ts"] })).toBe(scope({ extensions: ["ts", "tsx"] }));
+    expect(scope({ ignore: ["b", "a"] })).toBe(scope({ ignore: ["a", "b"] }));
+    expect(sidecarScope(join(dir, "cache"), ".cache", { roots: ["src"] })).toBe(
+      sidecarScope(join(dir, "cache"), ".cache", { roots: [join(process.cwd(), "src")] }),
     );
   });
 });

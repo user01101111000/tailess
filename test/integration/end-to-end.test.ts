@@ -1148,6 +1148,132 @@ describe("Vite: content paths and server lifecycle", () => {
   });
 });
 
+describe("two apps that share a cache directory, built at once", () => {
+  // Vite gives every root under one package.json `<package>/node_modules/.vite`, and a
+  // monorepo can point every app's PostCSS plugin at one `cacheDir`. Both put two apps'
+  // lists in one file, and in a parallel build (turbo, nx) one app's stylesheet could
+  // compile the other's. The hooks below hold app A between its tailess step and its CSS
+  // until B has written: the window a parallel build can hit, every time.
+  const css = `@import "tailwindcss";\n`;
+  const sizes = { a: "p-3", b: "p-7" } as const;
+
+  beforeEach(async () => {
+    for (const [app, size] of Object.entries(sizes)) {
+      await mkdir(join(dir, app), { recursive: true });
+      await writeFile(
+        join(dir, app, "x.tsx"),
+        `import { ss } from "tailess";\nss({ md: "${size}" });\n`,
+      );
+      await writeFile(join(dir, app, "app.css"), css);
+      await writeFile(join(dir, app, "main.js"), `import "./app.css";\n`);
+    }
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** A promise that settles when `open` is called. */
+  const latch = () => {
+    let open = (): void => undefined;
+    const shut = new Promise<void>((settle) => {
+      open = () => settle();
+    });
+    return { open: () => open(), shut };
+  };
+
+  /** A Vite plugin that runs `step` on each app's stylesheet. */
+  const onCss = (name: string, step: () => unknown, order?: "pre") => ({
+    name,
+    enforce: "pre" as const,
+    transform: {
+      ...(order ? { order } : {}),
+      async handler(_code: string, id: string) {
+        if (id.split("?")[0]?.endsWith("app.css")) await step();
+        return null;
+      },
+    },
+  });
+
+  /** The CSS a real Vite build of `app` emits, with Tailwind compiled through PostCSS. */
+  const viteBuild = async (app: string, plugins: unknown[]) => {
+    const { build } = await import("vite");
+    const output = await build({
+      root: join(dir, app),
+      configFile: false,
+      logLevel: "silent",
+      css: {
+        postcss: {
+          plugins: [tailwindcss({ base: join(dir, app), optimize: false })] as never[],
+        },
+      },
+      plugins: plugins as never[],
+      build: { write: false, rollupOptions: { input: join(dir, app, "main.js") } },
+    });
+    const bundle = (Array.isArray(output) ? output : [output]) as Array<{
+      output: Array<{ fileName: string; source?: string | Uint8Array }>;
+    }>;
+    return String(bundle[0]?.output.find((file) => file.fileName.endsWith(".css"))?.source ?? "");
+  };
+
+  it("keeps each Vite root's own list when they sit under one package.json", async () => {
+    await writeFile(join(dir, "package.json"), `{ "name": "workspace", "private": true }\n`);
+    const aWrote = latch();
+    const bWrote = latch();
+    const [a, b] = await Promise.all([
+      viteBuild("a", [
+        tailessVite(),
+        onCss("a-wrote", async () => {
+          aWrote.open();
+          await bWrote.shut;
+        }),
+      ]),
+      viteBuild("b", [
+        onCss("b-waits", () => aWrote.shut, "pre"),
+        tailessVite(),
+        onCss("b-wrote", () => bWrote.open()),
+      ]),
+    ]);
+    expect(missingRules(a, ["md:p-3"])).toEqual([]);
+    expect(missingRules(a, ["md:p-7"])).toEqual(["md:p-7"]);
+    expect(missingRules(b, ["md:p-7"])).toEqual([]);
+    expect(missingRules(b, ["md:p-3"])).toEqual(["md:p-3"]);
+  });
+
+  it("keeps the path it had for a root with a package.json of its own", async () => {
+    // Its cache is its own, so only an instance scanning the same root writes there.
+    await writeFile(join(dir, "a", "package.json"), `{ "name": "a", "private": true }\n`);
+    expect(missingRules(await viteBuild("a", [tailessVite()]), ["md:p-3"])).toEqual([]);
+    const plain = join(dir, "a", "node_modules", ".vite", "tailess", "tailess.css");
+    expect(await readFile(plain, "utf8")).toContain("md:p-3");
+  });
+
+  it("keeps each PostCSS app's own list when they share one cacheDir", async () => {
+    // `content` left to the working directory, which used to give the file no scope.
+    const cwd = vi.spyOn(process, "cwd");
+    const cacheDir = join(dir, "shared-cache");
+    const listed = (app: string) => {
+      cwd.mockReturnValue(join(dir, app));
+      return postcss([tailess({ cacheDir })]).process(css, { from: join(dir, app, "app.css") });
+    };
+    const a = await listed("a");
+    await listed("b");
+    cwd.mockReturnValue(join(dir, "a"));
+    const out = await postcss([tailwindcss({ base: join(dir, "a"), optimize: false })]).process(
+      a.css,
+      { from: join(dir, "a", "app.css") },
+    );
+    expect(missingRules(out.css, ["md:p-3"])).toEqual([]);
+    expect(missingRules(out.css, ["md:p-7"])).toEqual(["md:p-7"]);
+  });
+
+  it("keeps the path it had in the working directory's own cache", async () => {
+    vi.spyOn(process, "cwd").mockReturnValue(join(dir, "a"));
+    const result = await postcss([tailess()]).process(css, { from: join(dir, "a", "app.css") });
+    expect(result.css).toContain(`@import "./node_modules/.cache/tailess/tailess.css"`);
+  });
+});
+
 describe('diagnostics: "error" and a theme that adds rather than removes', () => {
   // README "Keys your own CSS adds" declares `3xl` and a custom variant, and README
   // "Plugin options" recommends `diagnostics: "error"` for CI. The two together failed

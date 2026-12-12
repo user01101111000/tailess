@@ -17,7 +17,7 @@ import {
 } from "../integration/merge.js";
 import { readOptions } from "../integration/options.js";
 import { type DiagnosticMode, reportDiagnostics, reportEmptyScan } from "../integration/report.js";
-import { createSidecar, importSpecifier } from "../integration/sidecar.js";
+import { createSidecar, importSpecifier, sidecarScope } from "../integration/sidecar.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 
 /**
@@ -147,7 +147,36 @@ function within(path: string, base: string): boolean {
 function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
   const options = readOptions<TailessViteOptions>(given, "tailess/vite");
   let root = process.cwd();
-  let sidecar = createSidecar(join(root, "node_modules", ".vite"));
+
+  /**
+   * `content` resolved against Vite's root, not the working directory.
+   *
+   * The two are the same only when the build runs from the project it builds.
+   * `vite build apps/web`, a monorepo task launched from the workspace root, or a
+   * `--config` pointing elsewhere all break that assumption, and a relative
+   * `content` would then name a directory that does not exist. The scan finds
+   * nothing, the sidecar still gets its marker, and every runtime-built class
+   * silently loses its CSS — with the integration check reporting success.
+   */
+  let contentRoots: string[] | undefined;
+
+  const roots = (): string[] => contentRoots ?? [root];
+
+  /**
+   * The sidecar under `cacheDir` for what this instance scans. Vite gives every root
+   * under one package.json the same `cacheDir`, so a root that does not own it gets a
+   * file of its own: see `sidecarScope`.
+   */
+  const sidecarIn = (cacheDir: string) =>
+    createSidecar(
+      cacheDir,
+      sidecarScope(cacheDir, ".vite", {
+        roots: roots(),
+        extensions: options.extensions,
+        ignore: options.ignore,
+      }),
+    );
+  let sidecar = sidecarIn(join(root, "node_modules", ".vite"));
 
   /** Tailwind entry stylesheets we've injected into, by absolute path. */
   const entries = new Set<string>();
@@ -171,20 +200,6 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
   // Normalized through the same helper the scan itself uses, so the watcher and the
   // scan always agree on what `extensions: [".tsx"]` means.
   const extensions = normalizeExtensions(options.extensions);
-
-  /**
-   * `content` resolved against Vite's root, not the working directory.
-   *
-   * The two are the same only when the build runs from the project it builds.
-   * `vite build apps/web`, a monorepo task launched from the workspace root, or a
-   * `--config` pointing elsewhere all break that assumption, and a relative
-   * `content` would then name a directory that does not exist. The scan finds
-   * nothing, the sidecar still gets its marker, and every runtime-built class
-   * silently loses its CSS — with the integration check reporting success.
-   */
-  let contentRoots: string[] | undefined;
-
-  const roots = (): string[] => contentRoots ?? [root];
 
   let warnedAboutSidecar = false;
 
@@ -264,7 +279,7 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
       contentRoots = options.content?.length
         ? options.content.map((path) => (isAbsolute(path) ? path : resolve(root, path)))
         : undefined;
-      sidecar = createSidecar(config.cacheDir ?? join(root, "node_modules", ".vite"));
+      sidecar = sidecarIn(config.cacheDir ?? join(root, "node_modules", ".vite"));
     },
 
     configureServer(server) {
