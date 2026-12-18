@@ -102,6 +102,64 @@ describe("comments inside an argument list", () => {
   });
 });
 
+describe("regular expressions", () => {
+  // No walker knew them: a regex's quote opened a string and its `//` or `/*` a comment,
+  // so the rest of the call came out garbled or not at all. `/"/` was the quiet one — it
+  // listed `md:,` and `md:?`, and `check --strict` passed with nothing styled.
+  const around = (value: string) => `ss({ md: ${value} ? "p-1" : "p-2", lg: "p-8" })`;
+
+  it("reads the call around one, whatever it holds", () => {
+    for (const regex of [
+      `/"/`,
+      `/'/`,
+      "/`/",
+      `/\\/\\//`,
+      `/\\/*x/`,
+      `/[)}]/`,
+      `/[/"]/`,
+      `/(a)?b/`,
+      `/"/gi`,
+    ]) {
+      const code = around(`${regex}.test(s)`);
+      expect(extractClasses(code), code).toEqual(["lg:p-8", "md:p-1", "md:p-2"]);
+    }
+  });
+
+  it("reads one after an operator, a keyword, a bracket or an arrow", () => {
+    for (const value of [
+      `ok && /"/.test(s)`,
+      `!/"/.test(s)`,
+      `(/"/).test(s)`,
+      `[/"/, /'/].some((r) => r.test(s))`,
+      `((s) => /"/.test(s))(name)`,
+      `(() => { return /"/.test(s); })()`,
+      `typeof /"/ && ok`,
+    ]) {
+      const code = around(value);
+      expect(extractClasses(code), code).toEqual(["lg:p-8", "md:p-1", "md:p-2"]);
+    }
+  });
+
+  it("still divides after a value", () => {
+    // Read as a regex, the `/` would swallow everything up to the next one on the line:
+    // here the first branch.
+    for (const left of ["w", "(w + 1)", "a.length", "f(x)", "a[0]", "n++", "x.return", "2"]) {
+      const code = `ss({ md: ${left} / 2 ? "p-1" : h / 3 ? "p-2" : "p-3" })`;
+      expect(extractClasses(code), code).toEqual(["md:p-1", "md:p-2", "md:p-3"]);
+    }
+  });
+
+  it("splits arguments around one", () => {
+    expect(splitArgs(`/,/, "a"`)).toEqual(["/,/", '"a"']);
+    expect(splitArgs(`a / 2, "b / c"`)).toEqual(["a / 2", '"b / c"']);
+  });
+
+  it("does not hang on one left open", () => {
+    expect(() => extractClasses(`ss({ md: /"[ .test(s) ? "p-1" : "p-2" })`)).not.toThrow();
+    expect(extractClasses(`ss({ md: /x`)).toEqual([]);
+  });
+});
+
 describe("malformed input stays contained", () => {
   it("drops an argument list longer than the cap instead of emitting its noise", () => {
     // Reached only when the `(` never belonged to a call, so there is nothing real

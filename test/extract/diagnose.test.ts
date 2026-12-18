@@ -522,6 +522,31 @@ describe("files that reach tailess other than through a named import", () => {
   });
 });
 
+describe("a regular expression in the file", () => {
+  it("does not hide the call after it", () => {
+    // `//` in one read as a comment to the end of the line, and `/*` as one to the next
+    // `*/`: the call behind it was never checked, and `check --strict` passed.
+    for (const code of [
+      `const url = /^https?:\\/\\//; ss({ md: size });`,
+      `const glob = /\\/*/;\n\nss({ md: size });\n/* later */`,
+      `const quote = /"/; ss({ md: size }); const s = "";`,
+    ]) {
+      expect(kinds(code), code).toEqual(["dynamic-value"]);
+    }
+  });
+
+  it("says nothing more about a call that holds one", () => {
+    for (const code of [
+      `ss({ md: /"/.test(s) ? "p-1" : "p-2", lg: "p-8" });`,
+      `ss({ md: /\\/\\//.test(s) ? "p-1" : "p-2" });`,
+      `ss({ md: [/"/, /'/].some((r) => r.test(s)) ? "p-1" : "p-2" });`,
+      `data("pdf", /\\.pdf$/i.test(name), "p-2");`,
+    ]) {
+      expect(kinds(code), code).toEqual([]);
+    }
+  });
+});
+
 describe("where an import statement is prose rather than code", () => {
   it("says nothing about a renamed import inside Markdown or HTML", () => {
     // The scanner reads Markdown because a class can appear in one, but the imports
@@ -1378,6 +1403,45 @@ describe("configuredPrefixes", () => {
   it("reads it through a namespace import", () => {
     const source = [`import * as t from "tailess";`, `t.configure({ prefix: "tw" });`].join("\n");
     expect(configuredPrefixes(source)).toEqual({ own: ["tw"], bare: [] });
+  });
+
+  it("reads it however the package is reached: require, await import, a namespace of either", () => {
+    // Only the `import` spellings were read. A CommonJS app's prefix never reached the
+    // build, every class was listed as `md:tw:p-4`, and the message blamed the project for
+    // calling configure() nowhere.
+    for (const source of [
+      `const { configure } = require("tailess");\nconfigure({ prefix: "tw" });`,
+      `const { configure } = await import("tailess");\nconfigure({ prefix: "tw" });`,
+      `const { ss, configure } = require('tailess');\nconfigure({ prefix: 'tw' });`,
+    ]) {
+      expect(configuredPrefixes(source), source).toEqual({ own: ["tw"], bare: ["tw"] });
+    }
+    for (const source of [
+      `const t = require("tailess");\nt.configure({ prefix: "tw" });`,
+      `const t = await import("tailess");\nt.configure({ prefix: "tw" });`,
+    ]) {
+      expect(configuredPrefixes(source), source).toEqual({ own: ["tw"], bare: [] });
+    }
+  });
+
+  it("reads past a type, which leaves the value as written", () => {
+    for (const value of [`"tw" as const`, `"tw" as Prefix`, `"tw" satisfies string`]) {
+      expect(configuredPrefixes(withImport(`configure({ prefix: ${value} });`)).own).toEqual([
+        "tw",
+      ]);
+      expect(configuredPrefixes(withImport(`configure({ prefix: ${value}, merge });`)).own).toEqual(
+        ["tw"],
+      );
+    }
+    // A value after the literal is not the literal.
+    expect(configuredPrefixes(withImport(`configure({ prefix: "tw" as const + x });`)).own).toEqual(
+      [],
+    );
+  });
+
+  it("reads no namespace that is not the package's", () => {
+    const source = [`const t = require("./tailess");`, `t.configure({ prefix: "tw" });`];
+    expect(configuredPrefixes(source.join("\n"))).toEqual({ own: [], bare: [] });
   });
 
   it("keeps a plain call to a configure from elsewhere apart, for collect to decide", () => {

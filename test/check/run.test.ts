@@ -1695,6 +1695,29 @@ describe("the unwired-plugin guess", () => {
       found: 1,
     });
   });
+
+  it("passes an entry that imports the list `tailess emit` writes, which needs no plugin", async () => {
+    // The route the README gives a bundler plugin that compiles Tailwind before PostCSS.
+    // With a Vite config beside it that calls no tailess(), `--strict` failed it, saying
+    // the plugin "may not be running at all".
+    await writeFile(join(dir, "package.json"), viteScripts);
+    await writeFile(
+      join(dir, "vite.config.ts"),
+      `import tailwindcss from "@tailwindcss/vite";\nexport default { plugins: [tailwindcss()] };\n`,
+    );
+    await writeFile(join(dir, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";\n@import "./tailess.css";\n`);
+    await writeFile(join(dir, "tailess.css"), `:root{--tailess:1}\n@source inline("md:p-4");\n`);
+    const passed = await check({ strict: true });
+    expect(passed.code).toBe(0);
+    expect(passed.output).not.toContain("may not be running");
+
+    // A list on disk that no entry imports hands Tailwind nothing.
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";\n`);
+    const failed = await check({ strict: true });
+    expect(failed.code).toBe(1);
+    expect(failed.output).toContain("may not be running");
+  });
 });
 
 describe("doctor and init under --json", () => {

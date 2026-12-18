@@ -590,8 +590,17 @@ function inside(root: string, dir: string): boolean {
  * with an `.npmrc` "had a config" that wired nothing, and `--strict` failed a correctly
  * wired app. With no build config in the working directory, the nearest one above each
  * `--content` root inside it answers instead, which is where a monorepo keeps them.
+ *
+ * An entry that imports what `tailess emit` writes hands Tailwind the list itself, which
+ * needs no plugin: `--strict` failed every project on that route with a Vite or PostCSS
+ * config beside it, telling it the plugin "may not be running at all".
  */
-async function pluginLooksUnwired(cwd: string, roots: readonly string[]): Promise<boolean> {
+async function pluginLooksUnwired(
+  cwd: string,
+  roots: readonly string[],
+  entries: readonly string[],
+): Promise<boolean> {
+  if (await importsEmittedList(entries)) return false;
   const dirs = new Set<string>();
   if ((await findHost(cwd)).kind !== "unknown") dirs.add(cwd);
   else {
@@ -1026,7 +1035,7 @@ async function runCheck(options: Options): Promise<number> {
 
   // What the build wrote answers this for certain, either way: a guess from the config
   // would only fail a build whose output already proves the plugin ran.
-  const unwired = built === undefined && (await pluginLooksUnwired(options.cwd, roots));
+  const unwired = built === undefined && (await pluginLooksUnwired(options.cwd, roots, entries));
   if (unwired) {
     complain(
       "[tailess] no build config here calls the plugin, so it may not be running at " +
@@ -1079,8 +1088,9 @@ async function runCheck(options: Options): Promise<number> {
     if (scanned.prefixes.includes(prefix)) continue;
     const stylesheet = posix(relative(options.cwd, entry) || entry);
     complain(
-      `\n[tailess] nothing compiled: until configure({ prefix: "${prefix}" }) is in the ` +
-        `source, no class tailess builds can match a rule in ${stylesheet}.`,
+      `\n[tailess] nothing compiled: until the source calls configure({ prefix: ` +
+        `"${prefix}" }) with the prefix written as a string, no class tailess builds can ` +
+        `match a rule in ${stylesheet}.`,
     );
     return finish(1, { error: "unconfigured-prefix", prefix, stylesheet, diagnostics: asJson });
   }

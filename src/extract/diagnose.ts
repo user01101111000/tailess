@@ -1224,12 +1224,6 @@ export function configuresMerge(source: string): boolean {
   return anyTailessImport.test(masked) && (configureMerge.test(masked) || mergeKeyed(code));
 }
 
-/** `configure` taken from `"tailess"` by name: `import { configure } from "tailess"`. */
-const configureImport = /\bimport\s*\{[^}]*\bconfigure\b[^}]*\}\s*from\s*["']tailess["']/;
-
-/** The binding of `import * as t from "tailess"`, through which `t.configure(` is the call. */
-const namespaceImport = /\bimport\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*["']tailess["']/;
-
 /** A `configure({` call, and the object it is a member of when it is one. */
 const configureCall = /(?:([A-Za-z_$][\w$]*)\s*\.\s*)?\bconfigure\s*\(\s*\{/g;
 
@@ -1269,7 +1263,13 @@ function topLevelKeys(blank: string, open: number): Array<{ name: string; at: nu
 
 /**
  * The string a property's `:` is followed by, when the value is that string and nothing
- * else — `prefix: "tw"`, or a template with no `${}` in it. `from` is just past the name.
+ * else — `prefix: "tw"`, `prefix: "tw" as const`, or a template with no `${}` in it.
+ * `from` is just past the name.
+ *
+ * `as const`, `as Prefix` and `satisfies string` change the type and not the value.
+ * Stopping at them told a TypeScript project that spells its literals that way that no
+ * file hands `configure()` its prefix, and enumerated every class with the prefix behind
+ * the variants.
  */
 function literalValue(code: string, blank: string, from: number): string | undefined {
   const open = /^\s*:\s*(["'`])/.exec(blank.slice(from, from + 200));
@@ -1277,27 +1277,38 @@ function literalValue(code: string, blank: string, from: number): string | undef
   const quote = open[1] as string;
   const start = from + open[0].length;
   const end = blank.indexOf(quote, start);
-  if (end === -1 || !/^\s*[,}]/.test(blank.slice(end + 1, end + 200))) return undefined;
+  const after = blank.slice(end + 1, end + 200);
+  if (end === -1 || !/^\s*(?:(?:as|satisfies)\s+[\w$.]+\s*)*[,}]/.test(after)) {
+    return undefined;
+  }
   const value = code.slice(start, end);
   return quote === "`" && value.includes("${") ? undefined : value;
 }
 
 /**
  * The `configure({` calls in `code`, where each object opens in `blank` (`code` with its
- * strings blanked), and whether each is tailess's own — imported by name, or a member of
- * `import * as` — or a plain call to a `configure` from somewhere else.
+ * strings blanked), and whether each is tailess's own or a plain call to a `configure`
+ * from somewhere else.
+ *
+ * Tailess's own is the name taken from `"tailess"` — by `import`, a destructuring
+ * `require` or `await import()` — or a member of a name the whole package is bound to,
+ * the same three ways. Only the `import` spellings were read, so a CommonJS app's
+ * `const { configure } = require("tailess")` set a prefix the build never saw: every
+ * class it enumerated had the variants in front of the prefix, and the message blamed
+ * the project for calling `configure()` nowhere.
  */
 function configureCalls(
   code: string,
   blank: string,
 ): Array<{ own: boolean; bare: boolean; open: number }> {
   const masked = maskLiterals(code);
-  const named = configureImport.test(masked);
-  const namespace = namespaceImport.exec(masked)?.[1];
+  const named = importedNames(masked).has("configure");
+  const namespaces = namespaceNames(masked);
   const calls: Array<{ own: boolean; bare: boolean; open: number }> = [];
   for (const call of blank.matchAll(configureCall)) {
-    const bare = call[1] === undefined;
-    const own = bare ? named : namespace !== undefined && call[1] === namespace;
+    const member = call[1];
+    const bare = member === undefined;
+    const own = bare ? named : namespaces.has(member);
     calls.push({ own, bare, open: call.index + call[0].length - 1 });
   }
   return calls;

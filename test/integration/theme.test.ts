@@ -489,6 +489,15 @@ describe("Tailwind imported with a prefix", () => {
     expect(themeDiagnostics([], [], "tw", [], ["acme"])[0]?.kind).toBe("unconfigured-prefix");
   });
 
+  it("says what the build could not read, not that nothing calls configure()", () => {
+    // `configure({ prefix: PREFIX })` is a call: being told there was none sent people
+    // looking for a line they had written.
+    const [first] = themeDiagnostics([], [], "tw");
+    expect(first?.message).not.toContain("calls configure");
+    expect(first?.message).toContain("hands configure() that prefix as a string");
+    expect(first?.message).toContain("not a variable");
+  });
+
   it("says nothing about a prefix the project hands configure()", () => {
     expect(themeDiagnostics([], [], "tw", [], ["tw"])).toEqual([]);
     expect(themeDiagnostics([], [], "tw", [], ["acme", "tw"])).toEqual([]);
