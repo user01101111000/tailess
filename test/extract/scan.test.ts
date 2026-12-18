@@ -3,6 +3,7 @@ import {
   argCount,
   extractStrings,
   isArrayLiteral,
+  operands,
   parseObject,
   scanCalls,
   splitArgs,
@@ -168,5 +169,37 @@ describe("argCount", () => {
 
   it("still counts an empty slot in the middle, which is a position", () => {
     expect(argCount(splitArgs(`"a", , "c"`))).toBe(3);
+  });
+});
+
+describe("operands", () => {
+  it("returns the parts an expression can be, and none of its conditions", () => {
+    expect(operands(`mode === "touch" ? "active" : "hover"`)).toEqual(['"active"', '"hover"']);
+    expect(operands(`a ? "x" : b ? "y" : "z"`)).toEqual(['"x"', '"y"', '"z"']);
+    expect(operands(`state ?? "hover"`)).toEqual(["state", '"hover"']);
+    expect(operands(`ready || "hover"`)).toEqual(["ready", '"hover"']);
+    expect(operands(`a && b && "active"`)).toEqual(['"active"']);
+    expect(operands(`(open ? "a" : "b")`)).toEqual(['"a"', '"b"']);
+    expect(operands(`["dark", c ? "hover" : "focus"]`)).toEqual(['"dark"', '"hover"', '"focus"']);
+  });
+
+  it("splits on an operator before it reads a list, which may only be the condition", () => {
+    expect(operands(`["sm", "md"].includes(bp) ? "p-2" : "p-4"`)).toEqual(['"p-2"', '"p-4"']);
+    // Without one, a list is read by its elements even with more after it: an inline
+    // lookup by index is one of them.
+    expect(operands(`["p-2", "p-4"][dense ? 0 : 1]`)).toEqual(['"p-2"', '"p-4"']);
+  });
+
+  it("hands a list back whole when asked to, for on(), where it is one stack", () => {
+    expect(operands(`c ? ["dark", "hover"] : "focus"`, true)).toEqual([
+      '["dark", "hover"]',
+      '"focus"',
+    ]);
+  });
+
+  it("is not split by an operator inside a string or a call", () => {
+    expect(operands(`"a ? b : c"`)).toEqual(['"a ? b : c"']);
+    expect(operands(`pick(a ? "x" : "y")`)).toEqual(['pick(a ? "x" : "y")']);
+    expect(operands(`a?.b ?? "x"`)).toEqual(["a?.b", '"x"']);
   });
 });

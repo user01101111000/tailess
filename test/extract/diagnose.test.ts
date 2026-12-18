@@ -80,6 +80,20 @@ describe("a class the merge always discards", () => {
     expect(kinds(`ss({ base: spacing })`)).toEqual([]);
   });
 
+  it("says nothing about withPrefix(), which merges nothing", () => {
+    // Both classes reach the element and the stylesheet decides between them, in
+    // Tailwind's order: `p-4` is the one that applies here, the class this called dead.
+    expect(kinds(`withPrefix("[&>svg]", "p-4 p-2")`)).toEqual([]);
+    // And the merge's idea of a conflict is not the cascade's: it drops `px-2` before
+    // `p-4`, while the stylesheet applies both, one to each axis.
+    expect(kinds(`withPrefix("md", "px-2 p-4")`)).toEqual([]);
+  });
+
+  it("still reports withPrefix()'s classes inside a helper that does merge", () => {
+    expect(kinds(`on("hover", withPrefix("[&>svg]", "p-4 p-2"))`)).toEqual(["dead-class"]);
+    expect(kinds(`ss({ md: withPrefix("[&>svg]", "p-4 p-2") })`)).toEqual(["dead-class"]);
+  });
+
   it("says nothing about utilities that do not conflict", () => {
     expect(kinds(`ss({ base: "flex items-center p-4 text-sm" })`)).toEqual([]);
     expect(kinds(`ss({ base: "p-4", md: "p-2" })`)).toEqual([]);
@@ -110,6 +124,32 @@ describe("a range no viewport can satisfy", () => {
     expect(kinds(`between(from, to, "block")`)).toEqual(["dynamic-value"]);
     expect(kinds(`between(wide ? "md" : "sm", "lg", "block")`)).toEqual([]);
   });
+
+  it("reads only the breakpoints an argument can be, not what it is compared with", () => {
+    // `bp === "lg"` chooses between "sm" and "md"; "lg" is no lower breakpoint here.
+    expect(kinds(`between(bp === "lg" ? "sm" : "md", "lg", "block")`)).toEqual([]);
+  });
+
+  it("does not pair branches that may move together", () => {
+    // `wide` picks both ends at once, so "lg" never meets "md".
+    expect(kinds(`between(wide ? "lg" : "sm", wide ? "2xl" : "md", "block")`)).toEqual([]);
+  });
+
+  it("reports a branch that is empty whatever the other argument is", () => {
+    // One argument with one value: every branch of the other meets it.
+    expect(kinds(`between(c ? "lg" : "sm", "md", "block")`)).toEqual(["empty-range"]);
+    // Both branching: "2xl" is narrower than nothing the other side can be.
+    expect(kinds(`between(c ? "2xl" : "sm", d ? "md" : "lg", "block")`)).toEqual([
+      "empty-range",
+      "empty-range",
+    ]);
+  });
+
+  it("suggests no swap when both ends are the same breakpoint", () => {
+    const [found] = diag(`between("md", "md", "block")`);
+    expect(found?.kind).toBe("empty-range");
+    expect(found?.message).not.toContain("Did you mean");
+  });
 });
 
 describe("a prefix that cannot form a class name", () => {
@@ -136,6 +176,24 @@ describe("a prefix that cannot form a class name", () => {
     expect(kinds(`withPrefix("has-[:checked]", "p-4")`)).toEqual([]);
     expect(kinds(`withPrefix("supports-[display:grid]", "grid")`)).toEqual([]);
     expect(kinds(`on(["dark", "hover"], "p-2")`)).toEqual([]);
+  });
+
+  it("says nothing about a literal the argument is only compared with", () => {
+    // Each of these builds one of its branches; the `" "` or `""` in the condition is
+    // what a value is tested against, never a value.
+    expect(
+      kinds(`data("words", name.trim().includes(" ") ? "many" : "one", "tracking-tight")`),
+    ).toEqual([]);
+    expect(kinds(`aria("label", label.includes(" ") ? "long" : "short", "p-2")`)).toEqual([]);
+    expect(kinds(`withPrefix(v === "" ? "[&>li]" : "[&>p]", "border-b")`)).toEqual([]);
+    expect(kinds(`on(["dark", s === "" ? "hover" : "focus"], "underline")`)).toEqual([]);
+  });
+
+  it("still reports a branch that is spaced or empty", () => {
+    expect(kinds(`data("words", many ? "two words" : "one", "p-2")`)).toEqual(["spaced-prefix"]);
+    expect(kinds(`withPrefix(c ? "" : "[&>li]", "border-b")`)).toEqual(["blank-prefix"]);
+    expect(kinds(`on(["dark", c ? "" : "hover"], "underline")`)).toEqual(["blank-prefix"]);
+    expect(kinds(`data("state", open && "half open", "p-2")`)).toEqual(["spaced-prefix"]);
   });
 });
 
@@ -548,6 +606,33 @@ describe("an ss map handed to a helper that takes a flat class value", () => {
     expect(kinds(`on("hover", { "sr-only": cond, underline: isActive })`)).toEqual([]);
     expect(kinds(`on("hover", { block: a, flex: b })`)).toEqual([]);
   });
+
+  it("says nothing about a class of the project's own in a match() option", () => {
+    // match() adds no prefix, so `active` is Bootstrap's `.active` and `dark` the class
+    // Tailwind's class strategy for dark mode looks for — both of which work.
+    expect(kinds(`match(placement, { header: { active: isActive }, sheet: "block p-2" })`)).toEqual(
+      [],
+    );
+    expect(kinds(`match(theme, { night: { dark: true }, day: "" })`)).toEqual([]);
+    expect(kinds(`match(row, { first: { first: i === 0, last: i === n - 1 } })`)).toEqual([]);
+  });
+
+  it("still reports a match() option whose bucket holds classes", () => {
+    // A class list for the value: the key was meant as a bucket, and `underline` never
+    // reaches the element.
+    const [found] = diag(`match(size, { sm: { hover: "underline" }, lg: "p-8" })`);
+    expect(found?.kind).toBe("bucket-as-dictionary");
+    expect(found?.message).toContain('ss({ hover: "…" })');
+    // There is no prefix to blame, so the other reading is not offered.
+    expect(found?.message).not.toContain("really is your own class name");
+    expect(kinds(`match(size, { sm: { hover: wide ? "p-4" : "p-2" }, lg: "p-8" })`)).toEqual([
+      "bucket-as-dictionary",
+    ]);
+    // A key nobody names a class is a bucket whatever its value is.
+    expect(kinds(`match(size, { sm: { md: dense }, lg: "p-8" })`)).toEqual([
+      "bucket-as-dictionary",
+    ]);
+  });
 });
 
 describe("when a bucket key is also a plausible class name", () => {
@@ -562,12 +647,13 @@ describe("when a bucket key is also a plausible class name", () => {
   });
 
   it("says nothing extra for a key nobody would name a class", () => {
-    // Nobody writes a class called `base`, `2xl` or `group-hover`, so there is only one
-    // reading and a second sentence would be noise on every report.
+    // Nobody writes a class called `base`, `2xl`, `group-hover` or `*`, so there is only
+    // one reading and a second sentence would be noise on every report.
     for (const code of [
       `on("hover", { base: "underline", md: "font-bold" })`,
       `until("md", { "2xl": "hidden" })`,
       `on("hover", { "group-hover": "underline" })`,
+      `on("hover", { "*": "underline" })`,
     ]) {
       const [found] = diag(code);
       expect(found?.kind).toBe("bucket-as-dictionary");
@@ -585,6 +671,15 @@ describe("a bucket the scanner cannot read", () => {
     expect(kinds("ss({ md: `text-${scale}` })")).toEqual(["dynamic-value"]);
     expect(kinds(`ss({ hover: props.className })`)).toEqual(["dynamic-value"]);
     expect(kinds(`responsive("p-4", { md: size })`)).toEqual(["dynamic-value"]);
+  });
+
+  it("reads past a list that is only the condition", () => {
+    // Read as a list from its first bracket, `["sm", "md"].includes(bp)` vouched for the
+    // whole value with its own strings, and `size` in the branch behind it went unread.
+    expect(kinds(`ss({ md: ["sm", "md"].includes(bp) ? size : "p-2" })`)).toEqual([
+      "dynamic-value",
+    ]);
+    expect(kinds(`ss({ md: ["sm", "md"].includes(bp) ? "p-4" : "p-2" })`)).toEqual([]);
   });
 
   it("reports one nested under another prefix, and a base under a prefix", () => {
