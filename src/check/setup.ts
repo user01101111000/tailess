@@ -1,10 +1,12 @@
 /// <reference types="node" />
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { collect } from "../extract/collect.js";
 import { maskLiterals } from "../extract/scan.js";
+import { isTailwindEntry, resolveWithNode } from "../integration/entry.js";
 import { markerProperty } from "../internal/marker.js";
 import { jsonResult } from "./result.js";
 
@@ -539,12 +541,21 @@ export async function stylesheetsIn(cwd: string): Promise<string[]> {
   return (await collect({ roots: [cwd], extensions: ["css"] })).files;
 }
 
+/** A stylesheet that imports a file `tailess emit` wrote, and that file. */
+export interface EmittedList {
+  stylesheet: string;
+  list: string;
+}
+
 /**
- * True when one of `stylesheets` imports a file `tailess emit` wrote. That file carries
- * the list in the CSS itself, before anything compiles it, so it works whatever compiles
- * Tailwind: the route to keep a bundler plugin that runs before PostCSS.
+ * The first of `stylesheets` that imports a file `tailess emit` wrote, with that file, or
+ * `undefined`. That file carries the list in the CSS itself, before anything compiles it,
+ * so it works whatever compiles Tailwind: the route to keep a bundler plugin that runs
+ * before PostCSS, and the route of a build that runs no plugin at all.
  */
-export async function importsEmittedList(stylesheets: readonly string[]): Promise<boolean> {
+export async function emittedList(
+  stylesheets: readonly string[],
+): Promise<EmittedList | undefined> {
   for (const sheet of stylesheets) {
     const css = await readText(sheet);
     if (css === undefined || !css.includes("@import")) continue;
@@ -554,11 +565,328 @@ export async function importsEmittedList(stylesheets: readonly string[]): Promis
       // A URL is never a file `emit` wrote. Anything else is tried beside the stylesheet,
       // which is where a package name fails to be found, too.
       if (/^[a-z][\w+.-]*:/i.test(specifier)) continue;
-      const text = await readText(resolve(dirname(sheet), specifier));
-      if (text?.includes(`${markerProperty}:1`)) return true;
+      const list = resolve(dirname(sheet), specifier);
+      const text = await readText(list);
+      if (text?.includes(`${markerProperty}:1`)) return { stylesheet: sheet, list };
     }
   }
-  return false;
+  return undefined;
+}
+
+/** True when one of `stylesheets` imports a file `tailess emit` wrote: see {@link emittedList}. */
+export async function importsEmittedList(stylesheets: readonly string[]): Promise<boolean> {
+  return (await emittedList(stylesheets)) !== undefined;
+}
+
+/**
+ * The list `tailess emit` wrote, when a Tailwind entry of the package in `cwd` imports one.
+ *
+ * Only an entry counts, as in `check`: a component library's `styles.css` imports its own
+ * list for a consumer's entry to import in turn. And only this package's: at a monorepo
+ * root, one app on the emit route says nothing about the others, which is the question
+ * `doctor` there would have answered for all of them.
+ */
+async function emittedListIn(cwd: string): Promise<EmittedList | undefined> {
+  const entries: string[] = [];
+  for (const sheet of await stylesheetsIn(cwd)) {
+    if (await inNestedPackage(cwd, sheet)) continue;
+    const css = await readText(sheet);
+    if (css === undefined) continue;
+    if (await isTailwindEntry(css, sheet, undefined, undefined, resolveWithNode)) {
+      entries.push(sheet);
+    }
+  }
+  return emittedList(entries);
+}
+
+/**
+ * True when a `package.json` between `file` and `cwd` makes it another package's.
+ *
+ * Compared through `relative`, not as strings: the same folder spelled with the other
+ * separator or a trailing one never equals `cwd`, and the walk would carry on up to the
+ * project's own `package.json` and call its entry another package's.
+ */
+async function inNestedPackage(cwd: string, file: string): Promise<boolean> {
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    const below = relative(cwd, dir);
+    if (below === "" || below.startsWith("..") || isAbsolute(below)) return false;
+    if ((await stat(join(dir, "package.json")).catch(() => undefined))?.isFile()) return true;
+    if (dirname(dir) === dir) return false;
+  }
+}
+
+/** `emitted` with its paths as `doctor` and `init` print them. */
+function emittedBody(emitted: EmittedList, where: (file: string) => string) {
+  return { stylesheet: where(emitted.stylesheet), list: where(emitted.list) };
+}
+
+/**
+ * What `doctor` says about a project on the emit route, which runs no plugin.
+ *
+ * It read none. With no `vite.config` or PostCSS config — Tailwind's own CLI, the route
+ * the README gives it — `doctor` exited 2 and said to run it from the app's directory,
+ * and beside a config that does not call the plugin it exited 1 and said no variant
+ * class had CSS. So did `check --strict`. No project on the route could pass either.
+ */
+function emitNote(emitted: EmittedList, where: (file: string) => string): string {
+  return (
+    `[tailess] ${where(emitted.stylesheet)} imports ${where(emitted.list)}, which ` +
+    "`tailess emit` wrote, so Tailwind reads the class list from that file and no plugin " +
+    "has to hand it over. It holds what the last `tailess emit` found: run it in the " +
+    "script that builds your CSS, and with --watch beside the dev server."
+  );
+}
+
+/** A build tool's config `doctor` reads where there is no Vite or PostCSS config. */
+interface BundlerConfig {
+  /** What `--json` calls it. */
+  host: "webpack" | "rspack" | "rsbuild" | "next";
+  /** What a sentence calls it. */
+  tool: string;
+  /** Where it lists PostCSS plugins, for a sentence. Next.js lists none of its own. */
+  lists: string;
+  file: string;
+  source: string;
+}
+
+/** Those configs, in the order they are looked for. */
+const bundlers: Array<Omit<BundlerConfig, "file" | "source"> & { stem: string }> = [
+  {
+    host: "webpack",
+    tool: "webpack",
+    lists: "the postcssOptions.plugins of its postcss-loader",
+    stem: "webpack.config",
+  },
+  {
+    host: "rspack",
+    tool: "Rspack",
+    lists: "the postcssOptions.plugins of its postcss-loader",
+    stem: "rspack.config",
+  },
+  { host: "rsbuild", tool: "Rsbuild", lists: "tools.postcss", stem: "rsbuild.config" },
+  { host: "next", tool: "Next.js", lists: "", stem: "next.config" },
+];
+
+/**
+ * The webpack, Rspack, Rsbuild or Next.js config in `cwd`, for a project with no Vite or
+ * PostCSS config. The first three can list PostCSS plugins themselves — postcss-loader's
+ * options, Rsbuild's `tools.postcss` — and Next.js reads them from a `postcss.config`
+ * alone, so without one it runs no `tailess/postcss` at all.
+ *
+ * `doctor` read none of them. Every such project, wired or not, was told there was no
+ * config here and to run `doctor` from the directory that holds it — where it was run.
+ */
+async function bundlerConfig(cwd: string): Promise<BundlerConfig | undefined> {
+  const present = new Set(await readdir(cwd).catch(() => [] as string[]));
+  for (const { stem, ...bundler } of bundlers) {
+    const name = ["ts", "mts", "cts", "js", "mjs", "cjs"]
+      .map((ext) => `${stem}.${ext}`)
+      .find((file) => present.has(file));
+    if (name === undefined) continue;
+    const file = join(cwd, name);
+    return { ...bundler, file, source: (await readText(file)) ?? "" };
+  }
+  return undefined;
+}
+
+/** What `doctor` says about a {@link BundlerConfig}. */
+interface BundlerVerdict {
+  code: 0 | 1;
+  message: string;
+  /** The lines to add by hand. */
+  edit?: string;
+  /** Said ahead of the verdict, and leaves its exit code alone. */
+  note?: string;
+  body: Record<string, unknown>;
+}
+
+/** The lines that put the list `tailess emit` writes beside Tailwind. */
+const emitEdit =
+  '  @import "tailwindcss";\n  @import "./tailess.css";\n\n' +
+  "with the file written by `npx tailess emit --content src --out src/tailess.css`, in the " +
+  "script that builds your CSS.";
+
+/**
+ * The PostCSS config a build finds above `cwd`, or `undefined`.
+ *
+ * postcss-loader searches up from the stylesheet to the home directory, Rsbuild up to the
+ * workspace root, and Next.js to the file system's: a monorepo keeps one config at its
+ * root, and every app's build runs it. Read only beside a bundler's config, when the
+ * project has none of its own.
+ */
+async function parentPostcss(cwd: string): Promise<PostcssHost | undefined> {
+  const home = resolve(homedir());
+  for (let dir = dirname(resolve(cwd)); dir !== home; dir = dirname(dir)) {
+    if (dirname(dir) === dir) return undefined;
+    const found = await findPostcss(dir, new Set(await readdir(dir).catch(() => [])));
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/**
+ * How a {@link BundlerConfig} runs `tailess/postcss`, read the way a PostCSS config is:
+ * ahead of `@tailwindcss/postcss`, after it, not at all, or through a local module this
+ * could not read.
+ *
+ * `parent` is a PostCSS config the build finds above the project. Its plugins run first,
+ * ahead of any the bundler's config lists itself, so it decides unless it leaves Tailwind
+ * to those: without reading it, an app in a monorepo wired at the root was told that
+ * nothing here runs the plugin.
+ */
+async function bundlerVerdict(
+  config: BundlerConfig,
+  where: (file: string) => string,
+  parent?: PostcssHost,
+): Promise<BundlerVerdict> {
+  const file = where(config.file);
+  const own = { host: config.host, file };
+  const host: PostcssHost = { kind: "postcss", file: config.file, source: config.source };
+  // Next.js lists no PostCSS plugins of its own: only a postcss.config gives it any.
+  const reading = config.host === "next" ? undefined : await readAs(host, "postcss");
+  // A loader that compiles Tailwind itself runs where the config's loader order puts it,
+  // which only what the build wrote settles.
+  const compiler = ["@tailwindcss/webpack", "@rsbuild/plugin-tailwindcss"].find((name) =>
+    reading?.sources.some((source) => mentions(source, name)),
+  );
+  const compiles = compiler ? { compiles: compiler } : {};
+  const loader = compiler
+    ? `[tailess] note: ${file} also loads ${compiler}, which compiles Tailwind itself: if ` +
+      'it runs before postcss-loader, "tailess/postcss" is handed finished CSS and no ' +
+      "variant class has a rule. `npx tailess check --dist` settles it from what the " +
+      "build wrote."
+    : undefined;
+
+  if (parent) {
+    const above = await readAs(parent, "postcss");
+    const at = where(parent.file);
+    const found = `${at}, the PostCSS config ${config.tool} finds above this directory,`;
+    const through = { through: at };
+    if (above.state === "wired") {
+      return {
+        code: 0,
+        message: `[tailess] ${found} lists "tailess/postcss". Nothing to do.`,
+        ...(loader ? { note: loader } : {}),
+        body: { ...own, wired: true, ...through, ...compiles },
+      };
+    }
+    if (above.state === "unknown") {
+      return {
+        code: 0,
+        message:
+          `[tailess] ${found} does not list "tailess/postcss" itself, and imports ` +
+          `${above.unread}, which doctor could not read. If that adds it, nothing is wrong; ` +
+          "if it does not, no variant class on the page has CSS behind it:",
+        edit: handEdit(parent),
+        body: { ...own, wired: null, unread: above.unread, ...through },
+      };
+    }
+    if (above.state === "misordered") {
+      return {
+        code: 1,
+        message:
+          `[tailess] ${found} lists "tailess/postcss" after "@tailwindcss/postcss", so ` +
+          "Tailwind reads the candidate list before tailess has written it and no variant " +
+          "class on the page has CSS behind it. Move it first:",
+        edit: handEdit(parent),
+        body: { ...own, wired: false, order: "tailwind-first", ...through },
+      };
+    }
+    // Tailwind compiled there runs ahead of anything listed here, and Next.js reads no
+    // other list: either way, that file is the one to add it to. Otherwise the list here
+    // decides, after whatever that file runs.
+    const tailwind = above.sources.some((source) => mentions(source, "@tailwindcss/postcss"));
+    if (reading === undefined || tailwind) {
+      return {
+        code: 1,
+        message:
+          `[tailess] ${found} does not list "tailess/postcss", so no variant class on the ` +
+          "page has CSS behind it — and nothing else reports that: the build succeeds and the " +
+          `class attributes are correct. Add it to ${at}, ahead of "@tailwindcss/postcss":`,
+        edit: handEdit(parent),
+        body: { ...own, wired: false, ...through },
+      };
+    }
+  }
+
+  if (reading === undefined) {
+    const pkg = await readPackage(dirname(config.file));
+    const installed = [...keysOf(pkg.dependencies), ...keysOf(pkg.devDependencies)].includes(
+      "@tailwindcss/postcss",
+    );
+    return {
+      code: 1,
+      message:
+        `[tailess] ${file} is here but no postcss.config, and that is the only place Next.js ` +
+        'reads PostCSS plugins from: "tailess/postcss" never runs, and no variant class on ' +
+        "the page has CSS behind it. Create postcss.config.mjs" +
+        (installed ? ":" : " (`npm install -D @tailwindcss/postcss` first):"),
+      edit:
+        '  export default {\n    plugins: {\n      "tailess/postcss": {},\n' +
+        '      "@tailwindcss/postcss": {},\n    },\n  };',
+      body: { ...own, wired: false },
+    };
+  }
+
+  const via = reading.via ? { via: where(reading.via) } : {};
+  if (reading.state === "wired") {
+    const tailwind = loader ? undefined : tailwindNote(host, reading, where);
+    const note = loader ?? tailwind;
+    return {
+      code: 0,
+      message:
+        `[tailess] ${file} lists "tailess/postcss" among its PostCSS plugins` +
+        (reading.via ? ` through ${where(reading.via)}` : "") +
+        ". Nothing to do.",
+      ...(note ? { note } : {}),
+      body: { ...own, wired: true, ...via, ...compiles, ...(tailwind ? { tailwind: false } : {}) },
+    };
+  }
+  if (reading.state === "unknown") {
+    return {
+      code: 0,
+      message:
+        `[tailess] ${file} does not list "tailess/postcss" itself, and imports ` +
+        `${reading.unread}, which doctor could not read. If that adds it, nothing is wrong; ` +
+        "if it does not, no variant class on the page has CSS behind it:",
+      edit: handEdit(host),
+      body: { ...own, wired: null, unread: reading.unread, ...compiles },
+    };
+  }
+  if (reading.state === "misordered") {
+    return {
+      code: 1,
+      message:
+        `[tailess] ${where(reading.via ?? config.file)} lists "tailess/postcss" after ` +
+        '"@tailwindcss/postcss", so Tailwind reads the candidate list before tailess has ' +
+        "written it and no variant class on the page has CSS behind it. Move it first:",
+      edit: handEdit(host),
+      body: { ...own, wired: false, ...via, order: "tailwind-first" },
+    };
+  }
+  const unseen =
+    "no variant class on the page has CSS behind it — and nothing else reports that: the " +
+    "build succeeds and the class attributes are correct.";
+  if (compiler) {
+    return {
+      code: 1,
+      message:
+        `[tailess] ${file} compiles Tailwind with ${compiler} and runs no "tailess/postcss", ` +
+        `so ${unseen} @import the stylesheet \`tailess emit\` writes, which works whatever ` +
+        "compiles Tailwind and in whatever order:",
+      edit: emitEdit,
+      body: { ...own, wired: false, ...compiles },
+    };
+  }
+  return {
+    code: 1,
+    message:
+      `[tailess] ${file} does not list "tailess/postcss" among its PostCSS plugins, and no ` +
+      `postcss.config does, so ${unseen} Add it ahead of "@tailwindcss/postcss", in ` +
+      `${config.lists}:`,
+    edit: handEdit(host),
+    body: { ...own, wired: false },
+  };
 }
 
 /** What `doctor` and `init` say about a {@link TailwindFirst}, and answer under `--json`. */
@@ -570,18 +898,17 @@ interface FirstVerdict {
 
 /**
  * The verdict on a bundler plugin in `cwd` that compiles Tailwind before PostCSS runs, or
- * `undefined` when there is none — or when a stylesheet imports what `tailess emit`
- * writes, which works beside it.
+ * `undefined` when there is none — or when a Tailwind entry imports what `tailess emit`
+ * writes, which works beside it. `emitted` finds that out once, for both commands.
  */
 async function tailwindFirstVerdict(
   cwd: string,
   host: Host,
   where: (file: string) => string,
+  emitted: () => Promise<EmittedList | undefined>,
 ): Promise<FirstVerdict | undefined> {
   const first = await tailwindFirst(cwd);
-  if (first === undefined || (await importsEmittedList(await stylesheetsIn(cwd)))) {
-    return undefined;
-  }
+  if (first === undefined || (await emitted()) !== undefined) return undefined;
   const postcss = host.kind === "postcss" ? host : host.kind === "vite" ? host.postcss : undefined;
   const wired = postcss !== undefined && (await readAs(postcss, "postcss")).state === "wired";
   const pkg = await readPackage(cwd);
@@ -1059,10 +1386,16 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
     if (json) console.log(jsonResult("doctor", code, body));
     return code;
   };
+  // Read once, and only when the answer turns on it: it reads every stylesheet here.
+  let found: Promise<EmittedList | undefined> | undefined;
+  const emitted = () => {
+    found ??= emittedListIn(cwd);
+    return found;
+  };
 
   // Before the PostCSS config is read as wiring: a plugin that compiles Tailwind ahead of
   // PostCSS makes a correct config there irrelevant, and has no PostCSS config to find.
-  const first = await tailwindFirstVerdict(cwd, host, where);
+  const first = await tailwindFirstVerdict(cwd, host, where, emitted);
   if (first) {
     say(first.message, true);
     say(`\n${first.edit}`, true);
@@ -1070,10 +1403,25 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
   }
 
   if (host.kind === "unknown") {
+    const list = await emitted();
+    if (list) {
+      say(emitNote(list, where));
+      return done(0, { wired: false, emitted: emittedBody(list, where) });
+    }
+    const bundler = await bundlerConfig(cwd);
+    if (bundler) {
+      const verdict = await bundlerVerdict(bundler, where, await parentPostcss(cwd));
+      if (verdict.note) say(verdict.note, true);
+      say(verdict.message, verdict.code !== 0 || verdict.edit !== undefined);
+      if (verdict.edit) say(`\n${verdict.edit}`, true);
+      return done(verdict.code, verdict.body);
+    }
     say(
-      "[tailess] no vite.config or postcss.config here, so there is nothing to wire the " +
-        "plugin into. Run this from the directory that holds your build config — in a " +
-        "monorepo that is the app, not the root.",
+      "[tailess] no build config here that doctor reads — a vite.config, a postcss.config, " +
+        "or a webpack, Rspack, Rsbuild or Next.js config — so there is nothing to wire the " +
+        "plugin into. Run this from the directory that holds yours: in a monorepo that is " +
+        "the app, not the root. A build that runs no plugin, such as Tailwind's CLI, gets " +
+        "the class list from the stylesheet `tailess emit` writes, imported beside Tailwind.",
       true,
     );
     return done(2, { error: "no-config" });
@@ -1081,6 +1429,21 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
 
   const reading = await readWiring(host);
   const { state } = reading;
+  // The list in the stylesheet reaches Tailwind whatever the config does, so a config
+  // without the plugin is no failure — and a Vite one compiling with `@tailwindcss/vite`
+  // is the route working as written.
+  if (state !== "wired" && state !== "postcss") {
+    const list = await emitted();
+    if (list) {
+      say(emitNote(list, where));
+      return done(0, {
+        host: host.kind,
+        file: where(host.file),
+        wired: false,
+        emitted: emittedBody(list, where),
+      });
+    }
+  }
   const tailwind = tailwindNote(host, reading, where);
   if (tailwind) say(tailwind, true);
   const extra = tailwind ? { tailwind: false } : {};
@@ -1439,10 +1802,25 @@ export async function runInit(cwd: string, write: boolean, json = false): Promis
     if (json) console.log(jsonResult("init", code, body));
     return code;
   };
+  let found: Promise<EmittedList | undefined> | undefined;
+  const emitted = () => {
+    found ??= emittedListIn(cwd);
+    return found;
+  };
+  // What `doctor` passes, `init` has nothing to add to: a plugin written beside the list
+  // `tailess emit` keeps would be an edit to a working build.
+  const onEmitRoute = (list: EmittedList, body: Record<string, unknown> = {}) => {
+    say(
+      `[tailess] ${where(list.stylesheet)} imports ${where(list.list)}, which \`tailess ` +
+        "emit` wrote, so Tailwind gets the class list from that file and there is no plugin " +
+        "to add. Nothing was written. To use the plugin instead, remove that @import first.",
+    );
+    return done(0, { ...body, wired: false, written: false, emitted: emittedBody(list, where) });
+  };
 
   // "tailess/postcss" would be written, or found, where it can never run first. The edit
   // that fixes it removes a plugin from the bundler's config, which init leaves to a person.
-  const first = await tailwindFirstVerdict(cwd, host, where);
+  const first = await tailwindFirstVerdict(cwd, host, where, emitted);
   if (first) {
     say(first.message, true);
     say(`\n${first.edit}`, true);
@@ -1450,6 +1828,26 @@ export async function runInit(cwd: string, write: boolean, json = false): Promis
   }
 
   if (host.kind === "unknown") {
+    const list = await emitted();
+    if (list) return onEmitRoute(list);
+    const bundler = await bundlerConfig(cwd);
+    const parent = bundler ? await parentPostcss(cwd) : undefined;
+    // A bundler's config, and a PostCSS config above this directory, are read and left
+    // alone: `doctor` prints the line. Next.js without either asks for a file, below.
+    if (bundler && (bundler.host !== "next" || parent)) {
+      const verdict = await bundlerVerdict(bundler, where, parent);
+      if (verdict.code === 0 && verdict.edit === undefined) {
+        say(verdict.message);
+        return done(0, { ...verdict.body, written: false });
+      }
+      const file = where(parent && bundler.host === "next" ? parent.file : bundler.file);
+      say(
+        `[tailess] ${file} is not a file init edits from here, so nothing was written. ` +
+          "`npx tailess doctor` says what it needs.",
+        true,
+      );
+      return done(2, { error: "not-editable", host: bundler.host, file });
+    }
     say(
       "[tailess] no vite.config or postcss.config here. Create the one your build uses " +
         "first — there is nothing to add the plugin to.",
@@ -1464,6 +1862,10 @@ export async function runInit(cwd: string, write: boolean, json = false): Promis
     const via = reading.via ? ` through ${where(reading.via)}` : "";
     say(`[tailess] ${where(host.file)} already calls the plugin${via}. Nothing to do.`);
     return done(0, { file: where(host.file), wired: true, written: false });
+  }
+  if (state !== "postcss") {
+    const list = await emitted();
+    if (list) return onEmitRoute(list, { file: where(host.file) });
   }
   // Every build has its classes, and the Vite config may call `tailess()` through the
   // module it imports: a second call is not an edit to make on a guess.

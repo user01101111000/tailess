@@ -140,12 +140,28 @@ function skipTemplate(code: string, i: number, nesting = 0): number {
     if (c === "$" && code[i + 1] === "{") {
       i += 2;
       let depth = 1;
+      // The last code character, for telling a regular expression from a division.
+      let last = i - 1;
       while (i < code.length && depth > 0) {
         const d = code[i];
         if (d === "'" || d === '"') {
           const end = skipString(code, i, d);
           if (end !== -1) {
+            last = end - 1;
             i = end;
+            continue;
+          }
+        } else if (d === "/") {
+          // A comment or a regular expression can hold a `}`, which is not this one's.
+          const end = skipComment(code, i);
+          if (end !== i) {
+            i = end;
+            continue;
+          }
+          const close = regexEnd(code, i, last);
+          if (close !== -1) {
+            last = close - 1;
+            i = close;
             continue;
           }
         } else if (d === "`") {
@@ -157,10 +173,12 @@ function skipTemplate(code: string, i: number, nesting = 0): number {
           // over-approximation this module already accepts everywhere else. Real code
           // nests three or four deep.
           i = nesting < maxTemplateNesting ? skipTemplate(code, i, nesting + 1) : i + 1;
+          last = i - 1;
           continue;
         }
         if (d === "{") depth += 1;
         else if (d === "}") depth -= 1;
+        if (!isSpace(d as string)) last = i;
         i += 1;
       }
       continue;
@@ -186,6 +204,102 @@ function skipComment(code: string, i: number): number {
     return Math.min(i + 2, code.length);
   }
   return i;
+}
+
+/** Whitespace, which neither ends a value nor starts one. */
+function isSpace(c: string): boolean {
+  return c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "\v";
+}
+
+/** A character a name can end in: `größe` as well as `size`, and digits. */
+const nameChar = /[\p{ID_Continue}$‌‍]/u;
+
+/** The words a `/` starts a regular expression after: `return /x/.test(s)`. */
+const regexKeywords = new Set([
+  "await",
+  "case",
+  "delete",
+  "do",
+  "else",
+  "in",
+  "instanceof",
+  "new",
+  "of",
+  "return",
+  "throw",
+  "typeof",
+  "void",
+  "yield",
+]);
+
+/**
+ * True when a `/` after the code character at `last` starts a regular expression rather
+ * than dividing. `last` is -1 when no code comes before it.
+ *
+ * A division follows a value: a name, a number, a closing bracket, a literal, `i++`.
+ * Anything else expects a value, and a `/` there starts one: an operator, an opening
+ * bracket, a comma, `=>`, or a word such as `return`. That is how JavaScript itself tells
+ * them apart, except after `)` and `}`, which end a statement as well as a value:
+ * `if (ok) /x/.test(s)` is still read as a division.
+ *
+ * A `<` or a bare `>` is read as markup. `</div>` and JSX text after a tag stay text.
+ */
+function regexAfter(text: string, last: number): boolean {
+  if (last < 0) return true;
+  const c = text[last] as string;
+  if (nameChar.test(c)) {
+    let start = last;
+    while (start > 0 && nameChar.test(text[start - 1] as string)) start -= 1;
+    // `x.return / 2` divides a property that shares a keyword's name.
+    return text[start - 1] !== "." && regexKeywords.has(text.slice(start, last + 1));
+  }
+  if (c === ">") return text[last - 1] === "=";
+  if ((c === "+" || c === "-") && text[last - 1] === c) return false;
+  return !")]}'\"`.<".includes(c);
+}
+
+/**
+ * Skip the regular expression starting at `i`, flags included. Returns the index past
+ * it, or -1 when it does not close on its line: a regular expression, like a string,
+ * cannot span a line break, so that `/` was something else. A `/` inside a character
+ * class does not close it.
+ */
+function skipRegex(code: string, i: number): number {
+  // `//` and `/*` open comments, which every caller has tried first.
+  if (code[i + 1] === "/" || code[i + 1] === "*") return -1;
+  let inClass = false;
+  for (let j = i + 1; j < code.length; j += 1) {
+    const c = code[j];
+    if (c === "\n" || c === "\r") return -1;
+    if (c === "\\") {
+      j += 1;
+      if (code[j] === "\n" || code[j] === "\r") return -1;
+    } else if (inClass) {
+      if (c === "]") inClass = false;
+    } else if (c === "[") {
+      inClass = true;
+    } else if (c === "/") {
+      let end = j + 1;
+      while (end < code.length && /[a-z]/i.test(code[end] as string)) end += 1;
+      return end;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Where the regular expression starting at `i` ends, or -1 when no regular expression
+ * starts there. `last` is the last code character before `i`, as {@link regexAfter} takes
+ * it.
+ *
+ * A regular expression is skipped like a string, and for the same reason. Read as code,
+ * `/"/` opened a string that ran to the next quote and `/\/\//` opened a comment that ran
+ * to the end of the line. Either one, in a bucket's condition, took the rest of the call
+ * with it, and `ss({ md: /"/.test(s) ? "p-1" : "p-2" })` enumerated `md:,` and `md:?` in
+ * place of both classes while `check --strict` passed.
+ */
+function regexEnd(code: string, i: number, last: number): number {
+  return code[i] === "/" && regexAfter(code, last) ? skipRegex(code, i) : -1;
 }
 
 /**
@@ -252,6 +366,10 @@ export function namespaceNames(masked: string): Set<string> {
  * blind the callers to the thing they are looking for. `alsoStrings` blanks them too, for
  * the one caller that wants the *expression* around them: the `nth` sweep reads bare
  * numbers as positions and must not read the digits inside `"3n+1"` as one.
+ *
+ * A regular expression's body is blanked either way, between its slashes. It is neither
+ * code nor a specifier, and read as code its `?` was a ternary and its `merge:` a key of
+ * the `configure()` call it sat in.
  */
 export function maskLiterals(code: string, alsoStrings = false): string {
   const out = code.split("");
@@ -262,21 +380,26 @@ export function maskLiterals(code: string, alsoStrings = false): string {
   };
 
   let i = 0;
+  // The last code character, for telling a regular expression from a division.
+  let last = -1;
   while (i < code.length) {
     const c = code[i];
     if (c === "'" || c === '"') {
       const end = skipString(code, i, c);
       if (end === -1) {
+        last = i;
         i += 1;
         continue;
       }
       if (alsoStrings) blank(i + 1, end - 1);
+      last = end - 1;
       i = end;
       continue;
     }
     if (c === "`") {
       const end = skipTemplate(code, i);
       blank(i + 1, end - 1);
+      last = end - 1;
       i = end;
       continue;
     }
@@ -287,7 +410,15 @@ export function maskLiterals(code: string, alsoStrings = false): string {
         i = end;
         continue;
       }
+      const close = regexEnd(code, i, last);
+      if (close !== -1) {
+        blank(i + 1, code.lastIndexOf("/", close - 1));
+        last = close - 1;
+        i = close;
+        continue;
+      }
     }
+    if (!isSpace(c as string)) last = i;
     i += 1;
   }
   return out.join("");
@@ -324,20 +455,35 @@ export function inertCode(code: string, file?: string): Uint8Array {
     }
   }
   let i = 0;
+  // The last code character, for telling a regular expression from a division. A
+  // regular expression is code, so it stays unflagged; it is skipped so that the `//` in
+  // `/^https?:\/\//` cannot flag the rest of its line, and the calls on it, as a comment.
+  let last = -1;
   while (i < code.length) {
-    const c = code[i];
+    const c = code[i] as string;
     if (out[i] === 1) i += 1;
     else if (c === "'" || c === '"') {
       const end = skipString(code, i, c);
+      last = end === -1 ? i : end - 1;
       i = end === -1 ? i + 1 : end;
-    } else if (c === "`" && !markdown) i = skipTemplate(code, i);
-    else {
+    } else if (c === "`" && !markdown) {
+      i = skipTemplate(code, i);
+      last = i - 1;
+    } else {
       const end = c === "/" ? skipComment(code, i) : i;
-      if (end === i) i += 1;
-      else {
+      if (end !== i) {
         out.fill(1, i, end);
         i = end;
+        continue;
       }
+      const close = regexEnd(code, i, last);
+      if (close !== -1) {
+        last = close - 1;
+        i = close;
+        continue;
+      }
+      if (!isSpace(c)) last = i;
+      i += 1;
     }
   }
   return out;
@@ -366,21 +512,31 @@ function readParen(code: string, open: number, recipe = false): string {
   const limit = Math.min(code.length, capped);
   let i = start;
   let depth = 1;
+  // The last code character, for telling a regular expression from a division.
+  let last = open;
   while (i < limit) {
-    const c = code[i];
+    const c = code[i] as string;
     if (c === "'" || c === '"') {
       const end = skipString(code, i, c);
       if (end !== -1) {
+        last = end - 1;
         i = end;
         continue;
       }
     } else if (c === "`") {
       i = skipTemplate(code, i);
+      last = i - 1;
       continue;
     } else {
       const j = skipComment(code, i);
       if (j !== i) {
         i = j;
+        continue;
+      }
+      const end = regexEnd(code, i, last);
+      if (end !== -1) {
+        last = end - 1;
+        i = end;
         continue;
       }
     }
@@ -389,6 +545,7 @@ function readParen(code: string, open: number, recipe = false): string {
       depth -= 1;
       if (depth === 0) return code.slice(start, i);
     }
+    if (!isSpace(c)) last = i;
     i += 1;
   }
   // `>=`, not `===`: a template skipped as a whole can jump past the cap, and an
@@ -406,17 +563,21 @@ export function splitArgs(text: string): string[] {
   let start = 0;
   let i = 0;
   let sawContent = false;
+  // The last code character, for telling a regular expression from a division.
+  let last = -1;
   while (i < text.length) {
-    const c = text[i];
+    const c = text[i] as string;
     if (c === "'" || c === '"') {
       const end = skipString(text, i, c);
       if (end !== -1) {
+        last = end - 1;
         i = end;
         sawContent = true;
         continue;
       }
     } else if (c === "`") {
       i = skipTemplate(text, i);
+      last = i - 1;
       sawContent = true;
       continue;
     } else {
@@ -425,20 +586,31 @@ export function splitArgs(text: string): string[] {
         i = j;
         continue;
       }
+      const end = regexEnd(text, i, last);
+      if (end !== -1) {
+        last = end - 1;
+        i = end;
+        sawContent = true;
+        continue;
+      }
     }
     if (c === "(" || c === "[" || c === "{") depth += 1;
     else if (c === ")" || c === "]" || c === "}") depth -= 1;
     else if (c === "," && depth === 0) {
       args.push(text.slice(start, i).trim());
       start = i + 1;
+      last = i;
       i += 1;
       continue;
     }
-    if (c !== " " && c !== "\t" && c !== "\n" && c !== "\r") sawContent = true;
+    if (!isSpace(c)) {
+      sawContent = true;
+      last = i;
+    }
     i += 1;
   }
-  const last = text.slice(start).trim();
-  if (last !== "" || (sawContent && args.length > 0)) args.push(last);
+  const tail = text.slice(start).trim();
+  if (tail !== "" || (sawContent && args.length > 0)) args.push(tail);
   return args;
 }
 
@@ -465,16 +637,20 @@ export function argCount(args: readonly string[]): number {
 export function extractStrings(text: string): string[] {
   const out: string[] = [];
   let i = 0;
+  // The last code character, for telling a regular expression from a division.
+  let last = -1;
   while (i < text.length) {
-    const c = text[i];
+    const c = text[i] as string;
     if (c === "'" || c === '"') {
       const end = skipString(text, i, c);
       // Unterminated on its line: an apostrophe in prose, not a literal.
       if (end === -1) {
+        last = i;
         i += 1;
         continue;
       }
       out.push(unescapeString(text.slice(i + 1, end - 1)));
+      last = end - 1;
       i = end;
       continue;
     }
@@ -482,6 +658,7 @@ export function extractStrings(text: string): string[] {
       const end = skipTemplate(text, i);
       const inner = text.slice(i + 1, end - 1);
       if (!inner.includes("${")) out.push(unescapeString(inner));
+      last = end - 1;
       i = end;
       continue;
     }
@@ -490,6 +667,14 @@ export function extractStrings(text: string): string[] {
       i = j;
       continue;
     }
+    // A regular expression holds no class, and its quotes open no string.
+    const end = regexEnd(text, i, last);
+    if (end !== -1) {
+      last = end - 1;
+      i = end;
+      continue;
+    }
+    if (!isSpace(c)) last = i;
     i += 1;
   }
   return out;
@@ -577,16 +762,20 @@ export function parseObject(text: string): Array<{ key: string; value: string }>
 function topLevelColon(entry: string): number {
   let depth = 0;
   let i = 0;
+  // The last code character, for telling a regular expression from a division.
+  let last = -1;
   while (i < entry.length) {
-    const c = entry[i];
+    const c = entry[i] as string;
     if (c === "'" || c === '"') {
       const end = skipString(entry, i, c);
       if (end !== -1) {
+        last = end - 1;
         i = end;
         continue;
       }
     } else if (c === "`") {
       i = skipTemplate(entry, i);
+      last = i - 1;
       continue;
     } else {
       // A `:` inside a comment must not be mistaken for the key separator.
@@ -595,10 +784,17 @@ function topLevelColon(entry: string): number {
         i = j;
         continue;
       }
+      const end = regexEnd(entry, i, last);
+      if (end !== -1) {
+        last = end - 1;
+        i = end;
+        continue;
+      }
     }
     if (c === "(" || c === "[" || c === "{") depth += 1;
     else if (c === ")" || c === "]" || c === "}") depth -= 1;
     else if (c === ":" && depth === 0) return i;
+    if (!isSpace(c)) last = i;
     i += 1;
   }
   return -1;
@@ -626,21 +822,31 @@ function normalizeKey(raw: string): string | null {
 function matchBrace(text: string, open: number): number {
   let i = open + 1;
   let depth = 1;
+  // The last code character, for telling a regular expression from a division.
+  let last = open;
   while (i < text.length) {
-    const c = text[i];
+    const c = text[i] as string;
     if (c === "'" || c === '"') {
       const end = skipString(text, i, c);
       if (end !== -1) {
+        last = end - 1;
         i = end;
         continue;
       }
     } else if (c === "`") {
       i = skipTemplate(text, i);
+      last = i - 1;
       continue;
     } else {
       const j = skipComment(text, i);
       if (j !== i) {
         i = j;
+        continue;
+      }
+      const end = regexEnd(text, i, last);
+      if (end !== -1) {
+        last = end - 1;
+        i = end;
         continue;
       }
     }
@@ -649,6 +855,7 @@ function matchBrace(text: string, open: number): number {
       depth -= 1;
       if (depth === 0) return i + 1;
     }
+    if (!isSpace(c)) last = i;
     i += 1;
   }
   return text.length;
@@ -685,21 +892,31 @@ export function objectLiterals(text: string): string[] {
   let calls = 0;
   let brackets = 0;
   let i = 0;
+  // The last code character, for telling a regular expression from a division.
+  let last = -1;
   while (i < text.length) {
-    const c = text[i];
+    const c = text[i] as string;
     if (c === "'" || c === '"') {
       const end = skipString(text, i, c);
       if (end !== -1) {
+        last = end - 1;
         i = end;
         continue;
       }
     } else if (c === "`") {
       i = skipTemplate(text, i);
+      last = i - 1;
       continue;
     } else {
       const j = skipComment(text, i);
       if (j !== i) {
         i = j;
+        continue;
+      }
+      const end = regexEnd(text, i, last);
+      if (end !== -1) {
+        last = end - 1;
+        i = end;
         continue;
       }
     }
@@ -719,9 +936,11 @@ export function objectLiterals(text: string): string[] {
       // put `primary:bg-blue-600` in the candidate list for `check` to fail. The values
       // are string literals, which the sweep over this text already reads.
       if (!lookupFollows(text, end)) out.push(text.slice(i, end));
+      last = end - 1;
       i = end;
       continue;
     }
+    if (!isSpace(c)) last = i;
     i += 1;
   }
   return out;
@@ -777,21 +996,31 @@ export function dictionaryKeys(text: string, bare: boolean, shorthand = true): s
   let regions = 0;
   let foreign = 0;
   let i = 0;
+  // The last code character, for telling a regular expression from a division.
+  let last = -1;
   while (i < text.length) {
-    const c = text[i];
+    const c = text[i] as string;
     if (c === "'" || c === '"') {
       const end = skipString(text, i, c);
       if (end !== -1) {
+        last = end - 1;
         i = end;
         continue;
       }
     } else if (c === "`") {
       i = skipTemplate(text, i);
+      last = i - 1;
       continue;
     } else {
       const j = skipComment(text, i);
       if (j !== i) {
         i = j;
+        continue;
+      }
+      const end = regexEnd(text, i, last);
+      if (end !== -1) {
+        last = end - 1;
+        i = end;
         continue;
       }
     }
@@ -802,6 +1031,7 @@ export function dictionaryKeys(text: string, bare: boolean, shorthand = true): s
       // dictionary whose keys become classes.
       const dictionary = foreign === 0 && (regions > 0 || bare) && !lookupFollows(text, end);
       if (dictionary) collectKeys(text.slice(i, end), out, shorthand);
+      last = end - 1;
       i = end;
       continue;
     }
@@ -825,6 +1055,7 @@ export function dictionaryKeys(text: string, bare: boolean, shorthand = true): s
       if (frame === "region") regions -= 1;
       else if (frame === "foreign") foreign -= 1;
     }
+    if (!isSpace(c)) last = i;
     i += 1;
   }
   return out;
@@ -920,16 +1151,20 @@ export function isArrayLiteral(text: string): boolean {
 export function arrayLiterals(text: string): string[] {
   const out: string[] = [];
   let i = 0;
+  // The last code character, for telling a regular expression from a division.
+  let last = -1;
   while (i < text.length) {
-    const c = text[i];
+    const c = text[i] as string;
     if (c === "'" || c === '"') {
       const end = skipString(text, i, c);
       if (end !== -1) {
+        last = end - 1;
         i = end;
         continue;
       }
     } else if (c === "`") {
       i = skipTemplate(text, i);
+      last = i - 1;
       continue;
     } else {
       const j = skipComment(text, i);
@@ -937,13 +1172,21 @@ export function arrayLiterals(text: string): string[] {
         i = j;
         continue;
       }
+      const end = regexEnd(text, i, last);
+      if (end !== -1) {
+        last = end - 1;
+        i = end;
+        continue;
+      }
     }
     if (c === "[") {
       const end = matchBrace(text, i);
       out.push(text.slice(i, end));
+      last = end - 1;
       i = end;
       continue;
     }
+    if (!isSpace(c)) last = i;
     i += 1;
   }
   return out;

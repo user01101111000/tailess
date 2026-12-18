@@ -237,9 +237,21 @@ Next.js app, which reads nothing but its `postcss.config` — is left alone. `in
 prints the line to add instead. A Vite config it cannot edit, with Tailwind from a
 `postcss.config`, gets `tailess/postcss` added there, and the Vite line printed.
 
+With no Vite or PostCSS config, `doctor` reads a `webpack.config`, `rspack.config` or
+`rsbuild.config` instead, which can hand postcss-loader its plugins inline (Rsbuild's
+`tools.postcss`), and asks the same of them: `tailess/postcss` listed, and ahead of
+`@tailwindcss/postcss`. A PostCSS config in a folder above counts too, as these builds find
+it there — a monorepo's root — and its plugins run first. A `next.config` with no
+`postcss.config` here or above fails, since that is the only place Next.js reads PostCSS
+plugins from. `init` reads those configs and edits none of them; `doctor` prints the line.
+
 An `rsbuild.config` that calls `pluginTailwindcss()` fails both, whatever its
 `postcss.config` says, or with none at all: that plugin compiles Tailwind before PostCSS
 runs. `init` leaves it to you to remove — see [Other PostCSS setups](#other-postcss-setups).
+
+A project whose Tailwind entry `@import`s the list
+[`tailess emit`](#tailess-emit--the-stylesheet-as-a-file) writes passes `doctor`, whatever
+its config holds, and `init` adds nothing: that list reaches Tailwind without a plugin.
 
 Or do it by hand — an import and a `plugins` entry in Vite, one entry in PostCSS.
 
@@ -1114,11 +1126,15 @@ ss({ base: "tw:flex", md: "tw:p-4", lg: { hover: "tw:p-6" } });
 
 Write it as a string literal, the way the CSS spells it: the build reads it off the call
 to enumerate the same classes, and [says so](#build-time-checks) when your CSS has a
-prefix that no call names. A class handed to tailess without the prefix is left as it
-is — Tailwind has no rule for that one either, and `tailess check` names it with the
-spelling that works. `tailwind-merge` needs nothing extra: it resolves `tw:p-2 tw:p-4`
-to `tw:p-4` as it is. A prefix a v3 `@config` file sets takes the same call; the build
-cannot read that file, so there it is `tailess check` that points at the missing call.
+prefix that no call hands over as a string. `"tw" as const` is still the literal, and the
+call is read however `configure` arrives — `import`, `require` or `await import()`, by
+name or through the whole package. A prefix held in a variable is not: the build cannot
+follow it there, and lists every class with the variants in front. A class handed to
+tailess without the prefix is left as it is — Tailwind has no rule for that one either,
+and `tailess check` names it with the spelling that works. `tailwind-merge` needs nothing
+extra: it resolves `tw:p-2 tw:p-4` to `tw:p-4` as it is. A prefix a v3 `@config` file sets
+takes the same call; the build cannot read that file, so there it is `tailess check` that
+points at the missing call.
 
 The settings are **process-global** — one set, shared by the ES module and CommonJS
 builds when a process loads both — and the last call wins for every render already in
@@ -1793,11 +1809,11 @@ helper imported under another name, an `ss` map handed to a helper that takes a 
 value, a prefixed bucket or a helper argument whose value the scanner cannot read, a
 prefixed class holding a `{`, `}` or `\`, or both kinds of quote, which cannot be handed
 to Tailwind, CSS that moves the variants out from under the keys, CSS that imports
-Tailwind with a `prefix(…)` no `configure({ prefix })` names, and a class your CSS adds
-that the default merge files under another group. Each is a class that cannot work, or a
-note that says it works — nothing is reported for code that merely looks unusual, and a
-later argument overriding an earlier one is never flagged, since that is the point of
-passing `className` last.
+Tailwind with a `prefix(…)` no `configure({ prefix })` hands over as a string, and a class
+your CSS adds that the default merge files under another group. Each is a class that
+cannot work, or a note that says it works — nothing is reported for code that merely looks
+unusual, and a later argument overriding an earlier one is never flagged, since that is
+the point of passing `className` last.
 The source checks speak only about calls that are really tailess's: a bare call under a
 name the file imports from `"tailess"` — by `import`, `require` or `await import()` — or
 from one of the project's own barrels, or a member of a name the whole package is bound
@@ -2134,7 +2150,8 @@ stdout when given no `--out`. Two things need it.
 **A host with no PostCSS chain.** The plugins cover Vite and anything with a
 `postcss.config`. Tailwind's own CLI, Rspack's native CSS pipeline, Bun's bundler and the
 standalone binary compile Tailwind without ever running one — so run `emit` in the same
-script that builds your CSS:
+script that builds your CSS. With the `@import` in your entry, `doctor` and
+`check --strict` pass the project without a plugin:
 
 ```json
 {

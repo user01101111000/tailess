@@ -452,15 +452,20 @@ function sameWidth(a: string, b: string): boolean {
 /**
  * What to say about a stylesheet that imports Tailwind with `prefix(…)` when nothing the
  * build scans hands tailess the same prefix. `tailess check` says it too.
+ *
+ * It says what the build could not read rather than that nothing calls `configure()`:
+ * a call with the prefix in a variable is a call, and being told there was none sent
+ * people looking for a missing line they had written.
  */
 export function unconfiguredPrefix(prefix: string): string {
   return (
     `your CSS imports Tailwind with prefix(${prefix}), so the working class is ` +
-    `"${prefix}:md:p-4" — but no file this build scans calls configure({ prefix: ` +
-    `"${prefix}" }), so tailess puts its variants first and builds "md:${prefix}:p-4", ` +
-    "which no rule is generated for. Every runtime-built class is unstyled. Call it where " +
-    "your app starts, on the server and in the browser, with the prefix written as a " +
-    "string — the build reads it there."
+    `"${prefix}:md:p-4" — but no file this build scans hands configure() that prefix as a ` +
+    `string, so the build lists tailess's classes with the variants first, as ` +
+    `"md:${prefix}:p-4", which no rule is generated for. Every runtime-built class is ` +
+    `unstyled. Call configure({ prefix: "${prefix}" }) where your app starts, on the ` +
+    "server and in the browser. The build reads the prefix off that call, so write it " +
+    "there as a string, not a variable."
   );
 }
 
