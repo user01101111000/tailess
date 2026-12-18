@@ -215,16 +215,28 @@ Docs-only or tooling-only PRs that don't affect the published package don't need
 
 ### How the release job proves who it is
 
-The publish step authenticates to npm with **trusted publishing** when the package has a
-trusted publisher set up for this repository's `release.yml` — on npmjs.com, under the
-package's Settings, with direct `npm publish` allowed, since that is what
-`changeset publish` runs. The job then needs no stored credential at all. The `NPM_TOKEN`
-secret is only a fallback, tried if that fails.
+The publish step authenticates to npm with **trusted publishing**, and with nothing else:
+`npm publish` trades the job's OIDC token for one that can publish this package, for the
+length of the job, and only a run of this repository's `release.yml` can make that trade.
+No npm token is stored in the repository. The trusted publisher is set on npmjs.com, under
+the package's Settings, with direct `npm publish` allowed, since that is what
+`changeset publish` runs — or from a terminal signed in to npm:
 
-A publish that ends in `E404 Not Found - PUT https://registry.npmjs.org/tailess` is not a
-missing package. It is what the registry answers to a publish it does not recognise: an
-expired or revoked token, or a trusted publisher entry whose owner, repository or workflow
-filename does not match. Rerunning the failed job is enough once the npm side is right —
+```sh
+npm trust github tailess --file release.yml --repository user01101111000/tailess --allow-publish
+```
+
+Renaming `release.yml` or the repository means changing that entry with it. To see which
+credential published a version, read `versions["X"]._npmUser` from
+`https://registry.npmjs.org/tailess`: trusted publishing shows `GitHub Actions`, and a
+person's account means a token did it. Every version up to 0.23.0 was published with a
+token, because no entry matched and npm reports a failed exchange only at verbose level.
+
+A publish that fails at `PUT https://registry.npmjs.org/tailess` is not a missing package.
+The registry answers `E404 Not Found` to a publish it does not recognise — it did when the
+token behind 0.13.0 stopped working — and with no token to fall back on, the cause is the
+trusted publisher entry: none at all, or one whose owner, repository or workflow filename
+does not match the run. Rerunning the failed job is enough once the npm side is right —
 the version is already bumped, and the job publishes whatever is not on the registry yet.
 
 ### Trying a release before it is one
