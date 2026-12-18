@@ -9,6 +9,7 @@ import {
   extractStrings,
   isObjectLiteral,
   maskLiterals,
+  namespaceNames,
   objectLiterals,
   outerCalls,
   parseObject,
@@ -24,15 +25,23 @@ import {
  * - whitespace would split one candidate into two (and a newline makes Tailwind
  *   throw `Unterminated string`),
  * - `{` / `}` would trigger Tailwind's brace expansion,
- * - `\` and `;` would break out of the declaration.
+ * - `\` would start an escape.
  *
  * Anything containing them is dropped rather than risking a broken stylesheet — and
  * the build check names a prefixed one, since its literal in the source is not the
  * class the runtime builds and Tailwind never sees that class either. A `"` is carried:
  * such a candidate goes in a single-quoted directive (see `sourceLiterals`), so only one
  * holding both kinds of quote is dropped.
+ *
+ * A `;` is carried as well. It was on this list, on the reading that it would end the
+ * declaration, but the directive's payload is a quoted string and Tailwind reads a `;`
+ * inside one as part of it: `md:bg-[url(data:image/svg+xml;base64,…)]` gets its rule,
+ * through Tailwind's compiler and through PostCSS, and so do the classes around it in the
+ * same directive (`test/integration/end-to-end.test.ts` compiles one on every Tailwind
+ * version CI runs). Dropping it left the class that inlines an image unstyled, while
+ * `check` said there was nothing to check.
  */
-const unsafe = /[\s{}\\;]/;
+const unsafe = /[\s{}\\]/;
 
 /**
  * How deep nested buckets are followed. Real compound variants are two or three
@@ -84,7 +93,7 @@ const numericBody =
  * Template interpolation stringifies the *number*, not the source text, so the answer
  * has to go through `Number` — `1e3` is `"1000"` on the element, never `"1e3"`.
  */
-function staticValue(literal: string): string | null {
+export function staticValue(literal: string): string | null {
   if (literal === "true" || literal === "false") return literal;
   const negative = literal.startsWith("-");
   const body = negative || literal.startsWith("+") ? literal.slice(1) : literal;
@@ -104,6 +113,15 @@ function staticValue(literal: string): string | null {
  */
 const numericToken = /(?<![\w$.])(?:\d[\w.]*|\.\d[\w.]*)/g;
 
+/** A decimal literal up to its exponent's sign, which ends {@link numericToken}'s run. */
+const beforeExponentSign = /^[\d_.]*[eE]$/;
+
+/**
+ * The end of something a `-` after it subtracts from — a name, a number, a closing
+ * bracket. A `-` after anything else is the sign of the literal that follows it.
+ */
+const operandEnd = /[\w$.)\]]$/;
+
 /**
  * Every numeric literal in a fragment of source — the counterpart of `extractStrings`,
  * and needed for the same reason.
@@ -112,10 +130,31 @@ const numericToken = /(?<![\w$.])(?:\d[\w.]*|\.\d[\w.]*)/g;
  * enumerates both branches because the string sweep finds both literals; a helper that
  * reads its argument only when the *whole* argument is one literal enumerates neither,
  * and a class the runtime builds lands with no rule behind it.
+ *
+ * Each literal keeps its sign. The sweep read unsigned tokens, so `forward ? 1 : -1` was
+ * `1` twice: `data-[dir=-1]:` was built and never enumerated, and `check` passed on the
+ * class it had enumerated instead. A `-` is the literal's own when there is nothing before
+ * it to subtract from; `n - 1` stays a subtraction. An exponent's sign is part of the
+ * literal too, so `2e-2` is `0.02` rather than `2e` and `2`.
  */
 function staticValues(text: string): string[] {
   const out: string[] = [];
-  for (const [token] of text.matchAll(numericToken)) {
+  let skip = 0;
+  for (const match of text.matchAll(numericToken)) {
+    const at = match.index;
+    if (at < skip) continue;
+    let token = match[0];
+    const exponent = beforeExponentSign.test(token)
+      ? /^[+-][\d_]+/.exec(text.slice(at + token.length))
+      : null;
+    if (exponent) {
+      token += exponent[0];
+      skip = at + token.length;
+    }
+    const before = text.slice(Math.max(0, at - 64), at).trimEnd();
+    if (before.endsWith("-") && !operandEnd.test(before.slice(0, -1).trimEnd())) {
+      token = `-${token}`;
+    }
     const value = staticValue(token);
     if (value !== null && !out.includes(value)) out.push(value);
   }
@@ -193,8 +232,30 @@ const nthVariants: Record<string, string> = {
   nthLastOfType: "nth-last-of-type",
 };
 
-/** Records the classes one bucket produces. `prefix` is `""` for unprefixed ones. */
-type Add = (prefix: string, tokens: string[]) => void;
+/**
+ * Records the classes one bucket produces. `prefix` is `""` for unprefixed ones.
+ *
+ * `ours` says whether a call reached through `receiver` — `t` in `t.on(…)` — is known to
+ * be the package's own, because the file bound the whole package to that name. It rides
+ * on the sink because every call the walk follows may need it, and the sink is the one
+ * thing each step already hands on.
+ */
+interface Add {
+  (prefix: string, tokens: string[]): void;
+  ours: (receiver: string) => boolean;
+}
+
+/**
+ * Whether `receiver` is a name `code` binds the whole package to. The file is masked and
+ * read only when a call through a receiver asks, which almost none do.
+ */
+function boundTo(code: string): (receiver: string) => boolean {
+  let names: Set<string> | undefined;
+  return (receiver) => {
+    names ??= code.includes("tailess") ? namespaceNames(maskLiterals(code)) : new Set();
+    return names.has(receiver);
+  };
+}
 
 /**
  * True if every bracket and quote in `candidate` closes.
@@ -241,13 +302,20 @@ function isBalanced(candidate: string): boolean {
   return round === 0 && square === 0 && quotes % 2 === 0 && doubles % 2 === 0;
 }
 
-/** Guards against feeding junk (or a whole expression) to Tailwind as a candidate. */
+/**
+ * Guards against feeding junk (or a whole expression) to Tailwind as a candidate.
+ *
+ * Length is not one of the guards. It was — 255 characters — and an arbitrary value is
+ * often longer than that: a layered gradient, an inlined image. Such a class was dropped,
+ * unstyled, and `check` said there was nothing to check. Tailwind generates its rule from
+ * the directive like any other's, and ignores a long token that is no class, as it does a
+ * short one.
+ */
 function isSafeCandidate(candidate: string): boolean {
   return (
     candidate.length > 0 &&
-    candidate.length <= 255 &&
     !unsafe.test(candidate) &&
-    !(candidate.includes('"') && candidate.includes("'")) &&
+    !bothQuotes(candidate) &&
     isBalanced(candidate)
   );
 }
@@ -301,13 +369,16 @@ function bucketTokens(argText: string | undefined): string[] {
 export function extractClasses(code: string): string[] {
   const found = new Set<string>();
 
-  const add: Add = (prefix, tokens) => {
-    if (prefix === "") return;
-    for (const token of tokens) {
-      const candidate = `${prefix}:${token}`;
-      if (isSafeCandidate(candidate)) found.add(candidate);
-    }
-  };
+  const add: Add = Object.assign(
+    (prefix: string, tokens: string[]) => {
+      if (prefix === "") return;
+      for (const token of tokens) {
+        const candidate = `${prefix}:${token}`;
+        if (isSafeCandidate(candidate)) found.add(candidate);
+      }
+    },
+    { ours: boundTo(code) },
+  );
 
   for (const call of scanCalls(code)) enumerate(call, add);
 
@@ -317,7 +388,9 @@ export function extractClasses(code: string): string[] {
 /**
  * The prefixed classes the runtime builds in `code` that cannot be handed to Tailwind:
  * an arbitrary value holding a `{`, `}` or `\`, which `@source inline(…)` reads as brace
- * expansion or an escape.
+ * expansion or an escape, or holding both kinds of quote, which the directive's string
+ * cannot: Tailwind reads no escape inside it, and escaping the quote lost the classes
+ * after it in the same directive.
  *
  * {@link extractClasses} drops them, rightly — one would break the directive — but
  * dropping one is a silent unstyled element, because the literal in the source is
@@ -329,15 +402,26 @@ export function extractClasses(code: string): string[] {
  */
 export function uncarriedClasses(code: string): string[] {
   const found = new Set<string>();
-  const add: Add = (prefix, tokens) => {
-    if (prefix === "") return;
-    for (const token of tokens) {
-      const cls = `${prefix}:${token}`;
-      if (cls.includes("[") && /[{}\\]/.test(cls)) found.add(cls);
-    }
-  };
+  const add: Add = Object.assign(
+    (prefix: string, tokens: string[]) => {
+      if (prefix === "") return;
+      for (const token of tokens) {
+        const cls = `${prefix}:${token}`;
+        // A class with a space in it is two classes on the element, which the checks that
+        // read the space name; a second report for its quotes would be noise.
+        if (!cls.includes("[")) continue;
+        if (/[{}\\]/.test(cls) || (bothQuotes(cls) && !/\s/.test(cls))) found.add(cls);
+      }
+    },
+    { ours: boundTo(code) },
+  );
   for (const call of scanCalls(code)) enumerate(call, add);
   return [...found].sort();
+}
+
+/** True if `cls` holds both kinds of quote, which no `@source inline(…)` string carries. */
+function bothQuotes(cls: string): boolean {
+  return cls.includes('"') && cls.includes("'");
 }
 
 /** Walk one `ss` bucket map; every class it produces carries `prefix`. */
@@ -369,14 +453,11 @@ function followCalls(
   add: Add,
   follow: number,
 ): void {
-  for (const call of calls) {
-    enumerate(
-      call,
-      (inner, tokens) => add(inner === "" ? prefix : `${prefix}:${inner}`, tokens),
-      depth,
-      follow - 1,
-    );
-  }
+  const stacked: Add = Object.assign(
+    (inner: string, tokens: string[]) => add(inner === "" ? prefix : `${prefix}:${inner}`, tokens),
+    { ours: add.ours },
+  );
+  for (const call of calls) enumerate(call, stacked, depth, follow - 1);
 }
 
 /**
@@ -484,10 +565,14 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
       // `on` is the one helper name every event emitter shares, and a method call on
       // anything might be a namespace import — so `stream.on("end", …)` and
       // `$(el).on("click", …)` were read as ours, and `end:animate-spin` failed the gate
-      // on healthy code. `on` only accepts Tailwind's own states, so through a receiver
-      // a stack of anything else cannot be a call the runtime builds.
+      // on healthy code. Through a receiver of unknown origin, a stack of anything but
+      // Tailwind's own states cannot be a call the runtime builds.
+      //
+      // Through a name the file bound the package to, it can: `on` takes the keys a project
+      // declares as well, and `t.on("sidebar-open", …)` was filtered out like the event
+      // name it is not — built, never enumerated, and `check` green over it.
       const reachable =
-        call.receiver === ""
+        call.receiver === "" || add.ours(call.receiver)
           ? prefixes
           : prefixes.filter((stack) => stack.split(":").every((state) => knownStates.has(state)));
       emitValue(args[1] ?? "", reachable, add, follow);

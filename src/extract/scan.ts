@@ -206,6 +206,37 @@ function skipTrivia(text: string, i: number): number {
   return i;
 }
 
+/** Any import of the package itself: ESM, CommonJS, or a dynamic `import()`. */
+export const anyTailessImport =
+  /(?:^|;)[ \t]*import\b[^;]*?["']tailess["']|\b(?:require|import)\(\s*["']tailess["']\s*\)/m;
+
+/**
+ * A name the whole package is bound to, whose members are helper calls:
+ * `import * as tl from "tailess"`, `const tl = require("tailess")`, and
+ * `const tl = await import("tailess")`. The last two were never read, so every check in a
+ * CommonJS file that used one was off.
+ */
+const namespaceImports = [
+  /(?:^|;)[ \t]*import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s*from\s*["']tailess["']/gm,
+  /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:require|await\s+import)\(\s*["']tailess["']\s*\)/g,
+];
+
+/**
+ * Every name `masked` binds the whole package to — `tl` in `import * as tl from
+ * "tailess"` — so that `tl.on(…)` is known to be a call of ours. `masked` is the file
+ * through {@link maskLiterals}, so a commented-out import binds nothing.
+ */
+export function namespaceNames(masked: string): Set<string> {
+  const names = new Set<string>();
+  for (const pattern of namespaceImports) {
+    pattern.lastIndex = 0;
+    for (let m = pattern.exec(masked); m !== null; m = pattern.exec(masked)) {
+      names.add(m[1] as string);
+    }
+  }
+  return names;
+}
+
 /**
  * `code` with comment bodies and template contents blanked out, same length, every
  * newline kept — so an index into the result is an index into the original.

@@ -311,7 +311,7 @@ describe("the check itself", () => {
     );
     await writeFile(join(dir, "a.css"), `@import "tailwindcss";`);
     const { code, output } = await check();
-    expect(output).toContain("which the build cannot carry");
+    expect(output).toContain("no rule is ever generated for it");
     // Printed, but not fatal on its own — the exit code still reflects the classes.
     expect(code).toBe(0);
   });
@@ -822,6 +822,128 @@ describe("code that only looks like a tailess call", () => {
     const { code, output } = await check({ strict: true });
     expect(output).not.toContain("no rule");
     expect(code).toBe(0);
+  });
+});
+
+/**
+ * Shapes where the gate passed over an unstyled element: the scanner enumerated nothing
+ * for the class the runtime built — or a different class — so there was nothing to fail.
+ */
+describe("shapes the gate used to pass over", () => {
+  const stylesheet = `@import "tailwindcss";`;
+
+  it("checks a class with a semicolon, and one past 255 characters, and finds them styled", async () => {
+    // Both were dropped from the candidate list: unstyled, and "nothing to check".
+    const image = "bg-[url(data:image/svg+xml;base64,PHN2Zz4=)]";
+    const layer = "radial-gradient(at_40%_20%,hsla(28,100%,74%,1)_0px,transparent_50%)";
+    const gradient = `bg-[${Array(5).fill(layer).join(",")}]`;
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { ss } from "tailess";\nss({ md: "${image}" });\nss({ lg: "${gradient}" });\n`,
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check({ strict: true });
+    expect(output).toContain("2 runtime-built classes checked");
+    expect(output).toContain("every one has CSS");
+    expect(code).toBe(0);
+  });
+
+  it("fails on a semicolon in a variant, which Tailwind refuses", async () => {
+    // Carried now, so compiled — and `has-[a;b]:p-4` has no rule. It used to be dropped
+    // and pass with a warning, over the same unstyled element.
+    await writeFile(join(dir, "a.tsx"), `import { has } from "tailess";\nhas("a;b", "p-4");\n`);
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check();
+    expect(output).toContain("has-[a;b]:p-4");
+    expect(code).toBe(1);
+  });
+
+  it("checks on() through a namespace import, with a key the project declares", async () => {
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import * as t from "tailess";\nt.configure({ keys: ["sidebar-open"] });\n` +
+        `export const x = t.on("sidebar-open", "translate-x-0");\n`,
+    );
+    await writeFile(
+      join(dir, "a.css"),
+      `${stylesheet}\n@custom-variant sidebar-open (&:where([data-sidebar-open] *));\n`,
+    );
+    const styled = await check({ strict: true });
+    expect(styled.output).toContain("1 runtime-built classes checked");
+    expect(styled.code).toBe(0);
+  });
+
+  it("fails on that key when the stylesheet does not declare it", async () => {
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import * as t from "tailess";\nexport const x = t.on("sidebar-open", "translate-x-0");\n`,
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check();
+    expect(output).toContain("sidebar-open:translate-x-0");
+    expect(code).toBe(1);
+  });
+
+  it("checks the negative branch of a value, and fails a position no rule matches", async () => {
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { data } from "tailess";\nexport const x = data("dir", forward ? 1 : -1, "-translate-x-full");\n`,
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const signed = await check({ strict: true });
+    expect(signed.output).toContain("2 runtime-built classes checked");
+    expect(signed.code).toBe(0);
+  });
+
+  it("fails the position the runtime builds for a negative branch", async () => {
+    // `nth(-1, …)` builds `nth--1:`, a rule Tailwind never generates. The sweep read the
+    // branch as `1`, and `check` passed on `nth-1:border-b-0`.
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { nth } from "tailess";\nexport const x = nth(last ? -1 : 1, "border-b-0");\n`,
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check();
+    expect(output).toContain("nth--1:border-b-0");
+    expect(code).toBe(1);
+  });
+
+  it("fails --strict on a helper argument the scanner cannot read", async () => {
+    // Each built a class nothing enumerated. `data` was the quietest: it enumerated the
+    // presence form, which has CSS, and the gate called the build styled.
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { on, data, until } from "tailess";\nexport const a = on("hover", size);\n` +
+        `export const b = data("state", state, "opacity-100");\nexport const c = until(bp, "p-2");\n`,
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check({ strict: true });
+    expect(output).toContain("on() is given `size` for its classes");
+    expect(output).toContain("data() is given `state` for its value");
+    expect(output).toContain("until() is given `bp` for its breakpoint");
+    expect(code).toBe(1);
+  });
+
+  it("prints them without failing a gate that is not strict", async () => {
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { on } from "tailess";\nexport const a = on(state, "p-4");\n`,
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check();
+    expect(output).toContain("on() is given `state` for its state");
+    expect(code).toBe(0);
+  });
+
+  it("fails --strict on a class holding both kinds of quote", async () => {
+    await writeFile(
+      join(dir, "a.tsx"),
+      'import { ss } from "tailess";\nexport const x = ss({ md: `after:content-[\'a"b\']` });\n',
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check({ strict: true });
+    expect(output).toContain("both kinds of quote");
+    expect(code).toBe(1);
   });
 });
 

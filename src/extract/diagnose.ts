@@ -6,9 +6,10 @@ import {
   screenKeys,
   stateKeys,
 } from "../constants.js";
-import { uncarriedClasses } from "./extract.js";
+import { staticValue, uncarriedClasses } from "./extract.js";
 import { recipeValues } from "./recipe.js";
 import {
+  anyTailessImport,
   argCount,
   arrayBody,
   dictionaryKeys,
@@ -17,6 +18,7 @@ import {
   inertCode,
   isArrayLiteral,
   maskLiterals,
+  namespaceNames,
   objectLiterals,
   parseObject,
   type RawCall,
@@ -57,9 +59,15 @@ export interface Diagnostic {
     | "renamed-import"
     /** An `ss` map handed to a helper whose class argument is a clsx value. */
     | "bucket-as-dictionary"
-    /** A prefixed bucket whose value the scanner cannot read. */
+    /**
+     * A prefixed bucket, or an argument of a helper that builds a variant, whose value
+     * the scanner cannot read.
+     */
     | "dynamic-value"
-    /** A prefixed class with a `{`, `}` or `\` in it, which cannot reach Tailwind. */
+    /**
+     * A prefixed class with a `{`, `}` or `\` in it, or both kinds of quote, which
+     * cannot reach Tailwind.
+     */
     | "uncarried-class"
     /**
      * Not from a source file: a class the project's CSS adds — a theme token, a
@@ -84,7 +92,10 @@ export interface Diagnostic {
 
 const whitespace = /\s/;
 
-/** Characters a class name cannot carry, so the build can never enumerate them. */
+/**
+ * Characters no variant's value can hold: the build cannot carry `{`, `}` or `\`, and
+ * Tailwind refuses a `;` in a variant, so either way the class gets no rule.
+ */
 const unusableInClassName = /[{}\\;]/;
 
 /**
@@ -388,17 +399,8 @@ function dynamicBuckets(
       }
       if (!prefixed) continue;
       const trimmed = value.trim();
-      // Each part that becomes a class has to be readable on its own — a literal in the
-      // other branch builds a different class, and says nothing about this one. A known
-      // helper's call is its own call, read where it stands; an object in an array is a
-      // clsx dictionary, whose keys are the classes.
-      for (const part of operands(trimmed)) {
-        if (part === "" || contributesNothing.has(part) || extractStrings(part).length > 0)
-          continue;
-        if (part.startsWith("{") || helperCall.test(part)) continue;
-        unreadable(key, trimmed, part);
-        break;
-      }
+      const part = unreadableClass(trimmed);
+      if (part !== undefined) unreadable(key, trimmed, part);
     }
     // `parseObject` skips shorthand, and `{ base: "p-1", md }` is `md: md` — a variable
     // under a prefix, as unreadable as any other.
@@ -413,6 +415,154 @@ function dynamicBuckets(
 
 /** A call to a helper the scanner reads, which it enumerates where it stands. */
 const helperCall = new RegExp(`^(?:${helperNames.join("|")})\\s*\\(`);
+
+/**
+ * A function, which a class value drops as it does `false`: `() => …`, `x => …`,
+ * `function …`. `on("hover", ({ base }) => render(base))` builds nothing.
+ */
+const functionValue =
+  /^(?:async\s*)?(?:function\b|\([^()]*\)\s*(?::[^=]*)?=>|[A-Za-z_$][\w$]*\s*=>)/;
+
+/**
+ * The first part of a class value that the scanner cannot read, or `undefined`.
+ *
+ * Each part that becomes a class has to be readable on its own — a literal in the other
+ * branch builds a different class, and says nothing about this one. A known helper's call
+ * is its own call, read where it stands; an object is a clsx dictionary, whose keys are
+ * the classes.
+ */
+function unreadableClass(value: string): string | undefined {
+  for (const part of operands(value)) {
+    if (part === "" || contributesNothing.has(part) || extractStrings(part).length > 0) continue;
+    if (part.startsWith("{") || helperCall.test(part) || functionValue.test(part)) continue;
+    return part;
+  }
+  return undefined;
+}
+
+/** `x as const`, `x satisfies T` and `x!` all hold the value `x`. */
+function withoutTypes(part: string): string {
+  return part
+    .replace(/\s+(?:as|satisfies)\s[\s\S]*$/, "")
+    .replace(/!+$/, "")
+    .trim();
+}
+
+/**
+ * The first part of an argument that builds a variant — a state, a breakpoint, a selector
+ * — that the scanner cannot read, or `undefined`.
+ *
+ * Read the way the scanner reads it: a string literal in each branch of a ternary, each
+ * side of `||` and `??`, each element of a state list. `numbers` is for an attribute's
+ * value and a position, where the scanner reads a number, `true` and `false` as well.
+ */
+function unreadableVariant(value: string, numbers: boolean): string | undefined {
+  for (const part of operands(value)) {
+    if (part === "" || contributesNothing.has(part) || extractStrings(part).length > 0) continue;
+    if (numbers && staticValue(withoutTypes(part)) !== null) continue;
+    return part;
+  }
+  return undefined;
+}
+
+/**
+ * What each helper builds a variant from, argument by argument, ahead of its classes.
+ * `aria` with two arguments has no value; {@link dynamicArguments} says so.
+ */
+const variantArguments: Record<string, readonly string[]> = {
+  on: ["state"],
+  until: ["breakpoint"],
+  between: ["lower breakpoint", "upper breakpoint"],
+  data: ["attribute", "value"],
+  aria: ["attribute", "value"],
+  withPrefix: ["prefix"],
+  supports: ["feature query"],
+  notSupports: ["feature query"],
+  has: ["selector"],
+  notHas: ["selector"],
+  inside: ["selector"],
+  nth: ["position"],
+  nthLast: ["position"],
+  nthOfType: ["position"],
+  nthLastOfType: ["position"],
+  group: ["name", "state"],
+  peer: ["name", "state"],
+  container: ["name", "size"],
+};
+
+/** What else an attribute's value can be, when it is only ever on or off. */
+const presenceHint: Record<string, string> = {
+  data: " To match the attribute merely being present, pass null: data(name, null, classes).",
+  aria:
+    " An ARIA state that is either true or false needs no value: aria(name, classes) " +
+    'matches it being "true".',
+};
+
+/** An argument that is empty, so the call adds no variant: `""`, or `[]` for `on`. */
+const emptyArgument = /^(?:""|''|``|\[\s*\])$/;
+
+/**
+ * Report a helper argument the scanner cannot read.
+ *
+ * The failure a bucket the scanner cannot read has, one step removed. `on("hover", size)`
+ * builds `hover:<size>` and `on(state, "p-4")` builds `<state>:p-4`, and in neither case
+ * did anything enumerate the class. Only `ss`, `responsive` and recipes were looked at, so
+ * every other helper built its class out of view — and `check`, which verifies what was
+ * enumerated, passed with nothing to fail. `data("state", state, …)` was the quietest of
+ * them: for a value it cannot read the scanner enumerates the presence form,
+ * `data-[state]:`, which the call builds only for `null` or `undefined`, and `check`
+ * found that class styled.
+ *
+ * One report per call: a variant that cannot be read leaves every class under it
+ * unenumerated, so the classes are looked at only once each variant can be. A call whose
+ * classes contribute nothing builds nothing, and one whose variants are all empty
+ * prefixes nothing, so Tailwind finds its literals wherever they live.
+ */
+function dynamicArguments(call: RawCall, report: Report): void {
+  const { name, args } = call;
+  const variant = variantArguments[name];
+  if (variant === undefined) return;
+  const roles = name === "aria" && argCount(args) < 3 ? variant.slice(0, 1) : variant;
+  if (args.length <= roles.length) return;
+  const classes = (args[roles.length] ?? "").trim();
+  if (classes === "" || contributesNothing.has(classes)) return;
+  const given = roles.map((_, index) => (args[index] ?? "").trim());
+  const unreadable = (role: string, text: string, part: string, builds: string, fix: string) =>
+    report({
+      kind: "dynamic-value",
+      message:
+        `${name}() is given \`${text}\` for its ${role}` +
+        (part === text ? "" : `, and \`${part}\` in it`) +
+        `, which the scanner cannot read — so nothing enumerates the ${builds} with no ` +
+        `rule. ${fix}`,
+    });
+  for (const [index, role] of roles.entries()) {
+    const text = given[index] as string;
+    const part = unreadableVariant(text, role === "value" || role === "position");
+    if (part === undefined) continue;
+    unreadable(
+      role,
+      text,
+      part,
+      "variant it builds, and every class under it reaches the element",
+      `Write the ${role} as a literal — both branches of a ternary are read — or choose ` +
+        `between whole calls with match(${part}, { … }).` +
+        (role === "value" ? (presenceHint[name] ?? "") : ""),
+    );
+    return;
+  }
+  if (given.every((text) => emptyArgument.test(text))) return;
+  const part = unreadableClass(classes);
+  if (part === undefined) return;
+  unreadable(
+    "classes",
+    classes,
+    part,
+    "class it builds, and it reaches the element",
+    `Keep the class literal at the call site: match(${part}, { … }) for a lookup, or ` +
+      "vars() when the value is a number.",
+  );
+}
 
 /** What each helper that writes into `…-[…]` calls the text it puts there. */
 const arbitraryNoun: Record<string, string> = {
@@ -433,7 +583,9 @@ const arbitraryNoun: Record<string, string> = {
  * The candidate list is written into a stylesheet, so a value carrying one of these
  * cannot be enumerated at all — while the runtime still builds the class. That is the
  * failure this package exists to prevent, and it is the one case `tailess check` cannot
- * catch either: the candidate never reaches the compiler to be found missing.
+ * catch either: the candidate never reaches the compiler to be found missing. A `;` is
+ * the exception: it is carried, and Tailwind refuses it in a variant, so `check` finds
+ * that class missing as well.
  */
 function unusableValues(name: string, arg: string, report: Report): void {
   const noun = arbitraryNoun[name] as string;
@@ -459,8 +611,8 @@ function unusableValues(name: string, arg: string, report: Report): void {
           kind: "unusable-query",
           message:
             `${name}("${value}", …) has a ${noun} containing one of \`{ } \\ ;\`, an unclosed ` +
-            "quote or both kinds of quote, which the build cannot carry, so the class is " +
-            "built but no rule is generated for it.",
+            "quote or both kinds of quote, so the class is built but no rule is ever " +
+            "generated for it.",
         },
         value,
       );
@@ -518,14 +670,26 @@ function checkPrefix(text: string | undefined, report: (d: Diagnostic) => void):
   }
 }
 
-/** Inspect one call. */
 /**
  * Where a check sends what it found. `value` is an arbitrary value already reported as
- * one the build cannot carry, so the class built from it is not reported a second time.
+ * one no rule is generated for, so the class built from it is not reported a second time.
  */
 type Report = (d: Diagnostic, value?: string) => void;
 
+/** `text` without whitespace or underscores, the two spellings of a space in a class. */
+const squash = (text: string): string => text.replace(/[\s_]/g, "");
+
+/**
+ * Inspect one call: what it was given, then what of it the scanner cannot read — which
+ * comes last, since a call can be wrong in a way that matters more than that.
+ */
 function check(call: RawCall, report: Report): void {
+  checkArguments(call, report);
+  dynamicArguments(call, report);
+}
+
+/** What one call was given, helper by helper. */
+function checkArguments(call: RawCall, report: Report): void {
   const { name, args } = call;
 
   switch (name) {
@@ -835,19 +999,6 @@ function reexported(original: string, local: string): Diagnostic {
   };
 }
 
-/** Any import of the package itself: ESM, CommonJS, or a dynamic `import()`. */
-const anyTailessImport =
-  /(?:^|;)[ \t]*import\b[^;]*?["']tailess["']|\b(?:require|import)\(\s*["']tailess["']\s*\)/m;
-/**
- * A name the whole package is bound to, whose members are helper calls:
- * `import * as tl from "tailess"`, `const tl = require("tailess")`, and
- * `const tl = await import("tailess")`. The last two were never read, so every check in a
- * CommonJS file that used one was off.
- */
-const namespaceImports = [
-  /(?:^|;)[ \t]*import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s*from\s*["']tailess["']/gm,
-  /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:require|await\s+import)\(\s*["']tailess["']\s*\)/g,
-];
 /** `import { ss, on } from "tailess"`, the names a bare call has to be. */
 const namedImport =
   /\bimport\s*(?:type\s+)?(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^}]*)\}\s*from\s*["']tailess["']/g;
@@ -905,14 +1056,7 @@ function importedNames(masked: string): Set<string> {
  */
 function callableHere(masked: string): Set<string> | null {
   if (!anyTailessImport.test(masked)) return null;
-  const receivers = new Set<string>([""]);
-  for (const pattern of namespaceImports) {
-    pattern.lastIndex = 0;
-    for (let m = pattern.exec(masked); m !== null; m = pattern.exec(masked)) {
-      receivers.add(m[1] as string);
-    }
-  }
-  return receivers;
+  return new Set(["", ...namespaceNames(masked)]);
 }
 
 /**
@@ -1364,16 +1508,22 @@ export function diagnose(
       }
     }
     for (const cls of uncarriedClasses(code)) {
-      // `nth("3n{1}", …)` is already named, by the helper that took the value.
-      if (uncarriable.some((value) => cls.includes(value))) continue;
+      // `nth("3n{1}", …)` is already named, by the helper that took the value — which the
+      // class may spell with `_` for a space: `supports('(content: "it\'s")', …)` builds
+      // `supports-[(content:_"it's")]:…`.
+      if (uncarriable.some((value) => squash(cls).includes(squash(value)))) continue;
       report({
         kind: "uncarried-class",
-        message:
-          `"${cls}" is built at runtime, but its "{", "}" or "\\" cannot be handed to ` +
-          "Tailwind — @source inline(…) reads them as brace expansion or an escape — so it " +
-          "has no rule. Write the class out as a literal somewhere in your source, where " +
-          "Tailwind's own scan finds it (one with a backslash in String.raw`…`), or use a " +
-          "value without the character.",
+        message: /[{}\\]/.test(cls)
+          ? `"${cls}" is built at runtime, but its "{", "}" or "\\" cannot be handed to ` +
+            "Tailwind — @source inline(…) reads them as brace expansion or an escape — so it " +
+            "has no rule. Write the class out as a literal somewhere in your source, where " +
+            "Tailwind's own scan finds it (one with a backslash in String.raw`…`), or use a " +
+            "value without the character."
+          : `"${cls}" is built at runtime, but it holds both kinds of quote, and the ` +
+            "@source inline(…) string that hands a class to Tailwind can hold only one — so " +
+            "it has no rule. Use one kind of quote in the value, or move the text into a CSS " +
+            "variable with vars().",
       });
     }
   }

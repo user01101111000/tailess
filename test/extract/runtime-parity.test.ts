@@ -369,6 +369,22 @@ const cases: Array<{ src: string; env?: Record<string, unknown> }> = [
   // ended early, taking the next argument's classes with it.
   { src: `ss({ md: "p-4 \\\r\ntext-lg" }, { lg: "p-6" })` },
   { src: `ss({ md: "p-4 \\\ntext-lg" }, { lg: "p-6" })` },
+
+  // A negative number in a branch. The sweep read `-1` as `1`, so the class the runtime
+  // built for that branch was never enumerated, and `check` passed on the other one.
+  { src: `data("dir", forward ? 1 : -1, "-translate-x-full")`, env: { forward: true } },
+  { src: `data("dir", forward ? 1 : -1, "-translate-x-full")`, env: { forward: false } },
+  { src: `data("n", x ? 2e-2 : -.5, "p-1")`, env: { x: true } },
+  { src: `data("n", x ? 2e-2 : -.5, "p-1")`, env: { x: false } },
+  { src: `aria("level", deep ? - 2 : 2, "text-sm")`, env: { deep: true } },
+  { src: `nth(last ? -1 : 1, "border-b-0")`, env: { last: true } },
+
+  // What the directive's string carries: a `;`, and an arbitrary value of any length.
+  { src: `ss({ md: "bg-[url(data:image/svg+xml;base64,PHN2Zz4=)] p-4" })` },
+  { src: `on("hover", "after:content-['a;b']")` },
+  {
+    src: `ss({ md: "bg-[${Array(5).fill("radial-gradient(at_40%_20%,hsla(28,100%,74%,1)_0px,transparent_50%)").join(",")}]" })`,
+  },
 ];
 
 describe("what the runtime builds, the scanner finds", () => {
@@ -447,6 +463,31 @@ describe("what the runtime builds under a Tailwind prefix, the scanner finds", (
 
       expect(emitted.length).toBeGreaterThan(0);
       expect(emitted.filter((cls) => !cls.startsWith("tw:"))).toEqual([]);
+      expect(emitted.filter((cls) => !candidates.has(cls))).toEqual([]);
+    });
+  }
+});
+
+/**
+ * Calls through a name the file binds the whole package to. `on` takes a project's own
+ * keys there as well, which the scanner filtered out as if `t` were an event emitter —
+ * so the scanner is handed the import, and the runtime the package under that name.
+ */
+const namespaceCases: string[] = [
+  `t.on("sidebar-open", "translate-x-0")`,
+  `t.on(["sidebar-open", "hover"], "p-2")`,
+  `t.ss({ md: t.on("sidebar-open", "p-2") })`,
+  `t.until("lg", t.on("sidebar-open", "hidden"))`,
+];
+
+describe("what the runtime builds through a namespace import, the scanner finds", () => {
+  for (const src of namespaceCases) {
+    it(src, () => {
+      const candidates = new Set(extractClasses(`import * as t from "tailess";\n${src}`));
+      const emitted = evaluate(src, { t: helpers })
+        .split(/\s+/)
+        .filter((cls) => cls !== "" && cls.includes(":"));
+      expect(emitted.length).toBeGreaterThan(0);
       expect(emitted.filter((cls) => !candidates.has(cls))).toEqual([]);
     });
   }

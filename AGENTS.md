@@ -44,11 +44,12 @@ class would get CSS, and `--dist` proves the build gave it some. On Rsbuild, lea
 `pluginTailwindcss()` unless the CSS imports what `tailess emit` writes: it compiles
 Tailwind before `tailess/postcss` can run.
 
-**A green `check` is not proof for three of the four shapes above.** It verifies the
-classes the scanner enumerated, and a spread, a computed key and a computed prefix
-enumerate nothing — so there is no candidate to fail and the gate exits 0 while the
-element is unstyled. The variable and the interpolated template *are* reported. Follow
-the rules; do not lean on the check to catch you.
+**A green `check` is not proof for a spread or a computed key.** It verifies the classes
+the scanner enumerated, and those two enumerate nothing — so there is no candidate to fail
+and the gate exits 0 while the element is unstyled. A variable, an interpolated template
+and a computed prefix *are* reported, in an `ss` bucket and in any helper's argument —
+`on("hover", size)`, `until(bp, "p-2")`, `data("state", state, …)` — and fail
+`check --strict`. Follow the rules; do not lean on the check to catch you.
 
 In development the browser covers what the gate cannot: a variant class on the page with
 no CSS rule prints `[tailess] No CSS rule for "…"` to the console a few seconds after it

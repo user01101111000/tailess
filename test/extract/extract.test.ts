@@ -47,6 +47,33 @@ describe("extractClasses", () => {
     expect(extractClasses(`on(["dark", "hover"], "bg-black")`)).toEqual(["dark:hover:bg-black"]);
   });
 
+  it("reads on() through a name the file binds the package to, whatever its state", () => {
+    // `on` takes the keys a project declares, and through a namespace import its call was
+    // filtered like an event emitter's: `sidebar-open:translate-x-0` was built, never
+    // enumerated, and `check` passed over it.
+    const ns = `import * as t from "tailess";\n`;
+    expect(extractClasses(`${ns}t.on("sidebar-open", "translate-x-0");`)).toEqual([
+      "sidebar-open:translate-x-0",
+    ]);
+    expect(extractClasses(`const t = require("tailess");\nt.on("sidebar-open", "p-2");`)).toEqual([
+      "sidebar-open:p-2",
+    ]);
+    expect(extractClasses(`const t = await import("tailess");\nt.on(["x", "y"], "p-2");`)).toEqual([
+      "x:y:p-2",
+    ]);
+    // Any other receiver still has to name Tailwind's own states: an emitter's event is
+    // not one, in a file that binds the package or not.
+    expect(extractClasses(`${ns}stream.on("end", "animate-spin");`)).toEqual([]);
+    expect(extractClasses(`const t = { on() {} };\nt.on("sidebar-open", "p-2");`)).toEqual([]);
+    // Nor does a binding that is not code.
+    expect(
+      extractClasses(`// import * as t from "tailess";\nt.on("sidebar-open", "p-2");`),
+    ).toEqual([]);
+    expect(
+      extractClasses(`const s = 'import * as t from "tailess"';\nt.on("sidebar-open", "p-2");`),
+    ).toEqual([]);
+  });
+
   it("handles until() and between()", () => {
     expect(extractClasses(`until("md", "hidden")`)).toEqual(["max-md:hidden"]);
     expect(extractClasses(`between("sm", "lg", "block")`)).toEqual(["sm:max-lg:block"]);
@@ -133,6 +160,34 @@ describe("extractClasses", () => {
       [`data("n", -0, "p-1")`, "data-[n=0]:p-1"],
     ];
     for (const [src, expected] of cases) expect(extractClasses(src)).toEqual([expected]);
+  });
+
+  it("keeps the sign of a number in a branch, and reads a minus between two as subtraction", () => {
+    // The sweep read `forward ? 1 : -1` as `1` twice: `data-[dir=-1]:` was built, never
+    // enumerated, and `check` passed on the class it had enumerated instead.
+    expect(extractClasses(`data("dir", forward ? 1 : -1, "-translate-x-full")`)).toEqual([
+      "data-[dir=-1]:-translate-x-full",
+      "data-[dir=1]:-translate-x-full",
+    ]);
+    expect(extractClasses(`data("n", [0, -2, - 3][i], "p-1")`)).toEqual([
+      "data-[n=-2]:p-1",
+      "data-[n=-3]:p-1",
+      "data-[n=0]:p-1",
+    ]);
+    // An exponent's sign is the literal's own, not a second number.
+    expect(extractClasses(`data("n", x ? 2e-2 : -.5, "p-1")`)).toEqual([
+      "data-[n=-0.5]:p-1",
+      "data-[n=0.02]:p-1",
+    ]);
+    // After a name, a number or a closing bracket, a minus subtracts.
+    expect(extractClasses(`data("n", n - 1, "p-1")`)).toEqual(["data-[n=1]:p-1"]);
+    expect(extractClasses(`data("n", list[0] - 2, "p-1")`)).toEqual([
+      "data-[n=0]:p-1",
+      "data-[n=2]:p-1",
+    ]);
+    // A position goes through the same sweep. `nth--1:` is what the runtime builds for
+    // the other branch, and Tailwind has no rule for it — which `check` can say now.
+    expect(extractClasses(`nth(first ? 1 : -1, "p-1")`)).toEqual(["nth--1:p-1", "nth-1:p-1"]);
   });
 
   it("still falls back to the presence form for a value it cannot resolve", () => {
@@ -339,10 +394,30 @@ describe("extractClasses", () => {
   });
 
   it("drops candidates that would break the @source inline directive", () => {
-    // Braces trigger Tailwind's brace expansion; a backslash or semicolon would break
-    // out of the declaration; both kinds of quote cannot share one string.
+    // Braces trigger Tailwind's brace expansion; a backslash starts an escape; both kinds
+    // of quote cannot share one string.
     expect(extractClasses(`ss({ md: "content-['{}'] a\\\\b" })`)).toEqual([]);
     expect(extractClasses(`ss({ md: \`content-["x'"]\` })`)).toEqual([]);
+  });
+
+  it("keeps a semicolon, which the directive's string carries", () => {
+    // An inlined image is the usual one. Dropped, the class was unstyled while `check`
+    // said there was nothing to check; carried, Tailwind generates its rule, and the
+    // classes after it in the same directive keep theirs (end-to-end.test.ts compiles it).
+    const image = "bg-[url(data:image/svg+xml;base64,PHN2Zz4=)]";
+    expect(extractClasses(`ss({ md: "${image} p-4" })`)).toEqual([`md:${image}`, "md:p-4"]);
+    expect(extractClasses(`ss({ md: "after:content-['a;b']" })`)).toEqual([
+      "md:after:content-['a;b']",
+    ]);
+  });
+
+  it("keeps a class however long its arbitrary value is", () => {
+    // A layered gradient runs well past 255 characters, which was a limit here and is
+    // not one Tailwind has.
+    const layer = "radial-gradient(at_40%_20%,hsla(28,100%,74%,1)_0px,transparent_50%)";
+    const gradient = `bg-[${Array(5).fill(layer).join(",")}]`;
+    expect(gradient.length).toBeGreaterThan(255);
+    expect(extractClasses(`ss({ md: "${gradient}" })`)).toEqual([`md:${gradient}`]);
   });
 
   it("keeps a candidate with a double quote, which goes in a single-quoted directive", () => {

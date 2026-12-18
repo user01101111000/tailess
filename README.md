@@ -385,9 +385,9 @@ And instead:
 - `` vars({ "--w": `${n}%` }) `` with `w-[var(--w)]` for a value that comes from data
 
 Two things catch the mistake when it happens anyway. [`tailess check`](#checking-your-build)
-in CI reports a variable or a template that builds a class. And in development, the browser
-console names any variant class on the page that has no CSS — a spread and a computed key
-included. The full list is in
+in CI reports a variable or a template that builds a class — in an `ss` bucket, or in any
+helper's argument. And in development, the browser console names any variant class on the
+page that has no CSS — a spread and a computed key included. The full list is in
 [what the scanner can and cannot see](#what-the-scanner-can-and-cannot-see).
 
 ## Sorting classes
@@ -1660,6 +1660,7 @@ ss({ md: withPrefix("has-[:x]", "underline") })     // a helper inside a group s
 on(["dark", "hover"], "bg-black")                   // compound variants
 data("state", open ? "open" : "closed", "p-2")      // both values
 data("level", 2, "p-2")                             // numbers and booleans
+data("dir", next ? 1 : -1, "p-2")                   // a negative number too
 aria("current", "page", "font-bold")                // aria-[current=page]:font-bold
 supports("display: grid", "grid")                   // the space is escaped for you
 group("row", "hover", "underline")                  // group-hover/row:underline
@@ -1722,8 +1723,8 @@ know the class, or the build never read it: it reads only classes written as lit
 the call site, not ones from a variable, a template, a spread or a computed key.
 ```
 
-That covers the three shapes [`tailess check`](#checking-your-build) cannot see — a
-spread, a computed key, a computed prefix — and a typo in a hand-written `md:` class too.
+That covers the two shapes [`tailess check`](#checking-your-build) cannot see — a
+spread and a computed key — and a typo in a hand-written `md:` class too.
 It speaks once a class has gone five seconds without a rule, because a save that adds one
 re-renders before the rebuilt stylesheet arrives, and it names each class once, through
 [`configure({ onWarn })`](#configure--the-two-things-that-depend-on-your-project) like
@@ -1774,16 +1775,16 @@ The plugin reports what it can prove wrong from your source, while the project b
 
 Twelve things are checked: two conflicting utilities in **one** string, a `between` range
 no viewport can satisfy, an empty prefix, whitespace inside a variant, an arbitrary value
-no class name can carry — a `supports` query, a `has`/`inside` selector, an `nth`
-position — a helper imported under another name, an `ss` map handed to a helper
-that takes a flat class value, a prefixed bucket whose value the scanner cannot read, a
-prefixed class whose `{`, `}` or `\` cannot be handed to Tailwind, CSS that moves the
-variants out from under the keys, CSS that imports Tailwind with a `prefix(…)` no
-`configure({ prefix })` names, and a class your CSS adds that the default merge files
-under another group. Each is a class that cannot work, or a note that says it works
-— nothing is reported for code that merely looks
-unusual, and a later argument overriding an earlier one is never flagged, since that is
-the point of passing `className` last.
+no variant can hold — a `supports` query, a `has`/`inside` selector, an `nth` position — a
+helper imported under another name, an `ss` map handed to a helper that takes a flat class
+value, a prefixed bucket or a helper argument whose value the scanner cannot read, a
+prefixed class holding a `{`, `}` or `\`, or both kinds of quote, which cannot be handed
+to Tailwind, CSS that moves the variants out from under the keys, CSS that imports
+Tailwind with a `prefix(…)` no `configure({ prefix })` names, and a class your CSS adds
+that the default merge files under another group. Each is a class that cannot work, or a
+note that says it works — nothing is reported for code that merely looks unusual, and a
+later argument overriding an earlier one is never flagged, since that is the point of
+passing `className` last.
 The source checks speak only about calls that are really tailess's: a bare call under a
 name the file imports from `"tailess"` — by `import`, `require` or `await import()` — or
 from one of the project's own barrels, or a member of a name the whole package is bound
@@ -1832,8 +1833,28 @@ ss({ base: size })               // ✅ no prefix, so Tailwind finds the literal
 ss({ md: cond && "p-4" })        // ✅ the sweep reads both halves
 ```
 
-A helper call inside a bucket — `ss({ md: on("hover", size) })` — is read as its own
-call, and its arguments are not checked from here.
+**A helper argument** is read the same way, one step removed: `on("hover", size)` builds
+`hover:<size>`, and `on(state, "p-4")` builds `<state>:p-4`. Each argument a helper builds
+a variant from — a state, a breakpoint, a prefix, an attribute and its value, a selector,
+a query, a position, a group or container name — and its classes have to be ones the
+scanner can see:
+
+```ts
+on("hover", size)                                  // ❌ reported — the classes
+on(state, "p-4")                                   // ❌ reported — the state
+until(bp, "p-2")                                   // ❌ reported — the breakpoint
+withPrefix(prefix, "grid")                         // ❌ reported — the prefix
+data("state", state, "opacity-100")                // ❌ reported — the value
+ss({ md: on("hover", size) })                      // ❌ reported, by on() as its own call
+data("state", open ? "open" : "closed", "p-2")     // ✅ both values are read
+data("dir", next ? 1 : -1, "-translate-x-full")    // ✅ numbers too, and their sign
+```
+
+`data` was the quietest of these. For a value it cannot read, the scanner enumerates the
+presence form, `data-[state]:`, which the call builds only for `null` or `undefined` — so
+the check found that class styled and passed. An attribute that is merely present takes
+`null` for its value, and an ARIA state that is `"true"` needs none:
+`aria("expanded", "rotate-180")`.
 
 **A recipe is read the same way.** The config of
 [`variants`](#variants--component-recipes) is not a bucket map — `tone` and `lg` name

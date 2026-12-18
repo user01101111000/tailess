@@ -32,7 +32,8 @@ If `check` names the class, paste its output and stop there — that is the whol
 
 <!--
 Known cases that are not bugs, all listed under "What the scanner can and cannot see":
-a bucket value that is a variable or an interpolated template, a spread, a computed key,
-`import { ss as tw }`, and Tailwind imported with `prefix(...)`. `tailess check` reports
-every one of them by name.
+a variable or an interpolated template that builds a class, in a bucket or in a helper's
+argument, a spread, a computed key, `import { ss as tw }`, and Tailwind imported with
+`prefix(...)`. `tailess check` reports each of them by name, except the spread and the
+computed key.
 -->

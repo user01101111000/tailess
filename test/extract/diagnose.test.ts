@@ -103,8 +103,12 @@ describe("a range no viewport can satisfy", () => {
     expect(kinds(`between("sm", "2xl", "block")`)).toEqual([]);
   });
 
-  it("says nothing when the breakpoints are not literals", () => {
-    expect(kinds(`between(from, to, "block")`)).toEqual([]);
+  it("says nothing about the range when the breakpoints are not literals", () => {
+    // Whether the range is empty cannot be told. That the scanner cannot read the
+    // breakpoints can, and is reported on its own: `<from>:max-<to>:block` is enumerated
+    // by nothing.
+    expect(kinds(`between(from, to, "block")`)).toEqual(["dynamic-value"]);
+    expect(kinds(`between(wide ? "md" : "sm", "lg", "block")`)).toEqual([]);
   });
 });
 
@@ -703,6 +707,181 @@ describe("a bucket the scanner cannot read", () => {
 });
 
 /**
+ * The same failure one step removed: a helper that builds a variant from an argument the
+ * scanner cannot read. Only `ss`, `responsive` and recipes were looked at, so each of these
+ * built its class out of view, and `check` — which verifies what was enumerated — passed
+ * with nothing to fail.
+ */
+describe("an argument of a helper the scanner cannot read", () => {
+  it("reports a variable class handed to any helper that prefixes it", () => {
+    for (const code of [
+      `on("hover", size)`,
+      `until("md", size)`,
+      `between("sm", "lg", size)`,
+      `data("state", "open", size)`,
+      `aria("expanded", size)`,
+      `aria("current", "page", size)`,
+      `withPrefix("md", size)`,
+      `supports("display: grid", size)`,
+      `has(":checked", size)`,
+      `inside(".dark", size)`,
+      `nth(2, size)`,
+      `group("row", "hover", size)`,
+      `container("sidebar", "@md", size)`,
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the placeholder is the fixture
+      'on("hover", `text-${scale}`)',
+      `on("hover", [size, "underline"])`,
+      `on("hover", cond ? size : "underline")`,
+      `on("hover", button({ tone }))`,
+    ]) {
+      expect(kinds(code), code).toEqual(["dynamic-value"]);
+    }
+  });
+
+  it("reports a variant built from what the scanner cannot read", () => {
+    for (const code of [
+      `on(state, "p-4")`,
+      `on([state, "hover"], "p-4")`,
+      `on(["dark", ...rest], "p-4")`,
+      `on(state ?? "hover", "p-4")`,
+      `until(bp, "p-2")`,
+      `between("sm", bp, "p-2")`,
+      `data(name, "open", "p-2")`,
+      `data("state", state, "opacity-100")`,
+      `data("index", i + 1, "p-2")`,
+      `data("value", Infinity, "p-2")`,
+      `aria("expanded", open, "rotate-180")`,
+      `withPrefix(prefix, "grid")`,
+      `supports(query, "grid")`,
+      `has(selector, "p-4")`,
+      `nth(n, "bg-neutral-50")`,
+      `nth(n + 1, "bg-neutral-50")`,
+      `group(id, "hover", "underline")`,
+      `peer("email", state, "text-red-600")`,
+      `container(name, "@md", "grid")`,
+    ]) {
+      expect(kinds(code), code).toEqual(["dynamic-value"]);
+    }
+  });
+
+  it("reports one through a namespace import, and one inside a bucket", () => {
+    const code = `import * as tl from "tailess";\ntl.on(state, "p-4");`;
+    expect(diagnose(code, "src/app.ts").map((d) => d.kind)).toEqual(["dynamic-value"]);
+    // `ss` reads the call where it stands; the call's own arguments are checked as its own.
+    expect(kinds(`ss({ md: on("hover", size) })`)).toEqual(["dynamic-value"]);
+  });
+
+  it("reports a call once, by the variant, when the variant cannot be read either", () => {
+    // Nothing under an unreadable variant is enumerated, so the classes are moot.
+    const found = diag(`on(state, size)`);
+    expect(found.map((d) => d.kind)).toEqual(["dynamic-value"]);
+    expect(found[0]?.message).toContain("on() is given `state` for its state");
+  });
+
+  it("names the argument, the part of it that cannot be read, and the way out", () => {
+    const [variant] = diag(`on(open ? state : "hover", "p-4")`);
+    expect(variant?.message).toContain(
+      'on() is given `open ? state : "hover"` for its state, and `state` in it',
+    );
+    expect(variant?.message).toContain("match(state, { … })");
+    const [cls] = diag(`on("hover", size)`);
+    expect(cls?.message).toContain("on() is given `size` for its classes");
+    expect(cls?.message).toContain("vars()");
+    const [between] = diag(`between(from, "lg", "block")`);
+    expect(between?.message).toContain("for its lower breakpoint");
+    // An attribute that is on or off has a spelling that needs no value at all.
+    expect(diag(`data("open", open, "block")`)[0]?.message).toContain("data(name, null, classes)");
+    expect(diag(`aria("expanded", open, "rotate-180")`)[0]?.message).toContain(
+      "aria(name, classes)",
+    );
+  });
+
+  it("says nothing when every part that builds a variant or a class is a literal", () => {
+    for (const code of [
+      `on("hover", "underline")`,
+      `on(["dark", "hover"], "underline")`,
+      `on(cond ? "hover" : "focus", "underline")`,
+      `until(wide ? "lg" : "md", "p-2")`,
+      `data("state", open ? "open" : "closed", "opacity-100")`,
+      `data("state", open ? "open" : null, "opacity-100")`,
+      `data("dir", forward ? 1 : -1, "-translate-x-full")`,
+      `data("checked", true, "underline")`,
+      `data("count", 0, "p-2")`,
+      `data("disabled", null, "pointer-events-none")`,
+      `data("disabled", undefined, "pointer-events-none")`,
+      `data("state", "open" as const, "opacity-100")`,
+      `aria("level", 2, "text-lg")`,
+      `aria("expanded", "rotate-180")`,
+      `aria("expanded", "rotate-180",)`,
+      `nth(3, "bg-neutral-50")`,
+      `nth(-1, "bg-neutral-50")`,
+      `nth("2n + 1", "border-t")`,
+      `group("row", "hover", "underline")`,
+      `container("sidebar", "@md", "grid")`,
+      `supports(\`display: grid\`, "grid")`,
+      `on(match(kind, { a: "hover", b: "focus" }), "p-2")`,
+    ]) {
+      expect(kinds(code), code).toEqual([]);
+    }
+  });
+
+  it("says nothing about classes the scanner reads, whatever shape they take", () => {
+    for (const code of [
+      `on("hover", cond && "underline")`,
+      `on("hover", cond ? "underline" : undefined)`,
+      `on("hover", ["underline", cond && "font-bold"])`,
+      `on("hover", { underline: open })`,
+      `on("hover", [{ "font-bold": open }, "underline"])`,
+      `on("hover", match(tone, { a: "p-1", b: "p-2" }))`,
+      `on("hover", cn("p-1", cond && "p-2"))`,
+      `on("hover", until("md", "p-2"))`,
+      `on("hover", "p-2" as const)`,
+      `on("hover", \`underline\`)`,
+      `on("hover", { sm: "underline", lg: "font-bold" }[size])`,
+    ]) {
+      expect(kinds(code), code).toEqual([]);
+    }
+  });
+
+  it("says nothing about a call that builds nothing, or prefixes nothing", () => {
+    for (const code of [
+      `on("hover", undefined)`,
+      `on(state, false)`,
+      `on(state, null)`,
+      `on("hover", "")`,
+      `on("hover")`,
+      `on([], size)`,
+      // A function contributes nothing to a class value, as `false` does.
+      `on("hover", ({ base }) => render(base))`,
+      `on("hover", (x: number): string => x.toFixed())`,
+      `until("md", function () { return size; })`,
+    ]) {
+      expect(kinds(code), code).toEqual([]);
+    }
+  });
+
+  it("says nothing about a method of the same name on anything else", () => {
+    // `stream.on("end", …)` in a file that imports tailess is an event emitter's.
+    for (const code of [
+      `stream.on(event, handler)`,
+      `$(el).on("click", handler)`,
+      `emitter.data(key, value, cb)`,
+      `router.has(path, handler)`,
+    ]) {
+      expect(kinds(code), code).toEqual([]);
+    }
+  });
+
+  it("says nothing in a file that does not import the helper", () => {
+    // `on` from Solid, `has` from a set: ordinary identifiers.
+    expect(diagnose(`import { on } from "solid-js";\non(signal, (v) => v);`, "a.ts")).toEqual([]);
+    expect(
+      diagnose(`import { ss } from "tailess";\nconst has = (s, x) => x;\nhas(sel, size);`, "a.ts"),
+    ).toEqual([]);
+  });
+});
+
+/**
  * The walk over a recipe's class values was written out twice — once to enumerate them,
  * once to check them — and the second copy only ever asked one question. Both read
  * `recipeValues` now, so what is checked in `ss` is checked in a recipe.
@@ -852,6 +1031,24 @@ describe("a prefixed class the build cannot hand to Tailwind", () => {
     expect(kinds(`on("hover", fmt("{", x))`)).toEqual([]);
     // And about a double quote, which is carried now.
     expect(kinds(`ss({ md: 'after:content-["x"]' })`)).toEqual([]);
+    // And about a semicolon, carried too: Tailwind generates `md:bg-[url(…;base64,…)]`.
+    expect(kinds(`ss({ md: "bg-[url(data:image/png;base64,AAAA)]" })`)).toEqual([]);
+  });
+
+  it("names one holding both kinds of quote, which no directive string can hold", () => {
+    // Dropped like a brace, and as silent: `check` said there was nothing to check.
+    const [found] = diag("ss({ md: `after:content-['a\"b']` })");
+    expect(found?.kind).toBe("uncarried-class");
+    expect(found?.message).toContain(`"md:after:content-['a"b']"`);
+    expect(found?.message).toContain("both kinds of quote");
+    expect(kinds('on("hover", `before:content-[\'"\']`)')).toEqual(["uncarried-class"]);
+  });
+
+  it("names a both-quote value once, by the helper that took it", () => {
+    // The helper's own report already names it; the class built from it — `_` for each
+    // space — is the same mistake, not a second one.
+    expect(kinds(`supports('(content: "it\\'s")', "italic")`)).toEqual(["unusable-query"]);
+    expect(kinds(`has('[data-x="it\\'s"]', "p-2")`)).toEqual(["unusable-query"]);
   });
 });
 
