@@ -385,6 +385,61 @@ const cases: Array<{ src: string; env?: Record<string, unknown> }> = [
   {
     src: `ss({ md: "bg-[${Array(5).fill("radial-gradient(at_40%_20%,hsla(28,100%,74%,1)_0px,transparent_50%)").join(",")}]" })`,
   },
+
+  // A literal in a condition is no value of the argument, and is no longer read as one:
+  // the runtime builds `active:` or `hover:` here, never `touch:`. Every branch still is,
+  // under each helper that builds a variant, with the condition going both ways.
+  ...(
+    [
+      [`on(m === "touch" ? "active" : "hover", "underline")`, "m", "touch", "mouse"],
+      [`on(["touch", "pen"].includes(m) ? "active" : "hover", "underline")`, "m", "pen", "x"],
+      [`on(["dark", s === "" ? "hover" : "focus"], "underline")`, "s", "", "x"],
+      [`on(/^t/.test(m) ? "active" : "hover", "underline")`, "m", "touch", "mouse"],
+      [`on(/a?:/.test(m) ? "active" : "hover", "underline")`, "m", "a:", "b"],
+      [`until(bp === "" ? "md" : "lg", "hidden")`, "bp", "", "x"],
+      [`until(["sm", "md"].includes(bp) ? "lg" : "xl", "hidden")`, "bp", "sm", "2xl"],
+      [`between(bp === "lg" ? "sm" : "md", "lg", "grid")`, "bp", "lg", "x"],
+      [`data("value", v === "" ? "empty" : "set", "p-2")`, "v", "", "a"],
+      [`data("dir", step < 0 ? -1 : 1, "-translate-x-full")`, "step", -2, 2],
+      [`data("state", s === null ? "unset" : null, "p-2")`, "s", null, "x"],
+      [`aria("current", p === "home" ? "page" : "false", "font-semibold")`, "p", "home", "x"],
+      [`aria(n === "" ? "expanded" : "selected", "rotate-180")`, "n", "", "x"],
+      [`withPrefix(v === "" ? "[&>li]" : "[&>p]", "border-b")`, "v", "", "a"],
+      [`group("row", t === "" ? "hover" : "focus", "underline")`, "t", "", "x"],
+      [`peer("email", t === "x" ? "invalid" : "focus", "text-red-600")`, "t", "x", "y"],
+      [`container("sidebar", w === "wide" ? "@md" : "@sm", "p-4")`, "w", "wide", "x"],
+      [`has(sel === "" ? "> img" : "> svg", "p-2")`, "sel", "", "a"],
+      [`inside(t === "dark" ? ".dark" : ".light", "p-2")`, "t", "dark", "x"],
+      [`supports(k === "" ? "display: grid" : "display: flex", "p-2")`, "k", "", "a"],
+      [`nth(i === 0 ? 1 : 2, "p-2")`, "i", 0, 3],
+      [`nth(i === 0 ? "odd" : 2, "p-2")`, "i", 0, 3],
+    ] as const
+  ).flatMap(([src, name, yes, no]) => [
+    { src, env: { [name]: yes } },
+    { src, env: { [name]: no } },
+  ]),
+  // An attribute's value that answers yes or no builds `=true` or `=false`, never the
+  // literal it compares with or looks for.
+  ...(
+    [
+      [`data("active", tab === "home", "font-bold")`, { tab: "home" }, { tab: "x" }],
+      [`aria("pressed", a === b, "bg-blue-50")`, { a: 1, b: 1 }, { a: 1, b: 2 }],
+      [`data("big", n > 3, "p-2")`, { n: 5 }, { n: 1 }],
+      [`data("open", !closed, "p-2")`, { closed: false }, { closed: true }],
+      [`data("open", !!state, "p-2")`, { state: "a" }, { state: "" }],
+      [`data("kind", typeof v === "string", "p-2")`, { v: "x" }, { v: 1 }],
+      [`data("has", "k" in o, "p-2")`, { o: { k: 1 } }, { o: {} }],
+      [`data("multi", text.includes(" "), "tracking-tight")`, { text: "a b" }, { text: "ab" }],
+      [`data("multi", label?.includes(" "), "tracking-tight")`, { label: "a b" }, { label: null }],
+      [`data("multi", /\\s/.test(t), "tracking-tight")`, { t: "a b" }, { t: "ab" }],
+      [`data("ok", Boolean(v), "p-2")`, { v: 1 }, { v: 0 }],
+      [`data("state", busy ? "busy" : n > 0, "p-2")`, { busy: true, n: 0 }, { busy: false, n: 1 }],
+      [`data("state", busy ? "busy" : n > 0, "p-2")`, { busy: false, n: 0 }, { busy: false, n: 2 }],
+    ] as const
+  ).flatMap(([src, yes, no]) => [
+    { src, env: yes },
+    { src, env: no },
+  ]),
 ];
 
 describe("what the runtime builds, the scanner finds", () => {

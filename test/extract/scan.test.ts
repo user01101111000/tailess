@@ -7,6 +7,7 @@ import {
   parseObject,
   scanCalls,
   splitArgs,
+  yesOrNo,
 } from "../../src/extract/scan.js";
 
 describe("scanCalls", () => {
@@ -201,5 +202,53 @@ describe("operands", () => {
     expect(operands(`"a ? b : c"`)).toEqual(['"a ? b : c"']);
     expect(operands(`pick(a ? "x" : "y")`)).toEqual(['pick(a ? "x" : "y")']);
     expect(operands(`a?.b ?? "x"`)).toEqual(["a?.b", '"x"']);
+  });
+});
+
+describe("yesOrNo", () => {
+  it("recognises a comparison, a negation and a call that only answers yes or no", () => {
+    for (const part of [
+      `tab === "home"`,
+      `a !== b`,
+      `a == b`,
+      `n > 3`,
+      `n <= max`,
+      `"k" in o`,
+      `e instanceof Error`,
+      `typeof v === "string"`,
+      `!closed`,
+      `!!state`,
+      `!(a && b)`,
+      `text.includes(" ")`,
+      `label?.includes(" ")`,
+      `name.trim().startsWith("x")`,
+      `/\\s/.test(t)`,
+      `selected.has(id)`,
+      `Array.isArray(v)`,
+      `Boolean(v)`,
+    ]) {
+      expect(yesOrNo(part), part).toBe(true);
+    }
+  });
+
+  it("leaves alone a value that may be a string, and a type that looks like a comparison", () => {
+    for (const part of [
+      `"open"`,
+      `state`,
+      `-1`,
+      `null`,
+      `pick("open", "closed")`,
+      `names.join(" ")`,
+      `cast<string>(v)`,
+      `<const>["dark", "hover"]`,
+      `x as Array<string>`,
+      `(v) => v`,
+      `a.includes`,
+      `"a === b"`,
+      `fn(a === b)`,
+      `myBoolean(v)`,
+    ]) {
+      expect(yesOrNo(part), part).toBe(false);
+    }
   });
 });

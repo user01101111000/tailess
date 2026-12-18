@@ -189,6 +189,12 @@ describe("a prefix that cannot form a class name", () => {
     expect(kinds(`on(["dark", s === "" ? "hover" : "focus"], "underline")`)).toEqual([]);
   });
 
+  it("says nothing about the literal an attribute's yes-or-no value looks for", () => {
+    // The value is `true` or `false`; the space is what `includes` looks for.
+    expect(kinds(`data("multiword", text.includes(" "), "tracking-tight")`)).toEqual([]);
+    expect(kinds(`aria("label", label?.includes(" "), "p-2")`)).toEqual([]);
+  });
+
   it("still reports a branch that is spaced or empty", () => {
     expect(kinds(`data("words", many ? "two words" : "one", "p-2")`)).toEqual(["spaced-prefix"]);
     expect(kinds(`withPrefix(c ? "" : "[&>li]", "border-b")`)).toEqual(["blank-prefix"]);
@@ -857,6 +863,25 @@ describe("an argument of a helper the scanner cannot read", () => {
     ]) {
       expect(kinds(code), code).toEqual(["dynamic-value"]);
     }
+  });
+
+  it("says nothing about an attribute's value that answers yes or no", () => {
+    // Each is `true` or `false`, and the scanner enumerates both.
+    for (const code of [
+      `aria("pressed", a === b, "bg-blue-50")`,
+      `data("open", !closed, "p-2")`,
+      `data("big", n > 3, "p-2")`,
+      `data("selected", selected.has(id), "bg-blue-50")`,
+      `data("ok", Boolean(value), "p-2")`,
+    ]) {
+      expect(kinds(code), code).toEqual([]);
+    }
+  });
+
+  it("still reports an answer where a variant needs a word, and a value that is only a name", () => {
+    // A position or a state is no `true`; and a variable may hold anything at all.
+    expect(kinds(`nth(i === 0, "p-2")`)).toEqual(["dynamic-value"]);
+    expect(kinds(`data("open", isOpen, "p-2")`)).toEqual(["dynamic-value"]);
   });
 
   it("reports one through a namespace import, and one inside a bucket", () => {

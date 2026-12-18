@@ -26,6 +26,7 @@ import {
   scanMatchCalls,
   splitArgs,
   valueStrings,
+  yesOrNo,
 } from "./scan.js";
 
 /**
@@ -402,13 +403,16 @@ function withoutTypes(part: string): string {
  * — that the scanner cannot read, or `undefined`.
  *
  * Read the way the scanner reads it: a string literal in each branch of a ternary, each
- * side of `||` and `??`, each element of a state list. `numbers` is for an attribute's
- * value and a position, where the scanner reads a number, `true` and `false` as well.
+ * side of `||` and `??`, each element of a state list. An attribute's value and a position
+ * may be a number, `true` or `false` as well, and an attribute's value an answer —
+ * `a === b`, `!closed` — which the scanner reads as `true` and `false`.
  */
-function unreadableVariant(value: string, numbers: boolean): string | undefined {
+function unreadableVariant(value: string, role: string): string | undefined {
+  const numbers = role === "value" || role === "position";
   for (const part of operands(value)) {
     if (part === "" || contributesNothing.has(part) || extractStrings(part).length > 0) continue;
     if (numbers && staticValue(withoutTypes(part)) !== null) continue;
+    if (role === "value" && yesOrNo(part)) continue;
     return part;
   }
   return undefined;
@@ -487,7 +491,7 @@ function dynamicArguments(call: RawCall, report: Report): void {
     });
   for (const [index, role] of roles.entries()) {
     const text = given[index] as string;
-    const part = unreadableVariant(text, role === "value" || role === "position");
+    const part = unreadableVariant(text, role);
     if (part === undefined) continue;
     unreadable(
       role,
@@ -573,15 +577,18 @@ function unusableValues(name: string, arg: string, report: Report): void {
  * Report whitespace in the name or the value of a `data` / `aria` attribute variant.
  *
  * A space in either half lands inside `data-[name=value]`, which then reads as two
- * class names — the same failure a spaced prefix has.
+ * class names — the same failure a spaced prefix has. Only what the value can be: the
+ * `" "` in `text.includes(" ")` is what it looks for, and the value is `true` or `false`.
  */
 function spacedAttribute(
   name: string,
   args: readonly string[],
   report: (d: Diagnostic) => void,
 ): void {
-  for (const part of [args[0], args[1]]) {
-    for (const value of valueStrings(part ?? "")) {
+  const values = operands(args[1] ?? "").filter((part) => !yesOrNo(part));
+  const valueLiterals = values.flatMap((part) => extractStrings(part));
+  for (const strings of [valueStrings(args[0] ?? ""), valueLiterals]) {
+    for (const value of strings) {
       if (!whitespace.test(value)) continue;
       report({
         kind: "spaced-prefix",

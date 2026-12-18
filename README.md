@@ -1030,6 +1030,10 @@ withPrefix("peer-[.is-invalid]", "text-red-600");
 withPrefix("sidebar-open", "translate-x-0");    // a @custom-variant of your own
 ```
 
+It is the one helper that merges nothing — the others are built on it, and merge what it
+returns — so `withPrefix("[&>svg]", "p-4 p-2")` hands on both classes, and the stylesheet
+decides between them, in Tailwind's order rather than yours. Wrap it in `cn()` to merge.
+
 ### `vars` — values a class cannot carry
 
 Every class tailess produces has to be enumerable at build time, so the values inside it
@@ -1644,6 +1648,13 @@ both branches of a ternary, every key of an object, every element of an array. E
 candidates cost nothing — Tailwind ignores ones that don't resolve — while a missing one
 costs you the style.
 
+What a helper builds a *variant* from is read only from the values its argument can take:
+the branches of a ternary, both sides of `||` and `??`, the last of an `&&`. A literal a
+condition compares against is none of them. `on(mode === "touch" ? "active" : "hover", …)`
+builds `active:` or `hover:`, and reading `"touch"` as a state would put a variant with
+no rule among the candidates, which `check` reports. An attribute's value that answers
+yes or no — `tab === "home"`, `!closed`, `text.includes(" ")` — is `true` or `false`.
+
 ✅ **Seen**
 
 ```tsx
@@ -1661,6 +1672,8 @@ on(["dark", "hover"], "bg-black")                   // compound variants
 data("state", open ? "open" : "closed", "p-2")      // both values
 data("level", 2, "p-2")                             // numbers and booleans
 data("dir", next ? 1 : -1, "p-2")                   // a negative number too
+data("active", tab === "home", "font-bold")         // an answer: =true and =false
+on(mode === "touch" ? "active" : "hover", "p-2")    // the branches — never "touch"
 aria("current", "page", "font-bold")                // aria-[current=page]:font-bold
 supports("display: grid", "grid")                   // the space is escaped for you
 group("row", "hover", "underline")                  // group-hover/row:underline
@@ -1804,10 +1817,13 @@ you want checked there. A barrel reached as a namespace (`import * as u from
 
 Two conflicting utilities are judged with the default `tailwind-merge`, because the build
 cannot run yours. A project that calls `configure({ merge })` — shorthand or not — gets
-no reports of that kind rather than wrong ones. When the class dropped, or the one that
-replaces it, is one your CSS adds and the default merge misreads, the report says that
-instead of calling a class unused: "drop the unused one" would delete the font size you
-meant to keep.
+no reports of that kind rather than wrong ones. Neither does a bare `withPrefix`, which
+merges nothing: both classes reach the element and the stylesheet decides, so the one the
+merge would drop is often the one that applies. Inside `on(…)` or a bucket, which merge
+what it returns, its classes are judged like any other. When the class dropped, or the
+one that replaces it, is one your CSS adds and the default merge misreads, the report says
+that instead of calling a class unused: "drop the unused one" would delete the font size
+you meant to keep.
 
 **A renamed import** is the widest of them. The scanner finds calls by identifier, so
 `import { ss as tw } from "tailess"` is one line that removes every prefixed class its
@@ -1848,6 +1864,7 @@ data("state", state, "opacity-100")                // ❌ reported — the value
 ss({ md: on("hover", size) })                      // ❌ reported, by on() as its own call
 data("state", open ? "open" : "closed", "p-2")     // ✅ both values are read
 data("dir", next ? 1 : -1, "-translate-x-full")    // ✅ numbers too, and their sign
+aria("pressed", a === b, "bg-blue-50")             // ✅ an answer — =true or =false
 ```
 
 `data` was the quietest of these. For a value it cannot read, the scanner enumerates the
@@ -1881,7 +1898,10 @@ classes: `on("hover", { base: "underline", md: "font-bold" })` builds
 so an `ss` map is one too — and the runtime is completely silent, so this check is what
 catches it. It reads the same mistake in a `responsive` breakpoint
 (`responsive("p-2", { md: { hover: "p-4" } })` builds `md:hover`) and in a `match`
-option.
+option. `match` adds no prefix, so there a key that is also a class name is taken for
+one of yours — `{ active: isActive }` for a `.active` your CSS defines, `{ dark: true }`
+for the class that dark mode's class strategy looks for — unless its value is a class
+list: `{ hover: "underline" }` meant a bucket.
 
 ```ts
 ss({ md: on("hover", "underline") })      // ✅ this way round — "md:hover:underline"

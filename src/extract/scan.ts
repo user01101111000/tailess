@@ -1072,6 +1072,50 @@ export function valueStrings(text: string): string[] {
   return operands(text).flatMap((part) => extractStrings(part));
 }
 
+/** A comparison at the start of the text: `===`, `!==`, `==`, `!=`, `<=`, `>=`, ` < `, ` > `, `in`, `instanceof`. */
+const comparison = /^(?:[=!]==?|[<>]=|\s[<>]\s|\s(?:in|instanceof)\s)/;
+
+/** Text that ends in the name of a call that only ever answers `true` or `false`. */
+const predicateName =
+  /(?:\.\s*(?:includes|startsWith|endsWith|test|has|hasOwn|hasOwnProperty|hasAttribute|some|every|isArray|matches|contains)|(?:^|[^\w$.])Boolean)\s*$/;
+
+/**
+ * Whether a value part answers yes or no — a comparison, a negation, or a call that only
+ * ever returns `true` or `false` — so that it is one of those two, and never a literal in
+ * it. A part of {@link operands}: a ternary or a `&&` has already been split.
+ *
+ * What an attribute's value needs. `data("active", tab === "home", …)` builds
+ * `data-[active=true]:` or `data-[active=false]:`; reading its literal enumerated
+ * `data-[active=home]:`, a class the call never builds, and `check` passed while both of
+ * the call's own were unstyled. `data("multiword", text.includes(" "), …)` was reported as
+ * whitespace inside the variant, with advice to write the space it tests for as `_`.
+ *
+ * A bare `<` or `>` counts only with whitespace on both sides, as a comparison is
+ * written: `Array<string>` and `<const>[…]` are types.
+ */
+export function yesOrNo(part: string): boolean {
+  const blank = maskLiterals(part.trim(), true);
+  if (/^!(?!=)/.test(blank)) return true;
+  let depth = 0;
+  for (let i = 0; i < blank.length; i += 1) {
+    const c = blank[i];
+    if (c === "(" || c === "[" || c === "{") depth += 1;
+    else if (c === ")" || c === "]" || c === "}") depth -= 1;
+    else if (depth === 0 && comparison.test(blank.slice(i, i + 12))) return true;
+  }
+  if (!blank.endsWith(")")) return false;
+  // The parenthesis the last one closes, and the name in front of it.
+  depth = 0;
+  for (let i = blank.length - 1; i >= 0; i -= 1) {
+    const c = blank[i];
+    if (c === ")" || c === "]" || c === "}") depth += 1;
+    else if ((c === "(" || c === "[" || c === "{") && --depth === 0) {
+      return predicateName.test(blank.slice(0, i));
+    }
+  }
+  return false;
+}
+
 /**
  * Scan source code for tailess helper calls (bare or as a method, e.g. `st.ss`)
  * and return each with its raw top-level arguments. Nested calls are found too,

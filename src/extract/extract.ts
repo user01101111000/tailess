@@ -11,11 +11,14 @@ import {
   maskLiterals,
   namespaceNames,
   objectLiterals,
+  operands,
   outerCalls,
   parseObject,
   type RawCall,
   scanCalls,
   splitArgs,
+  valueStrings,
+  yesOrNo,
 } from "./scan.js";
 
 /**
@@ -192,23 +195,35 @@ function attributePrefixes(
   nameArg: string | undefined,
   valueArg = "",
 ): string[] {
-  const values = extractStrings(valueArg);
-  const masked = maskLiterals(valueArg, true);
+  // Only the parts the value can be: `v === 0 ? "empty" : "set"` is `empty` or `set`,
+  // and the `0` it is compared with is no value of it. A part that answers yes or no is
+  // `true` or `false`, whatever it compares: `tab === "home"` is never `home`.
+  const parts = operands(valueArg);
+  const answers = parts.filter((part) => yesOrNo(part));
+  const literals = parts.filter((part) => !yesOrNo(part));
+  const masked = literals.map((part) => maskLiterals(part, true));
+  const values = literals.flatMap((part) => extractStrings(part));
   const whole = staticValue(valueArg.trim());
   if (whole !== null) {
     if (!values.includes(whole)) values.push(whole);
   } else {
-    for (const value of staticValues(masked)) if (!values.includes(value)) values.push(value);
+    for (const text of masked) {
+      for (const value of staticValues(text)) if (!values.includes(value)) values.push(value);
+    }
   }
   for (const word of ["true", "false"]) {
-    if (literalWord(masked, word) && !values.includes(word)) values.push(word);
+    const given = answers.length > 0 || masked.some((text) => literalWord(text, word));
+    if (given && !values.includes(word)) values.push(word);
   }
   // `null`/`undefined` (or a non-literal value) means the presence form — in any
-  // branch, not only as the whole argument.
+  // branch, not only as the whole argument. So does an answer reached through `?.`:
+  // `label?.includes(" ")` is `undefined` when there is no label.
   const presence =
-    values.length === 0 || literalWord(masked, "null") || literalWord(masked, "undefined");
+    values.length === 0 ||
+    masked.some((text) => literalWord(text, "null") || literalWord(text, "undefined")) ||
+    answers.some((part) => maskLiterals(part, true).includes("?."));
   const prefixes: string[] = [];
-  for (const name of extractStrings(nameArg ?? "")) {
+  for (const name of valueStrings(nameArg ?? "")) {
     if (presence) prefixes.push(`${kind}-[${name}]`);
     for (const value of values) prefixes.push(`${kind}-[${name}=${value}]`);
   }
@@ -359,6 +374,12 @@ function bucketTokens(argText: string | undefined): string[] {
  * The result deliberately over-approximates: both branches of a ternary and every
  * entry of a conditional object are emitted, since either may appear at runtime.
  * A few extra unused candidates cost nothing; a missing one costs you the style.
+ *
+ * Except where the extra one is a variant. What a helper builds a variant from is read
+ * from the parts its argument can be ({@link valueStrings}), not every literal in it: a
+ * condition's `"touch"` in `on(mode === "touch" ? "active" : "hover", …)` made
+ * `touch:underline`, a class whose utility resolves on its own, so `check` reported the
+ * variant as one with no rule — and failed code that works.
  *
  * Values that aren't statically knowable — a variable, an interpolated template,
  * a spread — cannot be recovered and are skipped.
@@ -543,25 +564,30 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
       const push = (prefix: string) => {
         if (prefix !== "" && !prefixes.includes(prefix)) prefixes.push(prefix);
       };
-      // Each list is one stack, and each of its elements is a *position* that may hold
-      // alternatives — `["dark", c ? "hover" : "focus"]` is two stacks, not the one
-      // `dark:hover:focus` that joining every string in it produced.
-      const lists = arrayLiterals(stateArg);
-      let rest = stateArg;
-      for (const list of lists) {
-        let stacks = [""];
-        for (const element of splitArgs(arrayBody(list))) {
-          const options = extractStrings(element);
-          if (options.length === 0) continue;
-          stacks = stacks
-            .flatMap((stack) => options.map((state) => (stack ? `${stack}:${state}` : state)))
-            .slice(0, maxStacks);
+      // Each part the argument can be is a state, or a list that is one stack. Each of a
+      // list's elements is a *position* that may hold alternatives — `["dark", c ? "hover"
+      // : "focus"]` is two stacks, not the one `dark:hover:focus` that joining every string
+      // in it produced. A literal in a condition is neither: `mode === "touch" ? "active" :
+      // "hover"` builds `active:` or `hover:`, never the `touch:` that `check` then failed.
+      // A list is found wherever it sits in its part, since `<const>["dark", "hover"]` is
+      // a list as much as `["dark", "hover"] as const` is.
+      for (const part of operands(stateArg, true)) {
+        let rest = part;
+        for (const list of arrayLiterals(part)) {
+          let stacks = [""];
+          for (const element of splitArgs(arrayBody(list))) {
+            const options = valueStrings(element);
+            if (options.length === 0) continue;
+            stacks = stacks
+              .flatMap((stack) => options.map((state) => (stack ? `${stack}:${state}` : state)))
+              .slice(0, maxStacks);
+          }
+          for (const stack of stacks) push(stack);
+          rest = rest.replace(list, " ");
         }
-        for (const stack of stacks) push(stack);
-        rest = rest.replace(list, " ");
+        // A state outside any list stands alone: `c ? ["dark", "hover"] : "focus"`.
+        for (const state of extractStrings(rest)) push(state);
       }
-      // A state outside any list stands alone: `c ? ["dark", "hover"] : "focus"`.
-      for (const state of extractStrings(rest)) push(state);
       // `on` is the one helper name every event emitter shares, and a method call on
       // anything might be a namespace import — so `stream.on("end", …)` and
       // `$(el).on("click", …)` were read as ours, and `end:animate-spin` failed the gate
@@ -581,7 +607,7 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
 
     case "until": {
       if (args.length < 2) return;
-      const keys = extractStrings(args[0] ?? "");
+      const keys = valueStrings(args[0] ?? "");
       emitValue(
         args[1] ?? "",
         keys.map((key) => `max-${key}`),
@@ -594,8 +620,8 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
     case "between": {
       if (args.length < 3) return;
       const prefixes: string[] = [];
-      for (const min of extractStrings(args[0] ?? "")) {
-        for (const max of extractStrings(args[1] ?? "")) prefixes.push(`${min}:max-${max}`);
+      for (const min of valueStrings(args[0] ?? "")) {
+        for (const max of valueStrings(args[1] ?? "")) prefixes.push(`${min}:max-${max}`);
       }
       emitValue(args[2] ?? "", prefixes, add, follow);
       return;
@@ -617,7 +643,7 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
         emitValue(args[2] ?? "", attributePrefixes("aria", args[0], args[1]), add, follow);
         return;
       }
-      const names = extractStrings(args[0] ?? "");
+      const names = valueStrings(args[0] ?? "");
       emitValue(
         args[1] ?? "",
         names.map((name) => `aria-${name}`),
@@ -629,7 +655,7 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
 
     case "withPrefix": {
       if (args.length < 2) return;
-      emitValue(args[1] ?? "", extractStrings(args[0] ?? ""), add, follow);
+      emitValue(args[1] ?? "", valueStrings(args[0] ?? ""), add, follow);
       return;
     }
 
@@ -643,8 +669,8 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
     case "peer": {
       if (args.length < 3) return;
       const prefixes: string[] = [];
-      for (const label of extractStrings(args[0] ?? "")) {
-        for (const state of extractStrings(args[1] ?? "")) {
+      for (const label of valueStrings(args[0] ?? "")) {
+        for (const state of valueStrings(args[1] ?? "")) {
           prefixes.push(`${name}-${state}/${label}`);
         }
       }
@@ -656,8 +682,8 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
     case "container": {
       if (args.length < 3) return;
       const prefixes: string[] = [];
-      for (const label of extractStrings(args[0] ?? "")) {
-        for (const key of extractStrings(args[1] ?? "")) prefixes.push(`${key}/${label}`);
+      for (const label of valueStrings(args[0] ?? "")) {
+        for (const key of valueStrings(args[1] ?? "")) prefixes.push(`${key}/${label}`);
       }
       emitValue(args[2] ?? "", prefixes, add, follow);
       return;
@@ -671,7 +697,7 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
     case "inside": {
       if (args.length < 2) return;
       const variant = name === "has" ? "has" : name === "notHas" ? "not-has" : "in";
-      const selectors = extractStrings(args[0] ?? "");
+      const selectors = valueStrings(args[0] ?? "");
       emitValue(
         args[1] ?? "",
         selectors.map((selector) => `${variant}-[${escapeCondition(selector)}]`),
@@ -701,15 +727,19 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
     case "nthLastOfType": {
       if (args.length < 2) return;
       const variant = nthVariants[name];
-      const arg = args[0] ?? "";
-      const prefixes = extractStrings(arg).map((value) => `${variant}-[${escapeCondition(value)}]`);
-      // The sweep runs over the argument with its strings blanked, rather than being
+      const parts = operands(args[0] ?? "");
+      const prefixes = parts
+        .flatMap((part) => extractStrings(part))
+        .map((value) => `${variant}-[${escapeCondition(value)}]`);
+      // The sweep runs over each part with its strings blanked, rather than being
       // skipped whenever a string is present. `nth(cond ? 2 : "odd", …)` has both, and
       // the old gate dropped the numeric branch entirely and silently; blanking keeps the
       // digits inside `"3n+1"` from being read as a position while a bare `2` beside it
-      // is still found.
-      for (const value of staticValues(maskLiterals(arg, true))) {
-        prefixes.push(`${variant}-${value}`);
+      // is still found. Only the parts: `i === 0 ? 1 : 2` is never `0`.
+      for (const part of parts) {
+        for (const value of staticValues(maskLiterals(part, true))) {
+          prefixes.push(`${variant}-${value}`);
+        }
       }
       emitValue(args[1] ?? "", prefixes, add, follow);
       return;
@@ -719,7 +749,7 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
     case "notSupports": {
       if (args.length < 2) return;
       const kind = name === "supports" ? "supports" : "not-supports";
-      const conditions = extractStrings(args[0] ?? "");
+      const conditions = valueStrings(args[0] ?? "");
       emitValue(
         args[1] ?? "",
         conditions.map((condition) => `${kind}-[${escapeCondition(condition)}]`),
