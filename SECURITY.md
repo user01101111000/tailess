@@ -36,10 +36,13 @@ file system and no `eval`, and it has one dependency, `tailwind-merge`.
 
 ## Supply chain
 
-Releases are published from CI with [npm provenance](https://docs.npmjs.com/generating-provenance-statements),
-so every version on npm is traceable to the commit and the workflow that built it. The
-publishing step is pinned to a commit SHA rather than a moving tag, since it runs with
-the npm token in its environment.
+Releases are published from CI through npm's
+[trusted publishing](https://docs.npmjs.com/trusted-publishers): the release job proves who
+it is with a short-lived OIDC token, which only `release.yml` in this repository can trade
+for the right to publish, and no npm token is stored in the repository. Every version
+carries [npm provenance](https://docs.npmjs.com/generating-provenance-statements), so it is
+traceable to the commit and the workflow run that built it. The release job's actions are
+pinned to a commit SHA rather than a moving tag, since that job can publish.
 
 ## Supported versions
 

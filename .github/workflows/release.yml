@@ -30,8 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Both pinned to a commit, like the publish step below and for its reason: this job
-      # holds `id-token: write`, `contents: write` and the npm token, and a moved tag runs
-      # whatever it points at inside it. setup-node's post step even runs after the publish.
+      # holds `id-token: write` and `contents: write`, and a moved tag runs whatever it
+      # points at inside it. setup-node's post step even runs after the publish.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # 24, for two floors at once.
@@ -73,20 +73,19 @@ jobs:
       # commit, finished before this job starts. What is left here is the build the
       # publish itself needs, and running it here means a build failure stops the job
       # before the publish step starts. That step still runs `prepublishOnly` — the build
-      # and both package checks — with the npm token in its environment, so the toolchain
-      # is inside the token's reach there; building and packing in a job with no secrets,
-      # then publishing the tarball, is what would take it out.
+      # and both package checks — in a job that can trade an OIDC token for the right to
+      # publish, so the toolchain has that reach there; building and packing in a job
+      # without `id-token: write`, then publishing the tarball, is what would take it out.
       - name: Build
         run: npm run build
 
       # Pinned to a commit, not the moving `v2` tag: this step runs with `id-token:
-      # write` and the npm token in its environment, so whoever can move that tag can
-      # publish as this package. Bump it deliberately, the way a dependency is bumped —
-      # and read its inputs when you do. Every one of these was renamed in v2
-      # (`publish` -> `publish-script`, `version` -> `version-script`, `commit` ->
-      # `commit-message`, `title` -> `pr-title`), and an input a GitHub action does not
-      # declare is a warning rather than an error, so the step kept running with no
-      # publish script at all and failed further in.
+      # write`, so whoever can move that tag can publish as this package. Bump it
+      # deliberately, the way a dependency is bumped — and read its inputs when you do.
+      # Every one of these was renamed in v2 (`publish` -> `publish-script`, `version` ->
+      # `version-script`, `commit` -> `commit-message`, `title` -> `pr-title`), and an
+      # input a GitHub action does not declare is a warning rather than an error, so the
+      # step kept running with no publish script at all and failed further in.
       - name: Create release PR or publish to npm
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
@@ -96,10 +95,16 @@ jobs:
           pr-title: "chore: release"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # A fallback, not the credential. With a trusted publisher configured for this
-          # workflow file on npmjs.com (the package's Settings), npm authenticates with
-          # the job's OIDC token first and only falls back to a stored token if that
-          # fails. A stored token expires on its own schedule, between releases, and
-          # nothing says so until the one job that needs it.
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # No npm token, on purpose. npm publishes through the trusted publisher set up
+          # for this file on npmjs.com: `npm publish` trades the job's OIDC token for one
+          # that can publish this package, and nothing else, for the length of the job.
+          #
+          # A stored `NPM_TOKEN` sat here as a fallback, and it is what published every
+          # version from 0.1.0 to 0.23.0: no trusted publisher matched, npm reports a
+          # failed exchange at verbose level only, and the token answered instead. The
+          # runs looked clean while a long-lived secret did the work — one the registry
+          # can stop accepting between releases, as it did between 0.13.0 and 0.14.0.
+          # Without it, a trusted publisher that does not name this repository and this
+          # file fails the publish rather than letting anything else in. setup-node's
+          # `.npmrc` still reads `${NODE_AUTH_TOKEN}`; unset, npm keeps that text as the
+          # token, and a successful exchange replaces it.
