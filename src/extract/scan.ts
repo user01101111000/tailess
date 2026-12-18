@@ -966,6 +966,157 @@ export function arrayBody(text: string): string {
 }
 
 /**
+ * The index of the first top-level `op` in `blank` — the value with its strings and
+ * comments masked — or -1. Top level means outside every `()`, `[]` and `{}`.
+ */
+function topLevel(blank: string, op: RegExp): number {
+  let depth = 0;
+  for (let i = 0; i < blank.length; i += 1) {
+    const c = blank[i];
+    if (c === "(" || c === "[" || c === "{") depth += 1;
+    else if (c === ")" || c === "]" || c === "}") depth -= 1;
+    else if (depth === 0 && op.test(blank.slice(i, i + 2))) return i;
+  }
+  return -1;
+}
+
+/** Where the bracket opening `blank` closes, or -1. */
+function closing(blank: string): number {
+  let depth = 0;
+  for (let i = 0; i < blank.length; i += 1) {
+    const c = blank[i];
+    if (c === "(" || c === "[" || c === "{") depth += 1;
+    else if ((c === ")" || c === "]" || c === "}") && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/**
+ * The top-level `?` of a ternary in `blank` and the `:` that closes it, or `undefined`.
+ * `?.` and `??` are not ternaries; a nested ternary's `:` is its own.
+ */
+function ternary(blank: string): [question: number, colon: number] | undefined {
+  let depth = 0;
+  let question = -1;
+  let nested = 0;
+  for (let i = 0; i < blank.length; i += 1) {
+    const c = blank[i];
+    if (c === "(" || c === "[" || c === "{") depth += 1;
+    else if (c === ")" || c === "]" || c === "}") depth -= 1;
+    else if (depth !== 0) continue;
+    else if (c === "?") {
+      if (blank[i + 1] === "." || blank[i + 1] === "?" || blank[i - 1] === "?") continue;
+      if (question === -1) question = i;
+      else nested += 1;
+    } else if (c === ":" && question !== -1) {
+      if (nested === 0) return [question, i];
+      nested -= 1;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The parts of an expression that can be its value.
+ *
+ * Both branches of a ternary, both sides of `||` and `??`, the last of an `&&` chain —
+ * the ones before it are conditions — and every element of an array. A literal anywhere
+ * used to vouch for the whole value, so `cond ? size : "p-2"`, `[size, "flex"]` and
+ * `size ?? "p-2"` all read as fine while `size` built a class nothing enumerated.
+ *
+ * An array is split into its elements only once no operator splits the text:
+ * `["sm", "md"].includes(size) ? "p-2" : "p-4"` is a condition in front of a ternary, and
+ * reading it as a list kept the condition's strings and lost both branches. `keepLists`
+ * hands a list back whole, for `on`, where a list is one stack of states.
+ */
+export function operands(value: string, keepLists = false): string[] {
+  const text = value.trim();
+  const blank = maskLiterals(text, true);
+  if (text.startsWith("(") && closing(blank) === blank.length - 1) {
+    return operands(text.slice(1, -1), keepLists);
+  }
+  const split = ternary(blank);
+  if (split) {
+    const [question, colon] = split;
+    return [
+      ...operands(text.slice(question + 1, colon), keepLists),
+      ...operands(text.slice(colon + 1), keepLists),
+    ];
+  }
+  for (const [op, keepAll] of [
+    [/^(?:\|\||\?\?)/, true],
+    [/^&&/, false],
+  ] as const) {
+    const at = topLevel(blank, op);
+    if (at === -1) continue;
+    const right = operands(text.slice(at + 2), keepLists);
+    return keepAll ? [...operands(text.slice(0, at), keepLists), ...right] : right;
+  }
+  if (!keepLists && isArrayLiteral(text)) {
+    return splitArgs(arrayBody(text)).flatMap((element) => operands(element));
+  }
+  return [text];
+}
+
+/**
+ * The string literals `text` can evaluate to: those in the parts {@link operands} returns.
+ *
+ * A literal in a condition is not one of them. `on(mode === "touch" ? "active" : "hover",
+ * …)` builds `active:` or `hover:`, and reading every literal in the argument put
+ * `touch:underline` among the candidates — which nothing generates a rule for, so `check`
+ * failed code that works. `data("words", name.includes(" ") ? "many" : "one", …)` was
+ * the diagnostics' version of it: the `" "` it tests for, reported as whitespace inside
+ * the variant.
+ */
+export function valueStrings(text: string): string[] {
+  return operands(text).flatMap((part) => extractStrings(part));
+}
+
+/** A comparison at the start of the text: `===`, `!==`, `==`, `!=`, `<=`, `>=`, ` < `, ` > `, `in`, `instanceof`. */
+const comparison = /^(?:[=!]==?|[<>]=|\s[<>]\s|\s(?:in|instanceof)\s)/;
+
+/** Text that ends in the name of a call that only ever answers `true` or `false`. */
+const predicateName =
+  /(?:\.\s*(?:includes|startsWith|endsWith|test|has|hasOwn|hasOwnProperty|hasAttribute|some|every|isArray|matches|contains)|(?:^|[^\w$.])Boolean)\s*$/;
+
+/**
+ * Whether a value part answers yes or no — a comparison, a negation, or a call that only
+ * ever returns `true` or `false` — so that it is one of those two, and never a literal in
+ * it. A part of {@link operands}: a ternary or a `&&` has already been split.
+ *
+ * What an attribute's value needs. `data("active", tab === "home", …)` builds
+ * `data-[active=true]:` or `data-[active=false]:`; reading its literal enumerated
+ * `data-[active=home]:`, a class the call never builds, and `check` passed while both of
+ * the call's own were unstyled. `data("multiword", text.includes(" "), …)` was reported as
+ * whitespace inside the variant, with advice to write the space it tests for as `_`.
+ *
+ * A bare `<` or `>` counts only with whitespace on both sides, as a comparison is
+ * written: `Array<string>` and `<const>[…]` are types.
+ */
+export function yesOrNo(part: string): boolean {
+  const blank = maskLiterals(part.trim(), true);
+  if (/^!(?!=)/.test(blank)) return true;
+  let depth = 0;
+  for (let i = 0; i < blank.length; i += 1) {
+    const c = blank[i];
+    if (c === "(" || c === "[" || c === "{") depth += 1;
+    else if (c === ")" || c === "]" || c === "}") depth -= 1;
+    else if (depth === 0 && comparison.test(blank.slice(i, i + 12))) return true;
+  }
+  if (!blank.endsWith(")")) return false;
+  // The parenthesis the last one closes, and the name in front of it.
+  depth = 0;
+  for (let i = blank.length - 1; i >= 0; i -= 1) {
+    const c = blank[i];
+    if (c === ")" || c === "]" || c === "}") depth += 1;
+    else if ((c === "(" || c === "[" || c === "{") && --depth === 0) {
+      return predicateName.test(blank.slice(0, i));
+    }
+  }
+  return false;
+}
+
+/**
  * Scan source code for tailess helper calls (bare or as a method, e.g. `st.ss`)
  * and return each with its raw top-level arguments. Nested calls are found too,
  * since the search covers the argument text as well.

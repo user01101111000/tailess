@@ -11,7 +11,6 @@ import { recipeValues } from "./recipe.js";
 import {
   anyTailessImport,
   argCount,
-  arrayBody,
   dictionaryKeys,
   extractStrings,
   helperNames,
@@ -20,11 +19,14 @@ import {
   maskLiterals,
   namespaceNames,
   objectLiterals,
+  operands,
   parseObject,
   type RawCall,
   scanCalls,
   scanMatchCalls,
   splitArgs,
+  valueStrings,
+  yesOrNo,
 } from "./scan.js";
 
 /**
@@ -190,14 +192,36 @@ const everyKey = new Set<string>([
  * The keys that are also plausible class names of someone's own.
  *
  * A dash rules it out: nobody writes a class called `group-hover` or `max-md`, and a
- * breakpoint is not a class name either. What is left — `first`, `last`, `open`,
+ * breakpoint is not a class name either, nor are `*` and `**`, the child variants. What
+ * is left — `first`, `last`, `open`,
  * `checked`, `disabled`, `active` — is exactly the vocabulary of a `clsx` dictionary
  * (`.active` in Bootstrap, `.open` in a CSS module), so for those the report has to name
  * both readings instead of asserting the one that happens to be more common.
  */
 const ambiguousAsClass = new Set<string>(
-  stateKeys.filter((key) => !key.includes("-") && !(screenKeys as readonly string[]).includes(key)),
+  stateKeys.filter(
+    (key) => /^[a-z]+$/.test(key) && !(screenKeys as readonly string[]).includes(key),
+  ),
 );
+
+/**
+ * True when an entry `key: …` of an object literal in `text` has a class list for its
+ * value: `{ hover: "underline" }`. A clsx dictionary's value is a condition —
+ * `{ active: isActive }` — and nobody writes one whose condition is a class list, so a
+ * string there is a bucket's classes, which never reach the element.
+ */
+function classValued(text: string, key: string): boolean {
+  return objectLiterals(text).some((map) =>
+    parseObject(map).some((entry) => entry.key === key && operands(entry.value).some(classList)),
+  );
+}
+
+/** A part of a value that is one string literal with a class in it — not `""`. */
+function classList(part: string): boolean {
+  const value = withoutTypes(part);
+  const strings = extractStrings(value);
+  return strings.length === 1 && /^["'`][\s\S]*["'`]$/.test(value) && /\S/.test(strings[0] ?? "");
+}
 
 /**
  * Report an `ss` map handed to a helper that takes a flat class value.
@@ -215,18 +239,27 @@ const ambiguousAsClass = new Set<string>(
  *
  * `fix` is the rewrite to offer, given the key: for the prefixing helpers it is nesting
  * the other way round; for a value of `responsive` or `match` it is wrapping it in `ss`.
+ *
+ * `prefixed` is false for `match`, the one of them that adds no prefix. There a key that
+ * is also a plausible class name is the project's own class, which works when its CSS has
+ * one: `{ active: isActive }` is Bootstrap's `.active`, `{ dark: true }` the class
+ * Tailwind's class strategy for dark mode looks for. Only a class list for its value —
+ * `{ hover: "underline" }` — shows the key was meant as a bucket.
  */
 function bucketMapAsDictionary(
   name: string,
   text: string | undefined,
   report: (d: Diagnostic) => void,
   fix: (key: string) => string = (key) => `Nest the other way round: ss({ ${key}: ${name}(…) }).`,
+  prefixed = true,
 ): void {
   if (!text) return;
   // Spelled-out entries only. `({ open, dark }) => …` is a destructuring parameter, not a
   // dictionary, and it is the commonest object literal in a component file.
   for (const key of dictionaryKeys(text, true, false)) {
     if (!everyKey.has(key)) continue;
+    const ownClass = ambiguousAsClass.has(key);
+    if (ownClass && !prefixed && !classValued(text, key)) continue;
     report({
       kind: "bucket-as-dictionary",
       message:
@@ -238,7 +271,7 @@ function bucketMapAsDictionary(
         // is not the only way to land here. The class is dead either way, but only one of
         // the two readings has the rewrite above as its fix, and asserting the wrong one
         // sends the reader to change code that was doing what they meant.
-        (ambiguousAsClass.has(key)
+        (ownClass && prefixed
           ? ` If "${key}" really is your own class name, it is not the nesting that is ` +
             `wrong — it still takes the ${name}() prefix, and nothing generates a rule ` +
             `for "${key}".`
@@ -260,89 +293,6 @@ const contributesNothing = new Set([
   "''",
   "``",
 ]);
-
-/**
- * The index of the first top-level `op` in `blank` — the value with its strings and
- * comments masked — or -1. Top level means outside every `()`, `[]` and `{}`.
- */
-function topLevel(blank: string, op: RegExp): number {
-  let depth = 0;
-  for (let i = 0; i < blank.length; i += 1) {
-    const c = blank[i];
-    if (c === "(" || c === "[" || c === "{") depth += 1;
-    else if (c === ")" || c === "]" || c === "}") depth -= 1;
-    else if (depth === 0 && op.test(blank.slice(i, i + 2))) return i;
-  }
-  return -1;
-}
-
-/**
- * The parts of a bucket value that become classes.
- *
- * Both branches of a ternary, both sides of `||` and `??`, the last of an `&&` chain —
- * the ones before it are conditions — and every element of an array. A literal anywhere
- * used to vouch for the whole value, so `cond ? size : "p-2"`, `[size, "flex"]` and
- * `size ?? "p-2"` all read as fine while `size` built a class nothing enumerated.
- */
-function operands(value: string): string[] {
-  const text = value.trim();
-  if (isArrayLiteral(text)) return splitArgs(arrayBody(text)).flatMap(operands);
-  const blank = maskLiterals(text, true);
-  if (text.startsWith("(") && closing(blank) === blank.length - 1) {
-    return operands(text.slice(1, -1));
-  }
-  const split = ternary(blank);
-  if (split) {
-    const [question, colon] = split;
-    return [...operands(text.slice(question + 1, colon)), ...operands(text.slice(colon + 1))];
-  }
-  for (const [op, keepAll] of [
-    [/^(?:\|\||\?\?)/, true],
-    [/^&&/, false],
-  ] as const) {
-    const at = topLevel(blank, op);
-    if (at === -1) continue;
-    const right = operands(text.slice(at + 2));
-    return keepAll ? [...operands(text.slice(0, at)), ...right] : right;
-  }
-  return [text];
-}
-
-/** Where the bracket opening `blank` closes, or -1. */
-function closing(blank: string): number {
-  let depth = 0;
-  for (let i = 0; i < blank.length; i += 1) {
-    const c = blank[i];
-    if (c === "(" || c === "[" || c === "{") depth += 1;
-    else if ((c === ")" || c === "]" || c === "}") && --depth === 0) return i;
-  }
-  return -1;
-}
-
-/**
- * The top-level `?` of a ternary in `blank` and the `:` that closes it, or `undefined`.
- * `?.` and `??` are not ternaries; a nested ternary's `:` is its own.
- */
-function ternary(blank: string): [question: number, colon: number] | undefined {
-  let depth = 0;
-  let question = -1;
-  let nested = 0;
-  for (let i = 0; i < blank.length; i += 1) {
-    const c = blank[i];
-    if (c === "(" || c === "[" || c === "{") depth += 1;
-    else if (c === ")" || c === "]" || c === "}") depth -= 1;
-    else if (depth !== 0) continue;
-    else if (c === "?") {
-      if (blank[i + 1] === "." || blank[i + 1] === "?" || blank[i - 1] === "?") continue;
-      if (question === -1) question = i;
-      else nested += 1;
-    } else if (c === ":" && question !== -1) {
-      if (nested === 0) return [question, i];
-      nested -= 1;
-    }
-  }
-  return undefined;
-}
 
 /** A bare identifier: a shorthand property, `{ md }`, is `md: md`. */
 const identifier = /^[A-Za-z_$][\w$]*$/;
@@ -453,13 +403,16 @@ function withoutTypes(part: string): string {
  * — that the scanner cannot read, or `undefined`.
  *
  * Read the way the scanner reads it: a string literal in each branch of a ternary, each
- * side of `||` and `??`, each element of a state list. `numbers` is for an attribute's
- * value and a position, where the scanner reads a number, `true` and `false` as well.
+ * side of `||` and `??`, each element of a state list. An attribute's value and a position
+ * may be a number, `true` or `false` as well, and an attribute's value an answer —
+ * `a === b`, `!closed` — which the scanner reads as `true` and `false`.
  */
-function unreadableVariant(value: string, numbers: boolean): string | undefined {
+function unreadableVariant(value: string, role: string): string | undefined {
+  const numbers = role === "value" || role === "position";
   for (const part of operands(value)) {
     if (part === "" || contributesNothing.has(part) || extractStrings(part).length > 0) continue;
     if (numbers && staticValue(withoutTypes(part)) !== null) continue;
+    if (role === "value" && yesOrNo(part)) continue;
     return part;
   }
   return undefined;
@@ -538,7 +491,7 @@ function dynamicArguments(call: RawCall, report: Report): void {
     });
   for (const [index, role] of roles.entries()) {
     const text = given[index] as string;
-    const part = unreadableVariant(text, role === "value" || role === "position");
+    const part = unreadableVariant(text, role);
     if (part === undefined) continue;
     unreadable(
       role,
@@ -589,7 +542,7 @@ const arbitraryNoun: Record<string, string> = {
  */
 function unusableValues(name: string, arg: string, report: Report): void {
   const noun = arbitraryNoun[name] as string;
-  for (const literal of extractStrings(arg)) {
+  for (const literal of valueStrings(arg)) {
     const value = literal.trim();
     if (value === "") {
       report({
@@ -624,15 +577,18 @@ function unusableValues(name: string, arg: string, report: Report): void {
  * Report whitespace in the name or the value of a `data` / `aria` attribute variant.
  *
  * A space in either half lands inside `data-[name=value]`, which then reads as two
- * class names — the same failure a spaced prefix has.
+ * class names — the same failure a spaced prefix has. Only what the value can be: the
+ * `" "` in `text.includes(" ")` is what it looks for, and the value is `true` or `false`.
  */
 function spacedAttribute(
   name: string,
   args: readonly string[],
   report: (d: Diagnostic) => void,
 ): void {
-  for (const part of [args[0], args[1]]) {
-    for (const value of extractStrings(part ?? "")) {
+  const values = operands(args[1] ?? "").filter((part) => !yesOrNo(part));
+  const valueLiterals = values.flatMap((part) => extractStrings(part));
+  for (const strings of [valueStrings(args[0] ?? ""), valueLiterals]) {
+    for (const value of strings) {
       if (!whitespace.test(value)) continue;
       report({
         kind: "spaced-prefix",
@@ -648,7 +604,7 @@ function spacedAttribute(
 /** Report a prefix that cannot form a working class name. */
 function checkPrefix(text: string | undefined, report: (d: Diagnostic) => void): void {
   if (!text) return;
-  for (const prefix of extractStrings(text)) {
+  for (const prefix of valueStrings(text)) {
     if (prefix === "") {
       report({
         kind: "blank-prefix",
@@ -696,16 +652,29 @@ function checkArguments(call: RawCall, report: Report): void {
     case "between": {
       if (args.length < 3) return;
       const order = screenKeys as readonly string[];
-      for (const min of extractStrings(args[0] ?? "")) {
-        for (const max of extractStrings(args[1] ?? "")) {
-          if (!order.includes(min) || !order.includes(max)) continue;
-          if (order.indexOf(min) < order.indexOf(max)) continue;
+      const breakpoints = (arg: string | undefined) => [
+        ...new Set(valueStrings(arg ?? "").filter((key) => order.includes(key))),
+      ];
+      const lower = breakpoints(args[0]);
+      const upper = breakpoints(args[1]);
+      const empty = (min: string, max: string) => order.indexOf(min) >= order.indexOf(max);
+      // Two arguments that both branch may branch together: `wide ? "lg" : "sm"` beside
+      // `wide ? "2xl" : "md"` never pairs "lg" with "md". A pair is certain when either
+      // argument has one value; otherwise only a breakpoint that makes no range with any
+      // value of the other argument is.
+      const certain = lower.length < 2 || upper.length < 2;
+      for (const min of lower) {
+        for (const max of upper) {
+          if (!empty(min, max)) continue;
+          if (!certain && upper.some((m) => !empty(min, m)) && lower.some((m) => !empty(m, max))) {
+            continue;
+          }
           report({
             kind: "empty-range",
             message:
               `between("${min}", "${max}", …) describes an empty range: "${min}" is not ` +
-              `narrower than "${max}", so "${min}:max-${max}:" can never match a viewport. ` +
-              `Did you mean between("${max}", "${min}", …)?`,
+              `narrower than "${max}", so "${min}:max-${max}:" can never match a viewport.` +
+              (min === max ? "" : ` Did you mean between("${max}", "${min}", …)?`),
           });
         }
       }
@@ -717,7 +686,12 @@ function checkArguments(call: RawCall, report: Report): void {
     case "withPrefix": {
       if (args.length < 2) return;
       checkPrefix(args[0], report);
-      deadClasses(args[1], report);
+      // No conflict check here: withPrefix() merges nothing. It is the primitive the
+      // merging helpers wrap, so both of two conflicting classes reach the element and the
+      // stylesheet decides between them, in Tailwind's order rather than the one they are
+      // written in: `withPrefix("[&>svg]", "p-4 p-2")` gets the padding of `p-4`, the class
+      // this check called dead. Nor is the merge's idea of a conflict the cascade's: it
+      // drops `px-2` before `p-4`, while the stylesheet applies both, one to each axis.
       bucketMapAsDictionary(name, args[1], report);
       return;
     }
@@ -775,7 +749,7 @@ function checkArguments(call: RawCall, report: Report): void {
       if (args.length < 2) return;
       // A state array joins with `:`, so an empty entry yields `dark::underline`.
       if (isArrayLiteral(args[0] ?? "")) {
-        for (const state of extractStrings(args[0] ?? "")) {
+        for (const state of valueStrings(args[0] ?? "")) {
           if (state !== "") continue;
           report({
             kind: "blank-prefix",
@@ -826,6 +800,8 @@ function checkArguments(call: RawCall, report: Report): void {
     }
 
     // The same mistake in a lookup: `match(size, { sm: { md: "p-4" } })` builds `md`.
+    // match() adds no prefix, so `{ active: isActive }` there is a class of the
+    // project's own, and is reported only when its value is a class list.
     case "match": {
       for (const map of objectLiterals(args[1] ?? "")) {
         for (const { value } of parseObject(map)) {
@@ -834,6 +810,7 @@ function checkArguments(call: RawCall, report: Report): void {
             value,
             report,
             (inner) => `Wrap the option in ss(): { …: ss({ ${inner}: "…" }) }.`,
+            false,
           );
         }
       }

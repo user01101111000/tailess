@@ -500,6 +500,105 @@ describe("extractClasses, variadic ss()", () => {
   });
 });
 
+describe("extractClasses, a literal in a condition", () => {
+  it("builds no variant from what a condition compares against", () => {
+    // `mode === "touch"` decides between two states and is neither of them. Read as one,
+    // it put `touch:underline` among the candidates: `underline` resolves on its own, so
+    // `check` reported the variant as one with no rule, and failed code that works.
+    expect(extractClasses(`on(mode === "touch" ? "active" : "hover", "underline")`)).toEqual([
+      "active:underline",
+      "hover:underline",
+    ]);
+    expect(extractClasses(`group("row", t === "" ? "hover" : "focus", "underline")`)).toEqual([
+      "group-focus/row:underline",
+      "group-hover/row:underline",
+    ]);
+    expect(extractClasses(`supports(k === "" ? "display: grid" : "display: flex", "p-2")`)).toEqual(
+      ["supports-[display:_flex]:p-2", "supports-[display:_grid]:p-2"],
+    );
+    expect(extractClasses(`has(sel === "" ? "> img" : "> svg", "p-2")`)).toEqual([
+      "has-[>_img]:p-2",
+      "has-[>_svg]:p-2",
+    ]);
+    expect(extractClasses(`data("value", v === "" ? "empty" : "set", "p-2")`)).toEqual([
+      "data-[value=empty]:p-2",
+      "data-[value=set]:p-2",
+    ]);
+    expect(extractClasses(`nth(i === 0 ? 1 : 2, "p-2")`)).toEqual(["nth-1:p-2", "nth-2:p-2"]);
+    expect(extractClasses(`on(["dark", s === "" ? "hover" : "focus"], "underline")`)).toEqual([
+      "dark:focus:underline",
+      "dark:hover:underline",
+    ]);
+  });
+
+  it("still reads every part a value can be", () => {
+    // `||` and `??` keep both sides, `&&` its last, and `null` is the presence form.
+    expect(extractClasses(`on(isTouch && "active", "underline")`)).toEqual(["active:underline"]);
+    expect(extractClasses(`on(state ?? "hover", "underline")`)).toEqual(["hover:underline"]);
+    expect(extractClasses(`data("state", open ? "open" : null, "p-2")`)).toEqual([
+      "data-[state=open]:p-2",
+      "data-[state]:p-2",
+    ]);
+    expect(extractClasses(`data("dir", step < 0 ? -1 : 1, "-translate-x-full")`)).toEqual([
+      "data-[dir=-1]:-translate-x-full",
+      "data-[dir=1]:-translate-x-full",
+    ]);
+  });
+
+  it("reads an attribute's value that answers yes or no as true and false", () => {
+    // `tab === "home"` is never `home`: the call builds `=true` or `=false`, and reading
+    // its literal enumerated `data-[active=home]:` and neither of those.
+    expect(extractClasses(`data("active", tab === "home", "font-bold")`)).toEqual([
+      "data-[active=false]:font-bold",
+      "data-[active=true]:font-bold",
+    ]);
+    expect(extractClasses(`aria("pressed", a === b, "bg-blue-50")`)).toEqual([
+      "aria-[pressed=false]:bg-blue-50",
+      "aria-[pressed=true]:bg-blue-50",
+    ]);
+    expect(extractClasses(`data("big", n > 3, "p-2")`)).toEqual([
+      "data-[big=false]:p-2",
+      "data-[big=true]:p-2",
+    ]);
+    expect(extractClasses(`data("multiword", text.includes(" "), "tracking-tight")`)).toEqual([
+      "data-[multiword=false]:tracking-tight",
+      "data-[multiword=true]:tracking-tight",
+    ]);
+    // Through `?.`, the answer is `undefined` when there is nothing to ask: the presence form.
+    expect(extractClasses(`data("multiword", label?.includes(" "), "tracking-tight")`)).toEqual([
+      "data-[multiword=false]:tracking-tight",
+      "data-[multiword=true]:tracking-tight",
+      "data-[multiword]:tracking-tight",
+    ]);
+    // One branch an answer, the other a literal.
+    expect(extractClasses(`data("state", busy ? "busy" : n > 0, "p-2")`)).toEqual([
+      "data-[state=busy]:p-2",
+      "data-[state=false]:p-2",
+      "data-[state=true]:p-2",
+    ]);
+  });
+
+  it("still reads the literals in a call that is not a question", () => {
+    expect(extractClasses(`data("state", pick("open", "closed"), "p-2")`)).toEqual([
+      "data-[state=closed]:p-2",
+      "data-[state=open]:p-2",
+    ]);
+  });
+
+  it("reads past a list that is only the condition", () => {
+    // `["touch", "pen"].includes(pointer)` starts with a bracket and is a condition, not
+    // a list of states. Read as a list from that bracket, it kept the condition's strings
+    // and lost both branches behind it.
+    expect(
+      extractClasses(`on(["touch", "pen"].includes(pointer) ? "active" : "hover", "underline")`),
+    ).toEqual(["active:underline", "hover:underline"]);
+    expect(extractClasses(`until(["sm", "md"].includes(bp) ? "lg" : "xl", "hidden")`)).toEqual([
+      "max-lg:hidden",
+      "max-xl:hidden",
+    ]);
+  });
+});
+
 describe("extractClasses, nested ss() buckets", () => {
   it("stacks a nested key onto its parent", () => {
     expect(extractClasses(`ss({ dark: { hover: "bg-black" } })`)).toEqual(["dark:hover:bg-black"]);

@@ -3,9 +3,11 @@ import {
   argCount,
   extractStrings,
   isArrayLiteral,
+  operands,
   parseObject,
   scanCalls,
   splitArgs,
+  yesOrNo,
 } from "../../src/extract/scan.js";
 
 describe("scanCalls", () => {
@@ -168,5 +170,85 @@ describe("argCount", () => {
 
   it("still counts an empty slot in the middle, which is a position", () => {
     expect(argCount(splitArgs(`"a", , "c"`))).toBe(3);
+  });
+});
+
+describe("operands", () => {
+  it("returns the parts an expression can be, and none of its conditions", () => {
+    expect(operands(`mode === "touch" ? "active" : "hover"`)).toEqual(['"active"', '"hover"']);
+    expect(operands(`a ? "x" : b ? "y" : "z"`)).toEqual(['"x"', '"y"', '"z"']);
+    expect(operands(`state ?? "hover"`)).toEqual(["state", '"hover"']);
+    expect(operands(`ready || "hover"`)).toEqual(["ready", '"hover"']);
+    expect(operands(`a && b && "active"`)).toEqual(['"active"']);
+    expect(operands(`(open ? "a" : "b")`)).toEqual(['"a"', '"b"']);
+    expect(operands(`["dark", c ? "hover" : "focus"]`)).toEqual(['"dark"', '"hover"', '"focus"']);
+  });
+
+  it("splits on an operator before it reads a list, which may only be the condition", () => {
+    expect(operands(`["sm", "md"].includes(bp) ? "p-2" : "p-4"`)).toEqual(['"p-2"', '"p-4"']);
+    // Without one, a list is read by its elements even with more after it: an inline
+    // lookup by index is one of them.
+    expect(operands(`["p-2", "p-4"][dense ? 0 : 1]`)).toEqual(['"p-2"', '"p-4"']);
+  });
+
+  it("hands a list back whole when asked to, for on(), where it is one stack", () => {
+    expect(operands(`c ? ["dark", "hover"] : "focus"`, true)).toEqual([
+      '["dark", "hover"]',
+      '"focus"',
+    ]);
+  });
+
+  it("is not split by an operator inside a string or a call", () => {
+    expect(operands(`"a ? b : c"`)).toEqual(['"a ? b : c"']);
+    expect(operands(`pick(a ? "x" : "y")`)).toEqual(['pick(a ? "x" : "y")']);
+    expect(operands(`a?.b ?? "x"`)).toEqual(["a?.b", '"x"']);
+  });
+});
+
+describe("yesOrNo", () => {
+  it("recognises a comparison, a negation and a call that only answers yes or no", () => {
+    for (const part of [
+      `tab === "home"`,
+      `a !== b`,
+      `a == b`,
+      `n > 3`,
+      `n <= max`,
+      `"k" in o`,
+      `e instanceof Error`,
+      `typeof v === "string"`,
+      `!closed`,
+      `!!state`,
+      `!(a && b)`,
+      `text.includes(" ")`,
+      `label?.includes(" ")`,
+      `name.trim().startsWith("x")`,
+      `/\\s/.test(t)`,
+      `selected.has(id)`,
+      `Array.isArray(v)`,
+      `Boolean(v)`,
+    ]) {
+      expect(yesOrNo(part), part).toBe(true);
+    }
+  });
+
+  it("leaves alone a value that may be a string, and a type that looks like a comparison", () => {
+    for (const part of [
+      `"open"`,
+      `state`,
+      `-1`,
+      `null`,
+      `pick("open", "closed")`,
+      `names.join(" ")`,
+      `cast<string>(v)`,
+      `<const>["dark", "hover"]`,
+      `x as Array<string>`,
+      `(v) => v`,
+      `a.includes`,
+      `"a === b"`,
+      `fn(a === b)`,
+      `myBoolean(v)`,
+    ]) {
+      expect(yesOrNo(part), part).toBe(false);
+    }
   });
 });
