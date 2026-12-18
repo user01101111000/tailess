@@ -124,13 +124,14 @@ describe("supports — a query that compiles but cannot work", () => {
     expect(supports("", "p-9")).toBe("supports-[]:p-9");
   });
 
-  it("warns about a character no class name can carry", () => {
-    // The build enumerates candidates by writing them into a stylesheet, so these
-    // are dropped there while the runtime still puts the class on the element —
-    // the one failure this package exists to prevent.
+  it("warns about a character no variant can hold", () => {
+    // `{`, `}` and `\` cannot be written into the stylesheet that enumerates candidates,
+    // and Tailwind refuses a `;` in a variant: `supports-[display:_grid;]:p-10` compiles to
+    // nothing. Either way the runtime still puts the class on the element — the one
+    // failure this package exists to prevent.
     const semicolon = warnings(() => supports("display: grid;", "p-10"));
     expect(semicolon).toHaveLength(1);
-    expect(semicolon[0]).toContain("which the build cannot carry");
+    expect(semicolon[0]).toContain("no rule is ever generated for it");
     // Both kinds of quote cannot be carried by either quoting of `@source inline`.
     expect(warnings(() => supports(`(content: "it's")`, "p-11"))).toHaveLength(1);
   });
@@ -240,7 +241,7 @@ describe("supports — a query that compiles but cannot work", () => {
     // `@source inline("…")` string early and takes the rest of the chunk with it.
     const seen = warnings(() => supports("content: 'a", "p-16"));
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toContain("which the build cannot carry");
+    expect(seen[0]).toContain("no rule is ever generated for it");
     expect(warnings(() => supports("content: 'a' 'b'", "p-17"))).toEqual([]);
     expect(warnings(() => supports('content: "a', "p-18"))).toHaveLength(1);
   });

@@ -1439,6 +1439,60 @@ describe("a runtime-built class with a double quote in it", () => {
   });
 });
 
+describe("a runtime-built class with a semicolon in it, or past 255 characters", () => {
+  // Both were dropped from the candidate list — the `;` on the reading that it would end
+  // the directive, the length for no reason Tailwind has — so an inlined image and a
+  // layered gradient were unstyled while `check` passed. CI's floors job runs this on
+  // Tailwind 4.1.0, the first release that reads `@source inline(…)`.
+  const image = "bg-[url(data:image/svg+xml;base64,PHN2Zz4=)]";
+  const layer = "radial-gradient(at_40%_20%,hsla(28,100%,74%,1)_0px,transparent_50%)";
+  const gradient = `bg-[${Array(5).fill(layer).join(",")}]`;
+  // Classes after the `;` in the same directive, which a `;` that ended it would take.
+  const source = `ss({ md: "${image} p-4", lg: "${gradient}", xl: "p-6" })`;
+  const classes = [`md:${image}`, "md:p-4", `lg:${gradient}`, "xl:p-6"];
+
+  async function project(): Promise<string> {
+    const root = await mkdtemp(join(process.cwd(), "node_modules", ".tailess-semi-"));
+    await writeFile(join(root, "a.tsx"), source);
+    return root;
+  }
+
+  it("reaches the stylesheet through the PostCSS plugin", async () => {
+    const root = await project();
+    try {
+      const result = await postcss([
+        tailess({ content: [root], cacheDir: join(root, ".cache"), diagnostics: "error" }),
+        tailwindcss({ base: root, optimize: false }),
+      ]).process(`@import "tailwindcss";`, { from: join(root, "app.css") });
+      expect(gradient.length).toBeGreaterThan(255);
+      expect(missingRules(result.css, classes)).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reaches the stylesheet through the Vite plugin", async () => {
+    const root = await project();
+    try {
+      const plugin = tailessVite({ content: [root], diagnostics: "error" });
+      plugin.configResolved({ root, cacheDir: join(root, ".cache") });
+      const from = join(root, "app.css");
+      const result = await plugin.transform.handler.call(
+        { addWatchFile: () => {} },
+        `@import "tailwindcss";`,
+        from,
+      );
+      const compiled = await postcss([tailwindcss({ base: root, optimize: false })]).process(
+        result?.code ?? "",
+        { from },
+      );
+      expect(missingRules(compiled.css, classes)).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("a remote @import ahead of Tailwind's", () => {
   // Google Fonts' own snippet. CSS ignores an `@import` that follows a rule, and the
   // injection carries one — the marker — so prepending it dropped the font from dev and

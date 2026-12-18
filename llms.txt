@@ -119,15 +119,17 @@ latter — it compiles Tailwind before PostCSS — so remove it and let
 `"tailess/postcss"` then `"@tailwindcss/postcss"` in `postcss.config` compile instead.
 
 The build plugin reports twelve things it can prove wrong from the source. Of the shapes
-above it reports the variable, the interpolated template and the renamed import — and
-**not** the spread, the computed key or the computed prefix: for those the scanner
-enumerates nothing, so there is no candidate for `check` to compile and it exits 0. A
-green `tailess check` does not prove those three are styled. Do not write them.
+above it reports the renamed import, and the variable, the interpolated template and the
+computed prefix wherever they build a class — in an `ss` bucket or in any helper's
+argument, `on("hover", size)` and `until(bp, "p-2")` included — and `check --strict`
+fails on each. It does **not** report the spread or the computed key: for those the
+scanner enumerates nothing, so there is no candidate for `check` to compile and it exits
+0. A green `tailess check` does not prove those two are styled. Do not write them.
 
 In development the browser names any variant class on the page with no CSS rule —
 `[tailess] No CSS rule for "md:p-6"` in the console, a few seconds after it renders —
-those three shapes included. It only knows what was rendered: a last line, not a reason
-to write them.
+those two shapes included. It only knows what was rendered: a last line, not a reason to
+write them.
 
 The checks speak about a file that imports from `"tailess"`, or from a barrel of the
 project's own that hands the helpers on under their own names (`export { cn, ss } from

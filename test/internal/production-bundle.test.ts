@@ -75,7 +75,7 @@ const warnings = [
   "letters, digits",
   "was given an empty",
   "positions count from 1",
-  "which the build cannot carry",
+  "so no rule is ever generated for it",
   "not a config object",
   "names a recipe without slots",
   "No CSS rule for",

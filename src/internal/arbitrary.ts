@@ -6,8 +6,9 @@ import { firstTime, warn } from "./settings.js";
  * `supports`, `has`, `inside` and the `nth` family all put user text inside
  * `variant-[…]`, and they all fail the same three ways when that text cannot survive
  * the trip: an empty value builds `…-[]:`, which nothing generates a rule for; a
- * value carrying `{`, `}`, `\`, `;`, an unclosed quote or both kinds of quote is dropped
- * from the candidate list while the runtime still puts the class on the element; and a literal
+ * value carrying `{`, `}`, `\`, an unclosed quote or both kinds of quote is dropped from
+ * the candidate list, and Tailwind refuses one carrying `;` in a variant, while the
+ * runtime still puts the class on the element; and a literal
  * `_` is decoded back into a space, so the rule that *is* generated says something
  * else than what was written.
  *
@@ -18,7 +19,10 @@ import { firstTime, warn } from "./settings.js";
 /** Values already inspected, so a warning in a render loop is printed once. */
 const checked = new Set<string>();
 
-/** Characters a class name cannot carry, so the build never enumerates them. */
+/**
+ * Characters no variant's value can hold: the build cannot carry `{`, `}` or `\`, and
+ * Tailwind refuses a `;` in a variant.
+ */
 const unusableChar = /[{}\\;]/;
 
 /**
@@ -75,7 +79,7 @@ export function warnUnusableValue(helper: string, noun: string, value: string): 
         ? `[tailess] ${helper}() positions are never quoted, so "${value}" builds a selector ` +
             "the browser discards."
         : `[tailess] the ${noun} "${value}" contains one of \`{ } \\ ;\`, an unclosed quote ` +
-            "or both kinds of quote, which the build cannot carry, so it generates no rule for it.",
+            "or both kinds of quote, so no rule is ever generated for it.",
     );
     return true;
   }
