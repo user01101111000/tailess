@@ -141,6 +141,11 @@
     "vite": "^8.2.1",
     "vitest": "^4.1.11"
   },
+  "overrides": {
+    "tsup": {
+      "esbuild": "$esbuild"
+    }
+  },
   "publishConfig": {
     "access": "public",
     "provenance": true

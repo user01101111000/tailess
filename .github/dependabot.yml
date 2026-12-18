@@ -52,3 +52,16 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "@vitest/*"
         update-types: ["version-update:semver-major"]
+
+      # tsup 9 runs on Node `^22.18 || ^24.11 || >=26`, and `verify` builds on Node 20 for
+      # the reason above, so 8.x stays. tsup 9 also changes the `.d.cts` export line that
+      # `scripts/postbuild.mjs` rewrites, and the script stops on it: #137 failed there.
+      #
+      # 8.x asks for esbuild `^0.27`, and GHSA-g7r4-m6w7-qqqr covers 0.27.3 up to 0.28.1.
+      # The `overrides` entry in package.json hands tsup the esbuild this repository
+      # depends on instead. Under it the build gives the same `dist/` byte for byte, save
+      # esbuild 0.28.1's fix to its lazy-module helper: a module that throws while it
+      # initialises now throws again on the next `require`. When Node 20 leaves `engines`,
+      # remove this entry and that override together, and take tsup's next major.
+      - dependency-name: "tsup"
+        update-types: ["version-update:semver-major"]
