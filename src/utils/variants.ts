@@ -120,10 +120,11 @@ type PropsOf<V extends AnyGroups> = {
  *
  * A value may be a list, which is what makes "ring on danger *or* warning" one rule
  * rather than two that have to be kept in step by hand — the count is multiplicative
- * otherwise. `cva` and `tv` both take a list here.
+ * otherwise. `cva` and `tv` both take a list here. `null` asks for the variant to be off,
+ * as it does in cva.
  */
 type CompoundMatch<V extends AnyGroups> = {
-  -readonly [K in keyof V]?: Option<V[K]> | ReadonlyArray<Option<V[K]>> | undefined;
+  -readonly [K in keyof V]?: Option<V[K]> | ReadonlyArray<Option<V[K]>> | null | undefined;
 };
 
 /**
@@ -186,9 +187,9 @@ export interface VariantsConfig<V extends VariantGroups, P extends AnyGroups = E
   /** `cva` / `tailwind-variants` spelling of {@link VariantsConfig.compound}. */
   compoundVariants?: ReadonlyArray<CompoundRule<Settled<V> & P>> | undefined;
   /** What each variant is when the caller does not say — inherited ones included. */
-  defaults?: PropsOf<Settled<V> & P> | undefined;
+  defaults?: Choices<Settled<V> & P> | undefined;
   /** `cva` / `tailwind-variants` spelling of {@link VariantsConfig.defaults}. */
-  defaultVariants?: PropsOf<Settled<V> & P> | undefined;
+  defaultVariants?: Choices<Settled<V> & P> | undefined;
   /**
    * A recipe to build on. Its base, variants, compounds and defaults come first, and
    * anything declared here wins — per option, not per group, so adding one `tone` does
@@ -223,8 +224,8 @@ export interface SlottedConfig<
   compoundVariants?:
     | ReadonlyArray<CompoundRule<Settled<V> & P, SlotValue<MergedSlots<S, PS>>>>
     | undefined;
-  defaults?: PropsOf<Settled<V> & P> | undefined;
-  defaultVariants?: PropsOf<Settled<V> & P> | undefined;
+  defaults?: Choices<Settled<V> & P> | undefined;
+  defaultVariants?: Choices<Settled<V> & P> | undefined;
   /** A slotted recipe to build on. Its slots and variants are merged, then overridden. */
   extend?: AnySlottedRecipe | undefined;
 }
@@ -250,12 +251,25 @@ declare const noVariants: unique symbol;
 type NoVariants = { readonly [noVariants]?: never } & object;
 
 /**
+ * What a call and `defaults` take for each variant: one of its options, `undefined` for
+ * none given, or `null` for none at all — cva's spelling for turning a variant off, in
+ * both places, so a ported recipe that does it still compiles, and still does it.
+ *
+ * {@link VariantProps} leaves `null` out. It names the options, which is what a component's
+ * own props are made of, and a value that may be `null` would follow every one of them
+ * into code that has no use for it.
+ */
+type Choices<V extends AnyGroups> = {
+  -readonly [K in keyof V]?: Option<V[K]> | null | undefined;
+};
+
+/**
  * What a built component takes as props: one of its variants each, or {@link NoVariants}.
  *
  * Always an object: with no variants the type was `{}`, which a string satisfies, so
  * `bare(className)` — the `cn` habit — compiled and dropped the class.
  */
-type CallProps<V extends AnyGroups> = [keyof V] extends [never] ? NoVariants : PropsOf<V> & object;
+type CallProps<V extends AnyGroups> = [keyof V] extends [never] ? NoVariants : Choices<V> & object;
 
 /** A component built by {@link variants}. */
 export interface VariantComponent<V extends VariantGroups> {
@@ -304,6 +318,20 @@ function optionKey(value: unknown): string | undefined {
   // left to fall through to the default, which is what they did before.
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : undefined;
   return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * Record what `value` picks for the variant `name`, given in a call or in `defaults`.
+ *
+ * `null` turns the variant off, as it does in cva: no option, so not the default and not
+ * the `false` a variant nobody chose falls back to, and no compound rule that asks for one
+ * of its options. Read as "not passed", it put back the very classes a ported call had
+ * asked to drop. A value that names no option at all, `undefined` or `NaN`, leaves what
+ * was there.
+ */
+function choose(chosen: Record<string, string | undefined>, name: string, value: unknown): void {
+  const key = optionKey(value);
+  if (key !== undefined || value === null) own(chosen, name, key);
 }
 
 /** Slot sets already reported, so a recipe built in a render loop warns once. */
@@ -553,7 +581,14 @@ function resolve(
     ...(slots || from.slots ? { slots: mergeSlots(from.slots, slots) } : {}),
     variants: merged,
     compound: [...from.compound, ...ownCompound],
-    defaults: { ...from.defaults, ...ownDefaults },
+    // A child's `undefined` leaves the parent's default in place, as it does in a call. A
+    // spread let it through, so `defaults: { size: big ? "lg" : undefined }` dropped the
+    // size the parent set whenever `big` was false. `null` still goes through: it is how a
+    // child turns a default off.
+    defaults: {
+      ...from.defaults,
+      ...Object.fromEntries(Object.entries(ownDefaults).filter(([, value]) => value !== undefined)),
+    },
     ...(inherited ? { skippedSlots: inherited } : {}),
   };
 }
@@ -877,24 +912,27 @@ export function variants(first: any, second?: any): any {
     // a group with no `false` option nothing, since there is nothing there to look up.
     for (const name of names) own(chosen, name, "false");
     for (const name of Object.keys(resolved.defaults)) {
-      const key = optionKey(resolved.defaults[name]);
-      if (key !== undefined) own(chosen, name, key);
+      choose(chosen, name, resolved.defaults[name]);
     }
     if (props) {
       for (const name of Object.keys(props)) {
-        const key = optionKey(props[name]);
-        if (key !== undefined) own(chosen, name, key);
+        const value = props[name];
+        // `""` names no option unless the variant has one by that name. It is what an
+        // empty form field or `?size=` hands over, and cva gives that call the default;
+        // looked up as an option, it dropped the default and left the variant with nothing.
+        if (value !== "" || Object.hasOwn(groups[name] ?? {}, "")) choose(chosen, name, value);
       }
       // cva and tv read extra classes off the props; here they are a second argument,
       // and a props object built elsewhere slips past the types, so the class was
       // dropped without a word. Other unknown props — `children`, `onClick` — are the
       // normal cost of forwarding a component's props, and stay quiet. So does one that
       // was passed on as the extra argument too — `button(p, p.className)` is the
-      // natural wrapper, and it works.
+      // natural wrapper, and it works. And so does one that adds no class: dropping a
+      // `className` of `null`, `""` or `false` loses nothing.
       if (isDev) {
         for (const name of ["class", "className"]) {
           const value = props[name];
-          if (value !== undefined && !names.includes(name) && !forwarded.includes(value)) {
+          if (value && !names.includes(name) && !forwarded.includes(value)) {
             warnClassProp(name);
           }
         }
