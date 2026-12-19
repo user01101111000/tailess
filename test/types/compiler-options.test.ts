@@ -41,6 +41,20 @@ export const cls: string = button({ tone: "danger", disabled: true, cols: 2 });
 button({ tones: "danger" });
 // @ts-expect-error "huge" is not one of tone's options.
 button({ tone: "huge" });
+
+declare const radixChecked: boolean | "indeterminate";
+export const check = variants({ variants: { checked: { true: "a", false: "b", indeterminate: "c" } } });
+export const checked: string = check({ checked: radixChecked });
+
+export function child(parent?: typeof button) {
+  return variants({ extend: parent, variants: { size: { sm: "p-1" } }, defaults: parent ? { tone: "primary" } : undefined });
+}
+export const childClass: string = child(button)({ tone: "danger", size: "sm" });
+
+// @ts-expect-error a recipe without variants takes no props.
+variants("flex")({ tone: "danger" });
+// @ts-expect-error "hovr" is not a key ss takes.
+variants({ variants: { size: { lg: { base: "text-lg", hovr: "underline" } } } });
 `;
 
 /** `options` as a tsconfig.json spells them, over the ones every case shares. */
@@ -77,5 +91,11 @@ describe("variants() under a consumer's compiler options", () => {
 
   it("types a recipe the same with no strictness flags at all", async () => {
     expect(await compile({})).toEqual([]);
+  }, 30_000);
+
+  // Where a bare optional key refuses a value that may be explicitly undefined: a parent
+  // that may not be passed, `defaults` built from a condition. Each was refused.
+  it("types a recipe the same with exactOptionalPropertyTypes on", async () => {
+    expect(await compile({ strict: true, exactOptionalPropertyTypes: true })).toEqual([]);
   }, 30_000);
 });
