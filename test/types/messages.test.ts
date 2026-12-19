@@ -116,3 +116,56 @@ describe.runIf(ready)("a mistake in a slotted recipe", () => {
     expect(await errorsFor(card(`${size}, defaults: { size: "sm" }`))).toEqual([]);
   });
 });
+
+/**
+ * The mistakes a recipe's types let through, because what they sit in is inferred and no
+ * excess-property check ran on it: each compiled, and built a class nothing styles or
+ * dropped one without a word. Now each is an error, and the error is the mistake's own.
+ */
+describe.runIf(ready)("a mistake the recipe's types once let through", () => {
+  it("names a config key misspelt beside `base`, which made the config base classes", async () => {
+    const errors = await errorsFor(`import { variants } from "tailess";
+variants({ base: "rounded", varaints: { tone: { a: "bg-blue-600" } } });
+`);
+    expect(errors.join("\n")).toContain("varaints");
+  });
+
+  it("reports a key ss does not take inside an option's map, at that key", async () => {
+    const errors = await errorsFor(`import { variants } from "tailess";
+variants({ variants: { size: { lg: { base: "text-lg", hovr: "underline" } } } });
+`);
+    expect(errors.length).toBe(1);
+    expect(errors.join("\n")).toContain("never");
+  });
+
+  it("names the prop given to a recipe without variants", async () => {
+    const errors = await errorsFor(`import { variants } from "tailess";
+variants("flex")({ tone: "danger" });
+`);
+    expect(errors.join("\n")).toContain("'tone' does not exist in type 'NoVariants'");
+  });
+
+  it("reports a mistake in a recipe once, and not again at each call of it", async () => {
+    const errors = await errorsFor(`import { variants } from "tailess";
+const button = variants({ variants: { tone: { a: "bg-blue-600" } }, defaults: { tone: "zz" } });
+button({ tone: "a" });
+button({ tone: "a" }, "mt-2");
+`);
+    expect(errors.length).toBe(1);
+    expect(errors.join("\n")).toContain('"zz"');
+  });
+
+  it("is not reported on what the runtime handles", async () => {
+    expect(
+      await errorsFor(`import { variants } from "tailess";
+declare const checked: boolean | "indeterminate";
+const check = variants({ variants: { checked: { true: "a", false: "b", indeterminate: "c" } } });
+check({ checked });
+const bare = variants("flex");
+declare const props: { children?: string; className?: string };
+bare(props, props.className);
+variants({ variants: { size: { lg: { base: "text-lg", hover: "underline", md: { dark: "p-6" } } } } });
+`),
+    ).toEqual([]);
+  });
+});

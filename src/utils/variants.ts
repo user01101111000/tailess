@@ -1,7 +1,7 @@
 import { isDev } from "../internal/env.js";
 import { own, ownOr } from "../internal/lookup.js";
 import { firstTime, warn } from "../internal/settings.js";
-import type { ClassArg, SsArg } from "../types.js";
+import type { ClassArg, SsArg, SsInput } from "../types.js";
 import { ss } from "./ss.js";
 
 /** The options one variant offers, e.g. `{ sm: "text-sm", lg: "text-lg" }`. */
@@ -73,29 +73,31 @@ type FlatRecipe = AnyRecipe & { slots?: never };
 /**
  * What one variant group accepts as a prop.
  *
- * A group whose options are exactly `true`/`false` is a boolean variant — `disabled`,
- * `loading`, `fullWidth` — and by far the most common kind. `cva` and `tailwind-variants`
- * both hand back `boolean` there, so a component can write
- * `<Button disabled={isDisabled}>` and forward the prop it already has. The string
- * spellings stay accepted, because the option keys really are `"true"` and `"false"` and
- * refusing them would break code written against them.
+ * A group with a `true` or a `false` option takes a `boolean`. Most are exactly
+ * `true`/`false` — `disabled`, `loading`, `fullWidth` — and `cva` and `tailwind-variants`
+ * both hand back `boolean` there, so a component can write `<Button disabled={isDisabled}>`
+ * and forward the prop it already has. The string spellings stay accepted, because the
+ * option keys really are `"true"` and `"false"` and refusing them would break code
+ * written against them.
  *
- * The `never` case is guarded first because it is not a boolean variant at all. Numeric
- * option keys — `{ cols: { 1: …, 2: … } }`, a gap or elevation scale — leave
- * `keyof O & string` empty, and `never extends "true" | "false"` is *true*, so such a
- * group used to be typed boolean: every value the types accepted did nothing, and `2`,
- * the one that worked, was a compile error.
+ * It is the keys a group *has*, not the keys it has *only*. A checkbox's
+ * `{ true, false, indeterminate }` is the state Radix types as `boolean | "indeterminate"`,
+ * and asking for `true`/`false` alone refused it — an error on code the runtime, which
+ * turns `true` into `"true"`, handled — while `cva` and `tv` took it.
+ *
+ * The test is wrapped so `never` does not distribute. Numeric option keys —
+ * `{ cols: { 1: …, 2: … } }`, a gap or elevation scale — have no string key at all, and
+ * a bare `never extends "true" | "false"` is *true*, so such a group was once typed
+ * boolean: every value the types accepted did nothing, and `2`, the one that worked, was
+ * a compile error.
  *
  * {@link NameOf} is why a numeric option takes both `2` and `"2"`: the key really is the
  * string, exactly as it is for `true` and `"true"`.
  */
 type NameOf<K> = K extends number ? K | `${K}` : K;
 type Names<O> = NameOf<keyof O & (string | number)>;
-type Option<O> = [keyof O & string] extends [never]
-  ? Names<O>
-  : keyof O & string extends "true" | "false"
-    ? boolean | (keyof O & string)
-    : Names<O>;
+type Flag<O> = [Extract<keyof O, "true" | "false">] extends [never] ? never : boolean;
+type Option<O> = Names<O> | Flag<O>;
 
 /**
  * One optional key per variant, whose value is one of that variant's own options.
@@ -124,11 +126,19 @@ type CompoundMatch<V extends AnyGroups> = {
   -readonly [K in keyof V]?: Option<V[K]> | ReadonlyArray<Option<V[K]>> | undefined;
 };
 
-/** One rule in `compound`: the match, plus the classes it contributes. */
+/**
+ * One rule in `compound`: the match, plus the classes it contributes.
+ *
+ * Every optional key here and in the configs below is spelled `| undefined`, as the props
+ * are: under `exactOptionalPropertyTypes` a bare optional refuses a value that may be
+ * explicitly undefined, and `defaults: cond ? { … } : undefined`, or `extend: parent` with
+ * a parent that is optional, is exactly that. The runtime reads every one of them as
+ * absent.
+ */
 export type CompoundRule<V extends AnyGroups, C = SsArg> = CompoundMatch<V> & {
   /** The classes this rule adds. `className` is accepted as an alias. */
-  class?: C;
-  className?: C;
+  class?: C | undefined;
+  className?: C | undefined;
 };
 
 /**
@@ -162,7 +172,7 @@ export interface VariantsConfig<V extends VariantGroups, P extends AnyGroups = E
    * config is any key only a config has — see `ConfigShaped` — and a lone argument with
    * none of them is read as base classes, which is `cva`'s one-argument call.
    */
-  variants?: V;
+  variants?: V | undefined;
   /**
    * Extra classes for a *combination* of variants, applied after the singles.
    *
@@ -172,13 +182,13 @@ export interface VariantsConfig<V extends VariantGroups, P extends AnyGroups = E
    * an error TypeScript blamed on the property name, whose only way out was `as any` over
    * the whole config.
    */
-  compound?: ReadonlyArray<CompoundRule<Settled<V> & P>>;
+  compound?: ReadonlyArray<CompoundRule<Settled<V> & P>> | undefined;
   /** `cva` / `tailwind-variants` spelling of {@link VariantsConfig.compound}. */
-  compoundVariants?: ReadonlyArray<CompoundRule<Settled<V> & P>>;
+  compoundVariants?: ReadonlyArray<CompoundRule<Settled<V> & P>> | undefined;
   /** What each variant is when the caller does not say — inherited ones included. */
-  defaults?: PropsOf<Settled<V> & P>;
+  defaults?: PropsOf<Settled<V> & P> | undefined;
   /** `cva` / `tailwind-variants` spelling of {@link VariantsConfig.defaults}. */
-  defaultVariants?: PropsOf<Settled<V> & P>;
+  defaultVariants?: PropsOf<Settled<V> & P> | undefined;
   /**
    * A recipe to build on. Its base, variants, compounds and defaults come first, and
    * anything declared here wins — per option, not per group, so adding one `tone` does
@@ -189,7 +199,7 @@ export interface VariantsConfig<V extends VariantGroups, P extends AnyGroups = E
    * says `string` — and drops every class the child declares, because a flat option value
    * has no part to spread into. Declare `slots` here too and the slotted overload applies.
    */
-  extend?: FlatRecipe;
+  extend?: FlatRecipe | undefined;
 }
 
 /** What {@link variants} is given when the component has named parts. */
@@ -207,27 +217,54 @@ export interface SlottedConfig<
    * Optional: a component whose parts never change is still a component with parts, and
    * `variants({ slots: { root: …, title: … } })` is the whole of its styles.
    */
-  variants?: V;
+  variants?: V | undefined;
   /** Matched against inherited variants too, and free to name an inherited slot. */
-  compound?: ReadonlyArray<CompoundRule<Settled<V> & P, SlotValue<MergedSlots<S, PS>>>>;
-  compoundVariants?: ReadonlyArray<CompoundRule<Settled<V> & P, SlotValue<MergedSlots<S, PS>>>>;
-  defaults?: PropsOf<Settled<V> & P>;
-  defaultVariants?: PropsOf<Settled<V> & P>;
+  compound?: ReadonlyArray<CompoundRule<Settled<V> & P, SlotValue<MergedSlots<S, PS>>>> | undefined;
+  compoundVariants?:
+    | ReadonlyArray<CompoundRule<Settled<V> & P, SlotValue<MergedSlots<S, PS>>>>
+    | undefined;
+  defaults?: PropsOf<Settled<V> & P> | undefined;
+  defaultVariants?: PropsOf<Settled<V> & P> | undefined;
   /** A slotted recipe to build on. Its slots and variants are merged, then overridden. */
-  extend?: AnySlottedRecipe;
+  extend?: AnySlottedRecipe | undefined;
 }
+
+/**
+ * Where nothing can go: the one key of the props a recipe with no variants takes.
+ *
+ * Declared, never defined, and not exported, so no caller can name it — it exists so the
+ * props type is not empty. TypeScript runs no excess-property check against an empty
+ * object type, so `variants("flex")({ tone: "danger" })` compiled, and did nothing.
+ */
+declare const noVariants: unique symbol;
+
+/**
+ * The props of a recipe that declares no variants and inherits none: an object with
+ * nothing in it.
+ *
+ * A literal that names a prop is an error now, against this name. An object that is not
+ * a literal still passes — a component forwarding its own props, `card(props,
+ * props.className)` — because the `object` half is no weak type, so nothing asks it to
+ * share a key; that is how a recipe with variants takes one too.
+ */
+type NoVariants = { readonly [noVariants]?: never } & object;
+
+/**
+ * What a built component takes as props: one of its variants each, or {@link NoVariants}.
+ *
+ * Always an object: with no variants the type was `{}`, which a string satisfies, so
+ * `bare(className)` — the `cn` habit — compiled and dropped the class.
+ */
+type CallProps<V extends AnyGroups> = [keyof V] extends [never] ? NoVariants : PropsOf<V> & object;
 
 /** A component built by {@link variants}. */
 export interface VariantComponent<V extends VariantGroups> {
   /**
    * The class string for these props, with the caller's extra classes last. An extra is
    * a {@link ClassArg} — not an `ss` map, which the build could never see here; wrap
-   * one in `ss()`.
-   *
-   * `props` is an object, always: with no variants its type was `{}`, which a string
-   * satisfies, so `bare(className)` — the `cn` habit — compiled and dropped the class.
+   * one in `ss()`. `props` is an object, always; see {@link CallProps}.
    */
-  (props?: PropsOf<V> & object, ...rest: ClassArg[]): string;
+  (props?: CallProps<V>, ...rest: ClassArg[]): string;
   /**
    * The variants it was built from, kept so `VariantProps<typeof button>` has
    * something to read the option names back out of — and useful in its own right for
@@ -245,7 +282,7 @@ export interface SlottedComponent<V extends AnyGroups, S extends SlotDefaults> {
    * {@link ClassArg} — an `ss` map there is never seen by the build; wrap it in `ss()`.
    */
   (
-    props?: PropsOf<V> & object,
+    props?: CallProps<V>,
     extra?: { -readonly [K in keyof S]?: ClassArg | undefined },
   ): { -readonly [K in keyof S]: string };
   readonly variants: V;
@@ -548,13 +585,24 @@ function mergeSlots(
  * its constraint, and every recipe in such a project inherited `Record<string, …>` as its
  * variants: boolean props refused, typos accepted, `ComponentProps & VariantProps`
  * rejecting `onClick`.
+ *
+ * A parent that may be undefined — `extend: props.parent` — is read without its
+ * `undefined`, so the child takes the parent's variants as props. Read as the union it
+ * is, each half gave its own answer, `P | Empty`, and the props of that union were the
+ * keys the halves share: none. A prop for a group the parent turns out not to have is
+ * one the runtime ignores, which costs nothing.
  */
 type Inherited<E> = [E] extends [undefined]
   ? Empty
-  : E extends { variants: infer P extends AnyGroups }
+  : Exclude<E, undefined> extends { variants: infer P extends AnyGroups }
     ? P
     : Empty;
-/** The parent's slots, read the same way. */
+/**
+ * The parent's slots, read the same way — except for a parent that may be undefined,
+ * whose parts stay out. They are in what the call *returns*, where a part the parent
+ * turns out not to have would be typed `string` and be `undefined`. So each half answers
+ * on its own here, and a part counts only if both have it.
+ */
 type InheritedSlots<E> = [E] extends [undefined]
   ? Empty
   : E extends { slots: infer P extends SlotDefaults }
@@ -585,9 +633,39 @@ type KnownParts<V, S> = {
     // `never`, rather than a message spelled as a string literal: `"text-xl" & "…"` is
     // two literals that cannot meet, and TypeScript reduces an object holding such a
     // property to `never` whole — which reports `root`, the part that was right, as well.
-    [O in keyof V[G]]: { [K in keyof V[G][O]]: K extends keyof S ? unknown : never };
+    [O in keyof V[G]]: {
+      [K in keyof V[G][O]]: K extends keyof S ? KnownMap<V[G][O][K]> : never;
+    };
   };
 };
+
+/**
+ * An `ss` map the recipe infers, with every key `ss` does not take turned to `never`.
+ *
+ * The same hole as a part's name, one level down. Option values, a part's classes and a
+ * lone base argument are all inferred `const`, so the excess-property check that makes
+ * `ss({ base: "text-lg", hovr: "underline" })` an error never runs on them, and the
+ * weak-type check passes any map with one right key: `lg: { base: "text-lg", hovr: … }`
+ * compiled, and built `hovr:underline`, which nothing styles. At any depth, since a
+ * bucket's value may be a map of its own.
+ *
+ * A list is left alone: an object in one is a `clsx` dictionary, whose keys are classes.
+ * So is a type an `SsInput` already fits — a map not written as a literal, which has only
+ * keys `ss` takes — and that is also what ends the recursion through `SsValue`.
+ */
+type KnownMap<T> = T extends readonly unknown[]
+  ? unknown
+  : T extends object
+    ? SsInput extends T
+      ? unknown
+      : { [K in keyof T]: K extends keyof SsInput ? KnownMap<T[K]> : never }
+    : unknown;
+
+/** {@link KnownMap} over every option of every group. */
+type KnownOptions<V> = { [G in keyof V]: { [O in keyof V[G]]: KnownMap<V[G][O]> } };
+
+/** {@link KnownMap} over each part's own classes. */
+type KnownSlots<S> = { [P in keyof S]: KnownMap<S[P]> };
 
 /**
  * No more arguments for a flat config, and one nobody can pass when the config has `slots`.
@@ -629,15 +707,50 @@ type ConfigShaped =
   | { defaults: unknown }
   | { defaultVariants: unknown };
 
+/**
+ * What the base-classes overload returns — and what a recipe with a mistake in it is.
+ *
+ * TypeScript types a call no overload accepts by the first overload that takes that many
+ * arguments, and for a lone config that is the base-classes one. A recipe with no
+ * variants takes {@link NoVariants}, so a mistake anywhere in a config came back at every
+ * call of the recipe as a second error, on a line that was right, about a `NoVariants`
+ * the recipe never was. So `B` says which call this was. One that reached here honestly
+ * holds base classes; one that failed every overload holds a config, or — when the config
+ * fit nothing at all — is the constraint `SsArg`, which TypeScript falls back to. Those
+ * get {@link Unchecked}, and the mistake is reported once, at the recipe.
+ */
+type BaseOnly<B> = [SsArg] extends [B]
+  ? Unchecked
+  : [B] extends [ConfigShaped]
+    ? Unchecked
+    : [B] extends [KnownMap<B>]
+      ? VariantComponent<Empty>
+      : Unchecked;
+
+/**
+ * A recipe the compiler could not type: one that takes any object as props, as every
+ * recipe without variants did before {@link NoVariants}. An alias, not an interface, so a
+ * project emitting declarations can still spell it.
+ */
+type Unchecked = VariantComponent<Empty> & ((props?: object, ...rest: ClassArg[]) => string);
+
 // `V` defaults to nothing in every overload that takes a config, and has to: with
 // `variants` left out there is nothing to infer it from, and without a default TypeScript
 // falls back to the *constraint* — a string index signature that would let a recipe with
 // no variants of its own be called with any prop at all.
 
-/** `cva`'s one-argument call: base classes and nothing else. */
+/**
+ * `cva`'s one-argument call: base classes and nothing else.
+ *
+ * {@link KnownMap} is what keeps a config with a misspelt key out of here. `B` is
+ * inferred, so `{ base: "rounded", varaints: { … } }` met no excess-property check, and
+ * `base` is an `ss` key: the whole config compiled as base classes, every variant came out
+ * as a prefix — `varaints:tone:a:bg-blue-600` — and the component took no props. Refused
+ * here, the call falls through to the flat config, which names the key that is wrong.
+ */
 export function variants<const B extends SsArg>(
-  base: B extends ConfigShaped ? never : B,
-): VariantComponent<Empty>;
+  base: B extends ConfigShaped ? never : B & KnownMap<B>,
+): BaseOnly<B>;
 /**
  * `cva`'s own call shape: the base classes first, everything else second.
  *
@@ -650,7 +763,9 @@ export function variants<
   const E extends AnyRecipe | undefined = undefined,
 >(
   base: SsArg,
-  config: Omit<VariantsConfig<V, Inherited<E>>, "base"> & { extend?: E },
+  config: Omit<VariantsConfig<V, Inherited<E>>, "base"> & { extend?: E } & {
+    variants?: KnownOptions<V> | undefined;
+  },
 ): VariantComponent<V & Inherited<E>>;
 export function variants<
   const S extends SlotDefaults,
@@ -658,7 +773,8 @@ export function variants<
   const E extends AnySlottedRecipe | undefined = undefined,
 >(
   config: SlottedConfig<S, V, Inherited<E>, InheritedSlots<E>> & { extend?: E } & {
-    variants?: KnownParts<V, MergedSlots<S, InheritedSlots<E>>>;
+    slots: KnownSlots<S>;
+    variants?: KnownParts<V, MergedSlots<S, InheritedSlots<E>>> | undefined;
   },
 ): SlottedComponent<V & Inherited<E>, MergedSlots<S, InheritedSlots<E>>>;
 export function variants<
@@ -666,7 +782,9 @@ export function variants<
   const E extends AnyRecipe | undefined = undefined,
   S = undefined,
 >(
-  config: VariantsConfig<V, Inherited<E>> & { extend?: E; slots?: S },
+  config: VariantsConfig<V, Inherited<E>> & { extend?: E; slots?: S } & {
+    variants?: KnownOptions<V> | undefined;
+  },
   ...slotted: FlatOnly<S>
 ): VariantComponent<V & Inherited<E>>;
 

@@ -846,7 +846,9 @@ button({ tone: "danger" }, className); // extra arguments, exactly like cn
 ```
 
 Both halves of `{ size: "lg" }` are checked: a variant you did not declare and an option
-that variant does not have are each a compile error.
+that variant does not have are each a compile error. So is a prop given to a recipe that
+has no variants, and a key `ss` does not take inside the recipe's own maps — an option's,
+a part's, at any depth — exactly as it is in `ss()` itself.
 
 Emission is `base`, then each variant in the order you declared it, then the compound
 rules, then whatever the caller passed — so a trailing `className` still wins, and the
@@ -854,7 +856,10 @@ same props always produce the same string. The whole thing ends in `ss`, so conf
 merge once, across all of it.
 
 `{ size: undefined }` leaves the default in place, which is what a component writes when
-it forwards an optional prop it did not receive.
+it forwards an optional prop it did not receive. The config takes `undefined` the same
+way, `exactOptionalPropertyTypes` or not: `defaults: on ? { … } : undefined`, or
+`extend: parent` with a parent that may not be there — whose variants the child then
+takes as props, and whose parts, in a recipe with slots, it does not promise.
 
 A variant nobody passed, and that has no default, is `false`. For a choice between
 options that changes nothing — there is no `false` option to find. For something that is
@@ -1028,6 +1033,16 @@ the strings `"true"`/`"false"`, and both spellings are accepted:
 const box = variants({ variants: { disabled: { true: "opacity-50", false: "opacity-100" } } });
 box({ disabled: isDisabled });   // forward the prop you already have
 box();                           // → "opacity-100": not passed is false, as in tv
+```
+
+A group with `true` or `false` beside other options takes a boolean too, so a checkbox's
+three states take the `boolean | "indeterminate"` Radix types `checked` as:
+
+```tsx
+const check = variants({
+  variants: { checked: { true: "bg-blue-600", false: "bg-white", indeterminate: "bg-gray-400" } },
+});
+check({ checked });              // checked: boolean | "indeterminate"
 ```
 
 ### `withPrefix` — the escape hatch

@@ -176,6 +176,38 @@ describe("a boolean variant", () => {
     // @ts-expect-error a size is not a boolean.
     expect(t({ size: true })).toBeDefined();
   });
+
+  it("takes a boolean beside other options too, as a tri-state checkbox's group has", () => {
+    // Radix types a checkbox's `checked` as `boolean | "indeterminate"`. Typing the prop
+    // boolean only when the options were `true`/`false` and nothing else refused it — an
+    // error on code that worked, since the runtime turns `true` into `"true"` — while cva
+    // and tv took it.
+    const check = variants({
+      variants: {
+        checked: { true: "bg-blue-600", false: "bg-white", indeterminate: "bg-gray-400" },
+      },
+      compound: [{ checked: [true, "indeterminate"], class: "ring-2" }],
+    });
+    const states: Array<boolean | "indeterminate"> = [true, false, "indeterminate"];
+    expect(states.map((checked) => check({ checked }))).toEqual([
+      "bg-blue-600 ring-2",
+      "bg-white",
+      "bg-gray-400 ring-2",
+    ]);
+    expectTypeOf<VariantProps<typeof check>>().toEqualTypeOf<{
+      checked?: boolean | "true" | "false" | "indeterminate" | undefined;
+    }>();
+    // @ts-expect-error still only the options the group has.
+    expect(check({ checked: "mixed" })).toBe("");
+
+    // One of the two is enough, as in cva: `false` is "not done", which has no option.
+    const task = variants({ variants: { done: { true: "line-through", partial: "opacity-50" } } });
+    expect([false, true, "partial" as const].map((done) => task({ done }))).toEqual([
+      "",
+      "line-through",
+      "opacity-50",
+    ]);
+  });
 });
 
 /**
@@ -818,6 +850,19 @@ describe("cva's one-argument call", () => {
     recipe({ tone: "c" });
     expect(recipe({ tone: "b" })).toBe("rounded bg-blue-500");
   });
+
+  it("does not take a config with a misspelt key for base classes", () => {
+    // `base` is an `ss` key, so `{ base, varaints }` was an `ss` map with one key wrong.
+    // It compiled as base classes, every variant came out as a prefix —
+    // `varaints:tone:a:bg-blue-600` — and the component took no props.
+    // @ts-expect-error `varaints` is not `variants`.
+    variants({ base: "rounded", varaints: { tone: { a: "bg-blue-600" } } });
+    // @ts-expect-error nor `defualts` `defaults`.
+    variants({ base: "rounded", defualts: { tone: "a" } });
+    // @ts-expect-error nor `hovr` an ss key.
+    variants({ base: "rounded", hovr: "underline" });
+    expect(variants({ base: "rounded", hover: "underline" })()).toBe("rounded hover:underline");
+  });
 });
 
 describe("a readonly class list", () => {
@@ -1137,6 +1182,34 @@ describe("a recipe with no variants of its own", () => {
     });
   });
 
+  it("refuses a prop written in a literal, which it would ignore", () => {
+    // TypeScript runs no excess-property check against an empty object type, so these
+    // compiled, and did nothing.
+    const bare = variants("flex items-center");
+    // @ts-expect-error a recipe without variants has no `tone`.
+    expect(bare({ tone: "danger" })).toBe("flex items-center");
+    const card = variants({ slots: { root: "rounded" } });
+    // @ts-expect-error nor a slotted one, a `size`.
+    expect(card({ size: "lg" }).root).toBe("rounded");
+    const child = variants({ extend: variants({ base: "p-2" }), base: "m-2" });
+    // @ts-expect-error nor a child whose parent has none.
+    expect(child({ tone: "danger" })).toBe("p-2 m-2");
+  });
+
+  it("still takes an empty object, and a component's own props passed on", () => {
+    const bare = variants("flex");
+    expect(bare({})).toBe("flex");
+    // Not a literal, so nothing is checked for excess — the same as a recipe with
+    // variants takes a component's props.
+    const props: { children?: string; className?: string } = { className: "mt-2" };
+    expect(bare(props, props.className)).toBe("flex mt-2");
+    interface CardProps {
+      title?: string;
+    }
+    const cardProps: CardProps = { title: "Hello" };
+    expect(variants({ slots: { root: "rounded" } })(cardProps).root).toBe("rounded");
+  });
+
   it("still reads a map with none of a config's keys as base classes", () => {
     // cva's one-argument call. `base` alone is both things at once, and they agree.
     expect(variants({ base: "rounded", md: "p-2" })()).toBe("rounded md:p-2");
@@ -1165,5 +1238,138 @@ describe("a recipe with no variants of its own", () => {
     expect(
       extractClasses(`variants({ slots, extend, compound: [{ class: { root: { md: "p-1" } } }] })`),
     ).toEqual(["md:p-1"]);
+  });
+});
+
+/**
+ * A recipe's option values, its parts and a lone base argument are inferred, so the
+ * excess-property check that makes `ss({ base: "text-lg", hovr: "underline" })` an error
+ * never ran on them, and a map with one right key passed the weak-type check. The typo
+ * compiled, and built `hovr:underline`, which nothing styles.
+ */
+describe("a key ss does not take, inside a map the recipe infers", () => {
+  it("is refused in an option, at any depth", () => {
+    // @ts-expect-error `hovr` is not a key.
+    variants({ variants: { size: { lg: { base: "text-lg", hovr: "underline" } } } });
+    // @ts-expect-error nor one level down, beside a key that is right.
+    variants({ variants: { size: { lg: { md: { dark: "p-4", hovr: "p-6" } } } } });
+    // @ts-expect-error nor in cva's call shape.
+    variants("flex", { variants: { size: { lg: { base: "text-lg", hovr: "underline" } } } });
+  });
+
+  it("is refused in a part's own classes, and in what an option adds to one", () => {
+    // @ts-expect-error `drak` is not a key.
+    variants({ slots: { root: { base: "rounded", drak: "border-neutral-800" } } });
+    const parts = { root: "rounded" } as const;
+    // @ts-expect-error nor here. On one line: TypeScript 6 reports it at the call, 7 at `hovr`.
+    variants({ slots: parts, variants: { lg: { on: { root: { base: "p-2", hovr: "x" } } } } });
+  });
+
+  it("still takes every key ss does, and a clsx dictionary inside a list", () => {
+    const recipe = variants({
+      variants: {
+        size: {
+          lg: { base: "text-lg", hover: "underline", md: { dark: "p-6" }, "@md": "p-8" },
+          sm: ["text-sm", { "font-bold": true }],
+          md: ss({ md: "p-4" }),
+          none: null,
+        },
+      },
+    });
+    expect(recipe({ size: "lg" })).toBe("text-lg md:dark:p-6 @md:p-8 hover:underline");
+    expect(recipe({ size: "sm" })).toBe("text-sm font-bold");
+    expect(recipe({ size: "md" })).toBe("md:p-4");
+    expect(recipe({ size: "none" })).toBe("");
+    const card = variants({
+      slots: { root: { base: "rounded", dark: "border-neutral-800" } },
+      variants: { size: { lg: { root: { md: "p-6" } } } },
+    });
+    expect(card({ size: "lg" }).root).toBe("rounded dark:border-neutral-800 md:p-6");
+  });
+});
+
+/**
+ * This repository compiles with `exactOptionalPropertyTypes`, as many apps do. A bare
+ * optional key refuses a value that may be explicitly undefined there, and a config built
+ * from a component's own options is full of them.
+ */
+describe("a config whose optional keys may be undefined", () => {
+  const parent = variants({ variants: { tone: { a: "bg-blue-600", b: "bg-red-600" } } });
+
+  it("takes a parent that may not be there, and its variants as props", () => {
+    const build = (from?: typeof parent) =>
+      variants({ extend: from, variants: { size: { sm: "p-1" } } });
+    expect(build(parent)({ tone: "a", size: "sm" })).toBe("bg-blue-600 p-1");
+    expect(build()({ size: "sm" })).toBe("p-1");
+    expectTypeOf<VariantProps<ReturnType<typeof build>>>().toEqualTypeOf<{
+      size?: "sm" | undefined;
+      tone?: "a" | "b" | undefined;
+    }>();
+  });
+
+  it("takes variants, compounds and defaults that may be undefined", () => {
+    const toned = (on: boolean) =>
+      variants({
+        variants: on ? { tone: { a: "bg-blue-600" } } : undefined,
+        compound: on ? [{ tone: "a", class: "ring-2" }] : undefined,
+        defaults: on ? { tone: "a" } : undefined,
+      });
+    expect(toned(true)()).toBe("bg-blue-600 ring-2");
+    expect(toned(false)()).toBe("");
+    expectTypeOf<VariantProps<ReturnType<typeof toned>>>().toEqualTypeOf<{
+      tone?: "a" | undefined;
+    }>();
+    const cva = (on: boolean) =>
+      variants("flex", {
+        variants: { tone: { a: "bg-blue-600" } },
+        compoundVariants: on ? [{ tone: "a", className: "ring-2" }] : undefined,
+        defaultVariants: on ? { tone: "a" } : undefined,
+      });
+    expect(cva(true)()).toBe("flex bg-blue-600 ring-2");
+    expect(cva(false)()).toBe("flex");
+  });
+
+  it("takes them in a slotted recipe too, and a compound's classes for a part", () => {
+    const card = (on: boolean) =>
+      variants({
+        slots: { root: "rounded", title: "font-bold" },
+        variants: { size: { lg: { root: "p-6" } } },
+        compound: [{ size: "lg", class: on ? { title: "text-xl" } : undefined }],
+        defaultVariants: on ? { size: "lg" } : undefined,
+      });
+    expect(card(true)()).toEqual({ root: "rounded p-6", title: "font-bold text-xl" });
+    expect(card(false)({ size: "lg" })).toEqual({ root: "rounded p-6", title: "font-bold" });
+  });
+
+  it("types no part of a slotted parent that may not be there", () => {
+    // Its variants are props, which cost nothing when it is absent. Its parts are in what
+    // the call returns, and would be typed `string` and be undefined.
+    const base = variants({
+      slots: { root: "rounded" },
+      variants: { tone: { a: { root: "bg-blue-600" } } },
+    });
+    const withFooter = (from?: typeof base) =>
+      variants({ extend: from, slots: { footer: "text-xs" } });
+    expect(withFooter(base)({ tone: "a" })).toEqual({
+      root: "rounded bg-blue-600",
+      footer: "text-xs",
+    });
+    expect(withFooter()()).toEqual({ footer: "text-xs" });
+    expectTypeOf(withFooter()()).toEqualTypeOf<{ footer: string }>();
+  });
+});
+
+describe("a recipe with a mistake in it", () => {
+  it("is reported once, at the recipe, and not again at each call of it", () => {
+    // TypeScript types a call no overload accepts by the first overload that takes as
+    // many arguments — the base-classes one, whose recipe takes no props — so a mistake
+    // anywhere in a config came back at every call of the recipe, on a line that was right.
+    const tone = { a: "bg-blue-600" } as const;
+    // @ts-expect-error "zz" is not one of tone's options.
+    const wrong = variants({ variants: { tone }, defaults: { tone: "zz" } });
+    expect(wrong({ tone: "a" })).toBe("bg-blue-600");
+    // @ts-expect-error `tones` is not a variant.
+    const stale = variants({ base: "p-2", variants: { tone }, compound: [{ tones: "a" }] });
+    expect(stale({ tone: "a" })).toBe("p-2 bg-blue-600");
   });
 });
