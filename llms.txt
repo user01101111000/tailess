@@ -51,7 +51,8 @@ finds the literal wherever it really lives.
 - `has` / `notHas` / `inside`, `nth` / `nthLast` / `nthOfType` / `nthLastOfType`
 - `variants(...)` — component recipes, with `slots`, `extend`, boolean variants and
   compound rules. Accepts `cva`'s call shape and key names. `variants` itself is
-  optional: `{ slots }` or `{ extend, defaults }` is a recipe.
+  optional: `{ slots }` or `{ extend, defaults }` is a recipe. `null` turns a variant
+  off, as in `cva`; `undefined` and `""` leave the default.
 - `vars(...)` — CSS custom properties for values a class cannot carry.
 - `configure({ merge, onWarn, keys, prefix })` — once per JavaScript environment. On
   Next.js that is two imports of one setup module: first in the root `layout.tsx` (server)

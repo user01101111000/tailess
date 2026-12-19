@@ -51,6 +51,10 @@ export function child(parent?: typeof button) {
 }
 export const childClass: string = child(button)({ tone: "danger", size: "sm" });
 
+export const off: string = button({ tone: null, cols: null });
+export const plain = variants({ extend: button, defaults: { tone: null } });
+export const forOff = variants({ variants: { tone: { a: "p-1" } }, compound: [{ tone: null, class: "p-0" }] });
+
 // @ts-expect-error a recipe without variants takes no props.
 variants("flex")({ tone: "danger" });
 // @ts-expect-error "hovr" is not a key ss takes.

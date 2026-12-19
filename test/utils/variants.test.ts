@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { configure } from "../../src/internal/settings.js";
+import { configure, resetWarnings } from "../../src/internal/settings.js";
 import { ss } from "../../src/utils/ss.js";
 import { type VariantComponent, type VariantProps, variants } from "../../src/utils/variants.js";
 
@@ -299,6 +299,159 @@ describe("class or className passed in the props, the cva and tv habit", () => {
       const props = { tone: "danger", className: "mt-2" } as const;
       expect(button(props as never)).not.toContain("mt-2");
       expect(seen.some((m) => m.includes("className") && m.includes("second argument"))).toBe(true);
+    } finally {
+      configure({ onWarn: (message) => console.warn(message) });
+    }
+  });
+});
+
+/**
+ * cva reads `null` as "turn this variant off": no option, not even the default. It reads
+ * `""`, which is what an empty form field or `?size=` hands over, as not passed. tailess
+ * had them the other way round: `null` put the default back, and `""` was looked up as
+ * an option, so the default went and nothing came in its place. A port that relied on
+ * either changed its classes, with no error and no warning.
+ *
+ * Each expected string for a call cva can make too is cva 0.7.1's output for that call,
+ * after tailwind-merge, except the compound rule given `""`, which says why. cva has no
+ * `slots` or `extend` to compare.
+ */
+describe("null and an empty string, as cva reads them", () => {
+  const button = variants("inline-flex rounded", {
+    variants: {
+      intent: { primary: "bg-blue-600 text-white", danger: "bg-red-600 text-white" },
+      size: { sm: "h-8 px-2 text-sm", md: "h-10 px-4" },
+    },
+    compoundVariants: [{ intent: "danger", size: "md", class: "ring-2" }],
+    defaultVariants: { intent: "primary", size: "md" },
+  });
+
+  it("turns a variant off for null: no option, and not the default either", () => {
+    expect(button({ size: null })).toBe("inline-flex rounded bg-blue-600 text-white");
+    expect(button({ intent: null })).toBe("inline-flex rounded h-10 px-4");
+    expect(button({ intent: null, size: null })).toBe("inline-flex rounded");
+    expect(button({ intent: "danger", size: null })).toBe(
+      "inline-flex rounded bg-red-600 text-white",
+    );
+  });
+
+  it("applies no compound rule that asks for an option of a variant set to null", () => {
+    expect(button({ intent: "danger" })).toBe(
+      "inline-flex rounded bg-red-600 text-white h-10 px-4 ring-2",
+    );
+    expect(button({ intent: "danger", size: null })).not.toContain("ring-2");
+  });
+
+  it("turns a boolean variant off too, its false option and the rules asking for it included", () => {
+    const tab = variants({
+      base: "px-3",
+      variants: { active: { true: "text-blue-700", false: "text-neutral-500" } },
+      compound: [{ active: false, class: "hover:text-neutral-900" }],
+    });
+    expect(tab()).toBe("px-3 text-neutral-500 hover:text-neutral-900");
+    expect(tab({ active: null })).toBe("px-3");
+  });
+
+  it("reads an empty string as not passed, so the default applies", () => {
+    const query = new URLSearchParams("?size=&intent=");
+    // The cast such a call makes, and the value it really hands over: "".
+    const size = query.get("size") as "sm" | "md";
+    expect(button({ size })).toBe("inline-flex rounded bg-blue-600 text-white h-10 px-4");
+    expect(button({ size: "" as "md", intent: query.get("intent") as "danger" })).toBe(button());
+    // A boolean variant's "not passed" is false, as it is with no prop at all.
+    const box = variants({
+      variants: { disabled: { true: "opacity-50", false: "cursor-pointer" } },
+    });
+    expect(box({ disabled: "" as never })).toBe("cursor-pointer");
+  });
+
+  it("satisfies a compound rule asking for the default the empty string fell back to", () => {
+    // cva leaves this rule out: it falls back to the default for the variant's own
+    // classes, but its compound rules compare the "" itself. Here the rule sees the option
+    // the variant settled on, so both halves of the default apply.
+    expect(button({ intent: "danger", size: "" as "md" })).toBe(button({ intent: "danger" }));
+  });
+
+  it("still picks an option whose name is the empty string", () => {
+    const text = variants({
+      variants: { tone: { "": "text-black", muted: "text-gray-500" } },
+      defaults: { tone: "muted" },
+    });
+    expect(text({ tone: "" })).toBe("text-black");
+    expect(text()).toBe("text-gray-500");
+  });
+
+  it("is the same for a recipe with slots, and for one built on another", () => {
+    const card = variants({
+      slots: { root: "rounded", title: "font-semibold" },
+      variants: { size: { sm: { root: "p-2" }, lg: { root: "p-6", title: "text-xl" } } },
+      defaults: { size: "lg" },
+    });
+    expect(card({ size: null })).toEqual({ root: "rounded", title: "font-semibold" });
+    expect(card({ size: "" as "lg" })).toEqual(card());
+    const raised = variants({ extend: button, base: "shadow" });
+    expect(raised({ size: null })).toBe("inline-flex rounded shadow bg-blue-600 text-white");
+    expect(raised({ size: "" as "md" })).toBe(raised());
+  });
+
+  it("turns a variant off in defaults too, so a child can drop what its parent set", () => {
+    const plain = variants({ extend: button, defaults: { size: null } });
+    expect(plain()).toBe("inline-flex rounded bg-blue-600 text-white");
+    expect(plain({ size: "sm" })).toBe(
+      "inline-flex rounded bg-blue-600 text-white h-8 px-2 text-sm",
+    );
+    // Off, not false: what cva gives a boolean whose default is null.
+    const tab = variants({
+      variants: { active: { true: "underline", false: "no-underline" } },
+      defaults: { active: null },
+    });
+    expect(tab()).toBe("");
+    expect(tab({ active: false })).toBe("no-underline");
+  });
+
+  it("leaves a parent's default in place for a child's undefined, as a call does", () => {
+    // A spread let the child's undefined through, and the size the parent set went.
+    const big = false as boolean;
+    const child = variants({ extend: button, defaults: { size: big ? "sm" : undefined } });
+    expect(child()).toBe(button());
+  });
+
+  it("matches a compound rule that asks for null when the variant is off", () => {
+    const chip = variants({
+      base: "chip",
+      variants: { tone: { info: "bg-sky-100", warn: "bg-amber-100" } },
+      compound: [{ tone: null, class: "bg-white" }],
+      defaults: { tone: "info" },
+    });
+    expect(chip({ tone: null })).toBe("chip bg-white");
+    expect(chip()).toBe("chip bg-sky-100");
+    expect(chip({ tone: "warn" })).toBe("chip bg-amber-100");
+  });
+
+  it("takes null in a call, and leaves it out of VariantProps", () => {
+    expectTypeOf<VariantProps<typeof button>>().toEqualTypeOf<{
+      intent?: "primary" | "danger" | undefined;
+      size?: "sm" | "md" | undefined;
+    }>();
+    // A component's props are the options; `null` is what a call adds to them.
+    const forwarded: VariantProps<typeof button> = { size: "sm" };
+    expect(button(forwarded)).toContain("h-8");
+    // @ts-expect-error an option the variant does not have is still refused.
+    button({ size: "lg" });
+  });
+
+  it("says nothing about a class or className that adds no class", () => {
+    // It is dropped either way, and dropping `null`, `""` or `false` loses nothing.
+    resetWarnings();
+    const seen: string[] = [];
+    configure({ onWarn: (message) => seen.push(message) });
+    try {
+      for (const value of [null, "", false]) {
+        expect(button({ className: value, class: value } as never)).toBe(button());
+      }
+      expect(seen).toEqual([]);
+      button({ className: "mt-2" } as never);
+      expect(seen).toHaveLength(1);
     } finally {
       configure({ onWarn: (message) => console.warn(message) });
     }

@@ -856,10 +856,19 @@ same props always produce the same string. The whole thing ends in `ss`, so conf
 merge once, across all of it.
 
 `{ size: undefined }` leaves the default in place, which is what a component writes when
-it forwards an optional prop it did not receive. The config takes `undefined` the same
-way, `exactOptionalPropertyTypes` or not: `defaults: on ? { … } : undefined`, or
-`extend: parent` with a parent that may not be there — whose variants the child then
-takes as props, and whose parts, in a recipe with slots, it does not promise.
+it forwards an optional prop it did not receive. So does `{ size: "" }`, which is what an
+empty form field or `?size=` hands over, unless the variant has an option called `""`. The
+config takes `undefined` the same way, `exactOptionalPropertyTypes` or not:
+`defaults: on ? { … } : undefined`, a child's `defaults: { size: big ? "lg" : undefined }`,
+which keeps the size its parent set, or `extend: parent` with a parent that may not be
+there — whose variants the child then takes as props, and whose parts, in a recipe with
+slots, it does not promise.
+
+`null` turns a variant off, as it does in cva: `button({ size: null })` applies no size at
+all, not the default and not a boolean's `false`. `defaults: { size: null }` does the same
+for every call that picks none, which is how a child drops a default its parent set, and a
+compound rule asks for an off variant with `null`. `VariantProps` leaves `null` out: it
+lists the options, which is what a component's own props are made of.
 
 A variant nobody passed, and that has no default, is `false`. For a choice between
 options that changes nothing — there is no `false` option to find. For something that is
@@ -981,8 +990,8 @@ const raised = variants({ extend: button, base: { base: "shadow-md", hover: "sha
 #### Coming from `cva` or `tailwind-variants`
 
 Same shape, and the renamed keys are accepted as aliases — so a port is `cva(` ->
-`variants(`, plus the two call-site differences marked below. Every line is verified
-against the current build.
+`variants(`, plus the differences marked below. Every line is verified against the
+current build.
 
 | `cva` / `tv` | tailess | |
 | --- | --- | --- |
@@ -991,13 +1000,16 @@ against the current build.
 | `compoundVariants` | `compound` | |
 | `class` / `className` in a compound rule | either | `className` is an alias; `class` wins if both are given |
 | `cva("base", { … })` | `variants("base", { … })` | the same call shape; `base` also works as a config key |
-| `button({ tone: "danger", class: "mt-2" })` | `button({ tone: "danger" }, "mt-2")` | **a difference:** extra classes are a second argument, like `cn`; `class`/`className` in the props is not applied, and warns in development |
-| `VariantProps<typeof button>` | `VariantProps<typeof button>` | unchanged |
+| `button({ tone: "danger", class: "mt-2" })` | `button({ tone: "danger" }, "mt-2")` | **a difference:** extra classes are a second argument, like `cn`; `class`/`className` in the props is not applied, and warns in development when it would have added a class |
+| `VariantProps<typeof button>` | `VariantProps<typeof button>` | **a difference** in the types only: it lists the options, and cva's takes `null` as well. A component that hands `null` on declares it, `size?: VariantProps<typeof button>["size"] \| null` |
 | `slots` | `slots` | returns a record of strings, not slot functions |
 | `extend` | `extend` | merges per option, so an inherited one is not dropped |
 | `{ intent: ["a", "b"] }` in a compound | same | |
 | `disabled?: boolean` | same | |
 | `cva`: an omitted boolean prop picks nothing | an omitted prop is `false`, as in `tv` | **a difference:** the `false` option applies, and so does a compound rule asking for `false`. A recipe that sets `defaultVariants: { disabled: false }` — as cva's own docs do — reads the same either way |
+| `{ size: null }` in a call, in `defaultVariants` or in a compound rule | same | the variant is off: none of its options applies, not even the default, and a compound rule matches it only by asking for `null` |
+| `{ size: "" }` in a call | same | names no option, so it is read as not passed and the default applies |
+| a compound rule, given `""` or a `"true"`/`"false"` string | it compares the option that value picked | **a difference:** cva compares the value as given, so a rule asking for the default, `true` or `false` is left out there, though the variant's own classes apply |
 
 ```diff
 - import { cva } from "class-variance-authority";
@@ -1011,8 +1023,8 @@ against the current build.
   });
 ```
 
-Beyond the two marked differences, that is the whole port — the renamed keys are accepted
-as written and the call shape is the same, which is why there is no codemod to run.
+Beyond the marked differences, that is the whole port — the renamed keys are accepted as
+written and the call shape is the same, which is why there is no codemod to run.
 
 **What you gain.** A variant option can be an `ss` map, so it carries its own breakpoints
 and states — `lg: { base: "text-lg px-4", md: "px-6" }`, which a flat string cannot say.
