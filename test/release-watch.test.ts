@@ -473,14 +473,25 @@ describe("talking to GitHub", () => {
     const runUrl = `${api}/actions/runs/${run.id}`;
     const rerunEnv = { ...env, RUN_ID: String(run.id), RUN_ATTEMPT: String(run.run_attempt) };
 
-    function serveRerun(answer: Answer, after?: Answer) {
+    function serveRerun(
+      answer: Answer,
+      after?: Answer,
+      { event = "pull_request", owner = "user01101111000", pulls = [{ number: 115 }] } = {},
+    ) {
       return serve([
         [
           "GET",
           `${runUrl}/attempts/${run.run_attempt}`,
           () => [
             200,
-            { ...run, path: ".github/workflows/ci.yml", workflow_id: 1, head_branch: "test/watch" },
+            {
+              ...run,
+              event,
+              path: ".github/workflows/ci.yml",
+              workflow_id: 1,
+              head_branch: "test/watch",
+              head_repository: { owner: { login: owner } },
+            },
           ],
         ],
         [
@@ -499,12 +510,40 @@ describe("talking to GitHub", () => {
           },
         ],
         ["GET", /\/actions\/workflows\/1\/runs\?/, () => [200, { workflow_runs: [run] }]],
+        // Only for a run a pull request started, and by the owner of the branch it came from.
+        [
+          "GET",
+          `${api}/pulls?state=open&head=${owner}%3Atest%2Fwatch&per_page=1`,
+          () => {
+            if (event !== "pull_request") throw new Error(`a ${event} run has no pull request`);
+            return [200, pulls];
+          },
+        ],
         ["POST", `${runUrl}/rerun-failed-jobs`, answer],
       ]);
     }
 
     it("re-runs the job that never started, and says so to the npm job", async () => {
       const { lines } = serveRerun(() => [201, {}]);
+      expect(await main(["rerun"], rerunEnv)).toBe(0);
+      expect(lines).toContain("rerun=true");
+    });
+
+    it("leaves it alone once its pull request is closed", async () => {
+      const { lines, posted } = serveRerun(() => [201, {}], undefined, { pulls: [] });
+      expect(await main(["rerun"], rerunEnv)).toBe(0);
+      expect(posted("/rerun-failed-jobs")).toEqual([]);
+      expect(lines).toContain("rerun=false");
+      expect(lines).toContainEqual(
+        expect.stringContaining("but its pull request from test/watch is closed."),
+      );
+    });
+
+    it.each([
+      ["a fork's open pull request, asked for by the fork's owner", { owner: "someone" }],
+      ["a run no pull request started, without asking for one", { event: "push" }],
+    ])("still re-runs %s", async (_, from) => {
+      const { lines } = serveRerun(() => [201, {}], undefined, from);
       expect(await main(["rerun"], rerunEnv)).toBe(0);
       expect(lines).toContain("rerun=true");
     });
@@ -552,7 +591,11 @@ describe("the workflow that runs it", () => {
 
   it("gives each job only what it changes", () => {
     expect(watch.permissions).toEqual({});
-    expect(watch.jobs.rerun.permissions).toEqual({ actions: "write", contents: "read" });
+    expect(watch.jobs.rerun.permissions).toEqual({
+      actions: "write",
+      contents: "read",
+      "pull-requests": "read",
+    });
     expect(watch.jobs.npm.permissions).toEqual({
       actions: "write",
       contents: "read",

@@ -12,7 +12,9 @@ name: Release watch
 # - A CI or Release run whose only unfinished jobs are ones GitHub never started is re-run
 #   at once, up to five attempts. Nothing in such a job ran, so the re-run gives the check
 #   its first verdict, not a second chance at one. A job that failed, timed out or was cut
-#   short is never re-run, and release.yml's gate is as strict as it was.
+#   short is never re-run, and release.yml's gate is as strict as it was. A CI run nobody
+#   waits for is left alone too, since it would only compete for the same runners: one a
+#   newer run has replaced, or one whose pull request is closed.
 # - When the version on `main` is not on npm, this finds the Release run that would publish
 #   it. Still going: wait. Stuck on a runner: re-run it, and after five attempts keep
 #   re-running it once an hour. Anything else, or five attempts without a runner: an issue,
@@ -46,6 +48,7 @@ jobs:
     permissions:
       actions: write # re-run the jobs that never started
       contents: read
+      pull-requests: read # whether the run's pull request is still open
     outputs:
       rerun: ${{ steps.watch.outputs.rerun }}
     steps:

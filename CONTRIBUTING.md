@@ -273,7 +273,8 @@ skips the publish as surely as a failing test does. `release-watch.yml` covers b
 - A CI or Release run whose only unfinished jobs never got a runner is re-run straight
   away, up to five attempts. Nothing in those jobs ran, so the re-run gives them their
   first verdict, not a second chance at one. A job that failed, timed out or was cancelled
-  after it started is never re-run.
+  after it started is never re-run, and neither is a CI run nobody waits for: one a newer
+  run has replaced, or one whose pull request is closed.
 - When the version in `package.json` on `main` is not on npm, the watch finds the Release
   run that should publish it. One still stuck on a runner after five attempts is re-run
   once an hour. Anything else opens an issue, **"tailess X is not on npm"**, assigned to
