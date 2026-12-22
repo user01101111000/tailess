@@ -11,7 +11,7 @@ package at the repository root first — then install here:
 npm ci && npm run build      # at the repository root
 cd examples/react-router
 npm install
-npm run verify               # react-router build, the types, then tailess check
+npm run verify               # react-router build, the types, then tailess check --dist build
 npm run smoke                # a dev server, edited until the stylesheet follows
 ```
 

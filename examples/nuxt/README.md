@@ -11,7 +11,7 @@ package at the repository root first — then install here:
 npm ci && npm run build      # at the repository root
 cd examples/nuxt
 npm install
-npm run verify               # nuxt build, then tailess check
+npm run verify               # nuxt build, then tailess check --dist .output
 npm run smoke                # a dev server, edited until the stylesheet follows
 ```
 

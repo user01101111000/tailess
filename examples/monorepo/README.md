@@ -13,7 +13,8 @@ make that work, and both are needed:
   literal ones.
 
 Leave out the `@source` and `tailess check` still passes, while every `base` class of the
-button is unstyled.
+button is unstyled: the check answers for what tailess builds, and those are literals. So
+`npm run verify` looks for a few of them in the built stylesheet as well.
 
 **[`apps/consumer`](./apps/consumer) uses it from its build**, the way npm would serve it. It
 has no tailess plugin and does not scan the package. One line in

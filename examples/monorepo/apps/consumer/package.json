@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "node verify-css.mjs"
+    "check": "node ../../../../scripts/verify-css.mjs consumer"
   },
   "dependencies": {
     "@acme/ui": "*",

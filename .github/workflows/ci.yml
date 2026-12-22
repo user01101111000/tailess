@@ -433,45 +433,6 @@ jobs:
             );
           }
           TSX
-          # Written as a file, not as `node -e`: the selector escaping needs a literal
-          # backslash, and one inside a double-quoted shell argument does not survive.
-          cat > verify.mjs <<'MJS'
-          import { readFileSync, readdirSync } from "node:fs";
-          import { join } from "node:path";
-
-          // The whole of `static`, not `static/css`: that is where webpack writes a
-          // stylesheet, and Turbopack writes it under `static/chunks`. Reading one
-          // directory would fail the Turbopack build for a rule that is there.
-          const dir = ".next/static";
-          const css = readdirSync(dir, { recursive: true })
-            .filter((name) => name.endsWith(".css"))
-            .map((name) => readFileSync(join(dir, name), "utf8"))
-            .join("\n");
-
-          /** How Tailwind escapes a class name inside a selector. */
-          const selectorFor = (cls) =>
-            "." + [...cls].map((ch) => (/[a-zA-Z0-9_-]/.test(ch) ? ch : "\\" + ch)).join("");
-
-          const want = [
-            "md:p-10",
-            "dark:bg-black",
-            "md:p-8",
-            "hover:underline",
-            "dark:hover:text-white",
-            "has-[>_code]:text-blue-700",
-          ];
-
-          if (!css.includes("--tailess")) {
-            console.error("::error::the marker is absent — the plugin did not run at all");
-            process.exit(1);
-          }
-          const missing = want.filter((cls) => !css.includes(selectorFor(cls)));
-          if (missing.length) {
-            console.error("::error::Next emitted no rule for " + missing.join(", "));
-            process.exit(1);
-          }
-          console.log("all " + want.length + " runtime-built classes have a rule");
-          MJS
 
       # No bundler flag: each major's own default, so Turbopack on 16 and webpack on 15.
       - name: Build it
@@ -487,26 +448,30 @@ jobs:
 
       # The point of the job: the classes the runtime builds have to be in the
       # stylesheet Next emitted, which only happens if the string-named plugin loaded.
+      # The list of them is in scripts/, not in the app: Tailwind reads every file there,
+      # and while the list was one, all six classes had a rule with tailess taken out of
+      # the config.
       - name: The runtime-built classes must be in the emitted CSS
         run: |
           cd /tmp/next-smoke
-          node verify.mjs
-          npx tailess check --content app --strict
+          node "$GITHUB_WORKSPACE/scripts/verify-css.mjs" next
+          npx tailess check --content app --strict --dist .next
 
       # The README promises webpack as well as Turbopack, and a 16 project can still opt
       # back into it, so 16 builds a second time with `--webpack`. Each bundler runs
       # PostCSS through its own loader, and that loader is what has to resolve the
       # string-named `"tailess/postcss"`, so one passing proves nothing about the other.
-      # `.next` goes first: `verify.mjs` reads all of `.next/static` and cannot tell which
-      # build wrote a stylesheet. Next empties it before building, but only by its
-      # `cleanDistDir` default, and the proof should not rest on a default.
+      # `.next` goes first: the checks read every stylesheet there and cannot tell which
+      # build wrote it. Next empties it before building, but only by its `cleanDistDir`
+      # default, and the proof should not rest on a default.
       - name: The same app, built again with webpack
         if: matrix.next == 16
         run: |
           cd /tmp/next-smoke
           rm -rf .next
           npx next build --webpack
-          node verify.mjs
+          node "$GITHUB_WORKSPACE/scripts/verify-css.mjs" next
+          npx tailess check --content app --strict --dist .next
 
       # A build scans the source once; `next dev` has to keep the stylesheet in step with
       # every save. Each bundler gets there its own way — what it watches, and when it hands
@@ -528,13 +493,16 @@ jobs:
     # Next.js, each a real app in examples/: SvelteKit, Nuxt, React Router, Astro. All four
     # render on the server and three hydrate in the browser, so each also proves where its
     # configure() goes. Every one runs its own production build, the gate, and the dev
-    # server probe — the three places a framework's own pipeline could lose a class. They
-    # install from ranges with no lockfile, so the weekly run meets each new release.
+    # server probe — the three places a framework's own pipeline could lose a class. The
+    # gate reads the CSS that build wrote (`--dist`): without it, a framework that never
+    # ran the plugin passed, since the check compiles the stylesheet itself. They install
+    # from ranges with no lockfile, so the weekly run meets each new release.
     #
     # And a design system: examples/monorepo, whose packages/ui one app compiles from
     # source and another uses from its build with no plugin at all. The first is where a
     # missing `@source` left every literal class unstyled while the gate passed; the second
-    # is the README's recipe for publishing a component library, in a real Vite build.
+    # is the README's recipe for publishing a component library, in a real Vite build. The
+    # gate answers for neither, so `scripts/verify-css.mjs` looks for a few classes of each.
     #
     # And a host with no PostCSS chain: examples/tailwind-cli, Tailwind's own CLI beside
     # `tailess emit --watch`. Before --watch, a class written after the first emit never

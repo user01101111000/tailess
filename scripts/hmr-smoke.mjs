@@ -26,6 +26,8 @@
  *               anything else is checked, and still be served whenever a rule is checked
  *               for being gone — otherwise reading the wrong stylesheet, or a half-built
  *               one, would pass every "gone" check by never having held the rule at all.
+ *               It says which stylesheet is read, not that tailess ran: an app that names it
+ *               in package.json has it from Tailwind as well, which reads that file too.
  *   --edit      a file that already imports `ss` from "tailess"; a call is appended to it.
  *   --new-file  a path nothing uses; a file is written there that nothing imports.
  *   --startup-timeout  seconds to wait for the server and `--expect` (default 180). A cold
@@ -101,7 +103,7 @@ function seconds(value) {
   return n * 1000;
 }
 
-/** How Tailwind escapes a class name inside a selector — as `verify.mjs` in CI does. */
+/** How Tailwind escapes a class name inside a selector, as `verify-css.mjs` does. */
 function selectorFor(cls) {
   return `.${[...cls].map((ch) => (/[a-zA-Z0-9_-]/.test(ch) ? ch : `\\${ch}`)).join("")}`;
 }
