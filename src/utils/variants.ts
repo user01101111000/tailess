@@ -289,7 +289,13 @@ export interface VariantComponent<V extends VariantGroups> {
   readonly config: unknown;
 }
 
-/** A multi-part component built by {@link variants}: one class string per slot. */
+/**
+ * A multi-part component built by {@link variants}: one class string per slot.
+ *
+ * `S` says which parts there are: only its keys are read. So a type written by hand may
+ * name them any way it likes, `Record<"root" | "title", string>` or `typeof` the slots the
+ * recipe was given.
+ */
 export interface SlottedComponent<V extends AnyGroups, S extends SlotDefaults> {
   /**
    * One class string per part. Extra classes are keyed by part, each a
@@ -300,7 +306,14 @@ export interface SlottedComponent<V extends AnyGroups, S extends SlotDefaults> {
     extra?: { -readonly [K in keyof S]?: ClassArg | undefined },
   ): { -readonly [K in keyof S]: string };
   readonly variants: V;
-  readonly slots: S;
+  /**
+   * The classes each part always gets, the parent's in front, built into one string.
+   *
+   * Not typed as `S`: that said `SsArg` where there is a string, and it made
+   * `SlottedComponent<typeof options, typeof parts>` refuse the recipe built from those two,
+   * where `VariantComponent<typeof options>` fits its own.
+   */
+  readonly slots: { readonly [K in keyof S]: string };
   readonly config: unknown;
 }
 

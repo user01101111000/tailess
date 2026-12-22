@@ -1,7 +1,14 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { configure, resetWarnings } from "../../src/internal/settings.js";
+import type { SsArg } from "../../src/types.js";
 import { ss } from "../../src/utils/ss.js";
-import { type VariantComponent, type VariantProps, variants } from "../../src/utils/variants.js";
+import {
+  type SlottedComponent,
+  type SlotValue,
+  type VariantComponent,
+  type VariantProps,
+  variants,
+} from "../../src/utils/variants.js";
 
 /**
  * A `cva`-shaped recipe, with the one difference that makes it worth having here:
@@ -650,6 +657,7 @@ describe("slots — a component with named parts", () => {
       title: "font-semibold",
       body: "text-sm",
     });
+    expectTypeOf(card.slots.root).toEqualTypeOf<string>();
     expect(ss(card.slots.root)).toBe("rounded-lg border dark:border-neutral-800");
     expect(Object.isFrozen(card.slots)).toBe(true);
     try {
@@ -1403,6 +1411,61 @@ describe("a config whose optional keys may be undefined", () => {
     });
     expect(withFooter()()).toEqual({ footer: "text-xs" });
     expectTypeOf(withFooter()()).toEqualTypeOf<{ footer: string }>();
+  });
+});
+
+/**
+ * What `isolatedDeclarations` asks of every export. A recipe with parts was refused the
+ * type of the very parts it was given: `slots` was typed as what one recipe declared, so
+ * "Type 'SsValue' is not assignable to type '"rounded"'". The same spelling fit a flat one.
+ */
+describe("a recipe whose type is written out", () => {
+  const parts = { root: "rounded", title: "font-bold" } as const;
+  const sizes = { size: { sm: { root: "p-2" }, lg: { root: "p-4", title: "text-xl" } } } as const;
+
+  it("takes the type of the parts and options it was given", () => {
+    const card: SlottedComponent<typeof sizes, typeof parts> = variants({
+      slots: parts,
+      variants: sizes,
+    });
+    expect(card({ size: "lg" }, { root: "mt-2" })).toEqual({
+      root: "rounded p-4 mt-2",
+      title: "font-bold text-xl",
+    });
+
+    const extra = { close: "size-4" } as const;
+    const dialog: SlottedComponent<typeof sizes, typeof parts & typeof extra> = variants({
+      extend: card,
+      slots: extra,
+    });
+    expect(dialog({ size: "sm" }).close).toBe("size-4");
+  });
+
+  it("takes their names alone, so the classes can stay in the call", () => {
+    type Parts = Record<"root" | "title", SsArg>;
+    const card: SlottedComponent<{ size: Record<"sm" | "lg", SlotValue<Parts>> }, Parts> = variants(
+      { slots: { root: "rounded", title: "font-bold" }, variants: sizes },
+    );
+    expect(card({ size: "sm" }).root).toBe("rounded p-2");
+
+    const button: VariantComponent<{ tone: Record<"a" | "b", SsArg> }> = variants({
+      variants: { tone: { a: "p-1", b: { base: "p-2", md: "p-4" } } },
+    });
+    expect(button({ tone: "b" })).toBe("p-2 md:p-4");
+  });
+
+  it("is refused a name the recipe does not have", () => {
+    // @ts-expect-error there is no "footer" part.
+    const card: SlottedComponent<typeof sizes, Record<"root" | "footer", SsArg>> = variants({
+      slots: parts,
+      variants: sizes,
+    });
+    expect(Object.keys(card())).toEqual(["root", "title"]);
+    // @ts-expect-error nor a "c" tone.
+    const button: VariantComponent<{ tone: Record<"a" | "c", SsArg> }> = variants({
+      variants: { tone: { a: "p-1" } },
+    });
+    expect(button({ tone: "a" })).toBe("p-1");
   });
 });
 

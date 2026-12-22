@@ -96,6 +96,7 @@ so wrap one in an array: `ss([{ "font-bold": isActive }])`.
   - [`variants` — component recipes](#variants--component-recipes)
     - [`slots` — a component with named parts](#slots--a-component-with-named-parts)
     - [`extend` — building on another recipe](#extend--building-on-another-recipe)
+    - [With `isolatedDeclarations`](#with-isolateddeclarations)
     - [Coming from cva or tailwind-variants](#coming-from-cva-or-tailwind-variants)
   - [`withPrefix` — the escape hatch](#withprefix--the-escape-hatch)
   - [`vars` — values a class cannot carry](#vars--values-a-class-cannot-carry)
@@ -986,6 +987,46 @@ to, or adding to its base, is a recipe too:
 const destructive = variants({ extend: button, defaults: { tone: "danger" } });
 const raised = variants({ extend: button, base: { base: "shadow-md", hover: "shadow-lg" } });
 ```
+
+#### With `isolatedDeclarations`
+
+That TypeScript option wants the type of every export written out, a recipe's too. Put the
+names in the type, and leave the classes in the call:
+
+```ts
+import {
+  type SlottedComponent,
+  type SlotValue,
+  type SsArg,
+  type VariantComponent,
+  variants,
+} from "tailess";
+
+export const badge: VariantComponent<{ tone: Record<"info" | "danger", SsArg> }> = variants({
+  base: "rounded-full px-2",
+  variants: {
+    tone: { info: "bg-sky-100", danger: { base: "bg-red-100", hover: "bg-red-200" } },
+  },
+});
+
+type Parts = Record<"root" | "title", SsArg>;
+
+export const panel: SlottedComponent<{ size: Record<"sm" | "lg", SlotValue<Parts>> }, Parts> =
+  variants({
+    slots: { root: "rounded-lg border", title: "font-semibold" },
+    variants: {
+      size: {
+        sm: { root: "p-3" },
+        lg: { root: { base: "p-5", md: "p-8" }, title: "text-xl" },
+      },
+    },
+  });
+```
+
+A name the recipe does not have is an error, and one the type leaves out is a name no
+caller can use. The shorter way is a trap: with the options in a `const`,
+`VariantComponent<typeof options>` compiles, but the build reads the call and not the
+`const`, so a `{ md: "p-8" }` in it [has no CSS](#the-one-rule).
 
 #### Coming from `cva` or `tailwind-variants`
 
