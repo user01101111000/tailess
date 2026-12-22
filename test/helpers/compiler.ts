@@ -20,15 +20,20 @@ export const otherCompiler = process.env.TAILESS_TSC || undefined;
  *
  * `options` are spelled as in a tsconfig.json — `module: "esnext"`, not the API's enum —
  * because that is the one spelling both ways of asking can read.
+ *
+ * Without a `lib` of their own, the browser's types are left out: the published declarations
+ * mention none, and reading them was 60% of a file's first compile. One of those took 14.6 s
+ * on a slow CI machine.
  */
 export async function diagnose(
   dir: string,
   files: readonly string[],
   options: Record<string, unknown>,
 ): Promise<string[]> {
+  const json = { lib: ["es2022"], ...options };
   return otherCompiler
-    ? await runCompiler(otherCompiler, dir, files, options)
-    : callCompiler(dir, files, options);
+    ? await runCompiler(otherCompiler, dir, files, json)
+    : callCompiler(dir, files, json);
 }
 
 function callCompiler(
@@ -41,8 +46,27 @@ function callCompiler(
   const program = ts.createProgram(
     files.map((file) => join(dir, file)),
     options,
+    hostWithLibrary(options),
   );
   return ts.getPreEmitDiagnostics(program).map((d) => flatten(d.messageText));
+}
+
+/**
+ * TypeScript's own library, parsed once for a file of tests rather than once per compile. It
+ * is most of what a compile reads, and none of the options asked for changes how it parses.
+ */
+const library = new Map<string, ts.SourceFile | undefined>();
+
+function hostWithLibrary(options: ts.CompilerOptions): ts.CompilerHost {
+  const host = ts.createCompilerHost(options);
+  const folder = `${host.getDefaultLibLocation?.()}/`;
+  const read = host.getSourceFile;
+  host.getSourceFile = (name, ...rest) => {
+    if (!name.startsWith(folder)) return read(name, ...rest);
+    if (!library.has(name)) library.set(name, read(name, ...rest));
+    return library.get(name);
+  };
+  return host;
 }
 
 function flatten(message: string | ts.DiagnosticMessageChain): string {
