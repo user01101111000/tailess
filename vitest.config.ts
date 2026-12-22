@@ -5,6 +5,9 @@ export default defineConfig({
     globals: true,
     environment: "node",
     include: ["test/**/*.{test,spec}.ts"],
+    // For a test that hangs, not for one that is slow. Vitest's five seconds failed both: a
+    // test that runs `tsc` takes one or two here, and took eight on a slow CI machine.
+    testTimeout: 30_000,
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
