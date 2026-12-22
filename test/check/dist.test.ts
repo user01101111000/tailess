@@ -61,6 +61,30 @@ describe("reading what a build wrote", () => {
     expect(built?.has("md:p-4")).toBe(false);
   });
 
+  it("leaves out what next dev wrote inside the build's folder", async () => {
+    // Next 16 gives the dev server `.next/dev`, and `next build` leaves it there.
+    const page = await put(".next/static/chunks/1m75.css", ".flex{display:flex}");
+    await put(".next/build-manifest.json", "{}");
+    await put(".next/dev/build-manifest.json", "{}");
+    await put(".next/dev/static/chunks/app_globals.css", ".md\\:p-4{padding:1rem}");
+    const built = await readBuilt(join(dir, ".next"));
+    expect(built?.files).toEqual([page]);
+    expect(built?.has("md:p-4")).toBe(false);
+  });
+
+  it("finds nothing built where only next dev has run", async () => {
+    await put("out/dev/build-manifest.json", "{}");
+    await put("out/dev/static/css/app/layout.css", ".md\\:p-4{padding:1rem}");
+    expect((await readBuilt(join(dir, "out")))?.files).toEqual([]);
+  });
+
+  it("reads a site's own /dev page", async () => {
+    const page = await put("out/dev/index.html", "<style>.md\\:p-4{padding:1rem}</style>");
+    const built = await readBuilt(join(dir, "out"));
+    expect(built?.files).toEqual([page]);
+    expect(built?.has("md:p-4")).toBe(true);
+  });
+
   it("reads one stylesheet given as the path", async () => {
     const file = await put("build/app.css", ".md\\:p-4{padding:1rem}");
     await put("build/other.css", ".lg\\:p-6{padding:1.5rem}");

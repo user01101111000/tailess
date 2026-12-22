@@ -2053,6 +2053,11 @@ plugin that compiles Tailwind before PostCSS all look the same from there, so it
 no guess about your config. It reads `.css` files and the `<style>` blocks of `.html`
 pages, so build first: with no CSS there it exits `2` rather than pass.
 
+Point it at the folder your framework builds into: `dist` for Vite and Astro, `.next` for
+Next.js, `build` for React Router, `.output` for Nuxt, and `.svelte-kit/output` for
+SvelteKit, whichever adapter it uses. In `.next` it leaves out `.next/dev`, which is what
+`next dev` wrote and not the build.
+
 `--strict` turns the wiring warning — and the [build-time checks](#build-time-checks) —
 into exit `1`, which is what fails a project when there is no build to read. It also
 fails on a config that calls Rsbuild's `pluginTailwindcss()`, which compiles Tailwind
