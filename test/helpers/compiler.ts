@@ -11,6 +11,11 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import ts from "typescript";
+import { vi } from "vitest";
+
+// A compile takes a second or two alone and several on a busy machine, so a file that asks
+// for them is not held to Vitest's five.
+vi.setConfig({ testTimeout: 30_000 });
 
 /** The `bin/tsc` of the TypeScript to ask instead of this repository's, if there is one. */
 export const otherCompiler = process.env.TAILESS_TSC || undefined;
