@@ -23,7 +23,7 @@ package at the repository root first:
 npm ci && npm run build      # at the repository root
 cd examples/vite-postcss
 npm install
-npm run verify               # builds, checks the built stylesheet, then runs the gate
+npm run verify               # vite build, then tailess check --dist dist
 npm run smoke                # npm run dev, edited until the stylesheet follows
 ```
 

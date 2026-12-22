@@ -6,8 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "tailess check --content src --strict",
-    "verify": "npm run build && node verify-css.mjs && npm run check",
+    "check": "tailess check --content src --strict --dist dist",
+    "verify": "npm run build && npm run check && node ../../scripts/verify-css.mjs vite-postcss",
     "smoke": "node ../../scripts/hmr-smoke.mjs --url http://127.0.0.1:5195/ --css src/app.css --expect md:p-10 --edit src/card.styles.js --new-file src/hmr-probe.js -- node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5195 --strictPort"
   },
   "dependencies": {

@@ -11,7 +11,7 @@ package at the repository root first — then install here:
 npm ci && npm run build      # at the repository root
 cd examples/sveltekit
 npm install
-npm run verify               # vite build, then tailess check
+npm run verify               # vite build, then tailess check --dist .svelte-kit/output
 npm run smoke                # a dev server, edited until the stylesheet follows
 ```
 

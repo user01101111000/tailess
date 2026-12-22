@@ -6,7 +6,8 @@
   "scripts": {
     "build": "tailess emit --content src --out src/tailess.css && tailwindcss -i src/app.css -o dist/app.css",
     "dev": "node dev.mjs",
-    "verify": "npm run build && node verify-css.mjs",
+    "check": "tailess check --content src --strict --dist dist",
+    "verify": "npm run build && npm run check && node ../../scripts/verify-css.mjs tailwind-cli",
     "smoke": "node ../../scripts/hmr-smoke.mjs --file dist/app.css --expect md:p-10 --edit src/card.styles.js --new-file src/hmr-probe.js -- node dev.mjs"
   },
   "dependencies": {

@@ -148,6 +148,13 @@ under its Storybook, `examples/tailwind-cli`, whose probe reads the stylesheet
 `--url`, since nothing serves it), and `examples/vite-postcss`, Vite with Tailwind through
 `postcss.config`, where only the Vite plugin passes the probe's new-file step.
 
+The gate reads the CSS the build wrote, with `--dist`. What it does not cover, a literal
+class of another package or an app with no tailess of its own, `scripts/verify-css.mjs`
+looks for, from the lists in `scripts/expected-css.mjs`. Keep such a list out of the app's
+folder. Tailwind reads every text file there, so a class written in a script, a README or a
+comment has a rule whether or not tailess ran, and a check that asks for it passes either
+way. `test/examples.test.ts` compiles each folder with Tailwind alone to catch one.
+
 **Touching the types?** CI checks them on TypeScript 7 as well, which reports a call no
 overload accepts against the last overload alone, so the order of `variants()`'s overloads
 decides what a mistake reads as there. `test/types` compiles against `dist/` with this

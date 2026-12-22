@@ -7,7 +7,7 @@
     "dev": "nuxt dev",
     "build": "nuxt build",
     "postinstall": "nuxt prepare",
-    "check": "tailess check --content app --strict",
+    "check": "tailess check --content app --strict --dist .output",
     "verify": "npm run build && npm run check",
     "smoke": "node ../../scripts/hmr-smoke.mjs --url http://127.0.0.1:5191/ --expect md:p-10 --edit app/page.styles.ts --new-file app/hmr-probe.ts -- node node_modules/nuxt/bin/nuxt.mjs dev --host 127.0.0.1 --port 5191"
   },

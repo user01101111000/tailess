@@ -11,7 +11,7 @@ later:
 npm ci && npm run build      # at the repository root
 cd examples/astro
 npm install
-npm run verify               # astro build, then tailess check
+npm run verify               # astro build, then tailess check --dist dist
 npm run smoke                # a dev server, edited until the stylesheet follows
 ```
 

@@ -15,7 +15,7 @@
     "build": "tsup src/index.ts --no-config --format esm --external react --external tailess && tailess emit --content src --out dist/tailess.css",
     "storybook": "storybook dev --port 6006 --host 127.0.0.1 --ci",
     "build-storybook": "storybook build",
-    "check": "node verify-storybook.mjs",
+    "check": "tailess check --content src --css .storybook/preview.css --strict --dist storybook-static && node ../../../../scripts/verify-css.mjs storybook",
     "smoke": "node ../../../../scripts/hmr-smoke.mjs --url http://127.0.0.1:6006/iframe.html --css .storybook/preview.css --expect hover:bg-violet-800 --edit src/button.styles.ts --new-file src/hmr-probe.ts -- node ../../node_modules/storybook/dist/bin/dispatcher.js dev --port 6006 --host 127.0.0.1 --ci"
   },
   "dependencies": {

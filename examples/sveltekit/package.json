@@ -7,7 +7,7 @@
     "dev": "vite dev",
     "build": "vite build",
     "prepare": "svelte-kit sync || echo ''",
-    "check": "tailess check --content src --strict",
+    "check": "tailess check --content src --strict --dist .svelte-kit/output",
     "verify": "npm run build && npm run check",
     "smoke": "node ../../scripts/hmr-smoke.mjs --url http://127.0.0.1:5190/ --css src/app.css --expect md:p-10 --edit src/lib/page.styles.ts --new-file src/lib/hmr-probe.ts -- node node_modules/vite/bin/vite.js dev --host 127.0.0.1 --port 5190 --strictPort"
   },

@@ -2053,13 +2053,19 @@ plugin that compiles Tailwind before PostCSS all look the same from there, so it
 no guess about your config. It reads `.css` files and the `<style>` blocks of `.html`
 pages, so build first: with no CSS there it exits `2` rather than pass.
 
+Point it at the folder your framework builds into: `dist` for Vite and Astro, `.next` for
+Next.js, `build` for React Router, `.output` for Nuxt, and `.svelte-kit/output` for
+SvelteKit, whichever adapter it uses. In `.next` it leaves out `.next/dev`, which is what
+`next dev` wrote and not the build.
+
 `--strict` turns the wiring warning — and the [build-time checks](#build-time-checks) —
 into exit `1`, which is what fails a project when there is no build to read. It also
 fails on a config that calls Rsbuild's `pluginTailwindcss()`, which compiles Tailwind
 before PostCSS ([why](#other-postcss-setups)). With `--dist`, what the build wrote
-answers both questions instead. It is what CI runs on
-[`examples/vite-react`](https://github.com/user01101111000/tailess/tree/main/examples/vite-react), which asserts the gate goes red with the
-plugin removed, both with a build to read and without one.
+answers both questions instead. This repository's CI runs both flags on a production
+build of every framework in [`examples/`](https://github.com/user01101111000/tailess/tree/main/examples) and of Next.js. On
+[`examples/vite-react`](https://github.com/user01101111000/tailess/tree/main/examples/vite-react) it also asserts that the gate goes red with
+the plugin removed, both with a build to read and without one.
 
 | | |
 | --- | --- |

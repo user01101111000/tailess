@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import type { Dirent, Stats } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { classesIn, hasRule } from "../internal/selector.js";
 
 /**
@@ -30,6 +30,22 @@ const styleBlock = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
 
 /** Folders that hold no build output: installed packages, and version control. */
 const skipped = new Set(["node_modules", ".git"]);
+
+/**
+ * Whether `dir` is where `next dev` writes. Since Next 16 that is a `dev` folder inside
+ * the build's own, `.next/dev`, which `next build` neither reads nor empties. Its
+ * stylesheet has every class the dev server was asked for, so it vouched for classes the
+ * production build beside it had no rule for. Told by Next's manifest as well as by the
+ * name, since `distDir` can move the folder and a static site can have a page at `/dev`.
+ */
+async function isNextDev(dir: string): Promise<boolean> {
+  if (basename(dir) !== "dev") return false;
+  try {
+    return (await stat(join(dir, "build-manifest.json"))).isFile();
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The CSS under `path`, or `undefined` when there is nothing at `path`. A folder is read
@@ -68,7 +84,7 @@ export async function readBuilt(path: string): Promise<Built | undefined> {
     for (const entry of entries) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (!skipped.has(entry.name)) await walk(full);
+        if (!skipped.has(entry.name) && !(await isNextDev(full))) await walk(full);
       } else if (entry.isFile()) {
         await add(full);
       }

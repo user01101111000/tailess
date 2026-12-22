@@ -7,7 +7,7 @@
     "dev": "react-router dev",
     "build": "react-router build",
     "typecheck": "react-router typegen && tsc",
-    "check": "tailess check --content app --strict",
+    "check": "tailess check --content app --strict --dist build",
     "verify": "npm run build && npm run typecheck && npm run check",
     "smoke": "node ../../scripts/hmr-smoke.mjs --url http://127.0.0.1:5192/ --css app/app.css --expect md:p-10 --edit app/page.styles.ts --new-file app/hmr-probe.ts -- node node_modules/@react-router/dev/bin.cjs dev --host 127.0.0.1 --port 5192 --strictPort"
   },
