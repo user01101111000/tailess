@@ -9,8 +9,8 @@
  * `GITHUB_REPOSITORY=user01101111000/tailess`. `rerun` also wants RUN_ID and RUN_ATTEMPT.
  *
  * Why it exists. The Release workflow publishes only after the whole CI matrix passes, and
- * GitHub's macOS arm64 pool keeps failing to start `verify (macos-latest, 22)`: the job sits
- * queued for 15 minutes, runs no step, and is cancelled with "The job was not acquired by
+ * GitHub's macOS arm64 pool kept failing to start `verify (macos-latest, 22)`: the job sat
+ * queued for 15 minutes, ran no step, and was cancelled with "The job was not acquired by
  * Runner of type hosted even after multiple attempts". The run fails, `release` is skipped,
  * and nothing says so: 0.19.0 waited for someone to re-run it by hand. A gate that fails for
  * a real reason is as quiet. 0.18.0 sat unpublished for three days after a macOS test failed.

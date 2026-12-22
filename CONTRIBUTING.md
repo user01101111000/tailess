@@ -267,7 +267,7 @@ first.
 ### When a release does not reach npm
 
 `release.yml` publishes only after the whole CI matrix passes, so a job GitHub never
-starts — `verify (macos-latest, 22)` waiting for a macOS arm64 runner that never comes —
+starts — the macOS one, say, waiting for a runner that never comes —
 skips the publish as surely as a failing test does. `release-watch.yml` covers both:
 
 - A CI or Release run whose only unfinished jobs never got a runner is re-run straight

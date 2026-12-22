@@ -2,8 +2,8 @@ name: Release watch
 
 # Two things nobody should have to notice by hand.
 #
-# GitHub's macOS arm64 pool keeps failing to start a job: `verify (macos-latest, 22)` sits
-# queued for 15 minutes, runs no step, and is cancelled with "The job was not acquired by
+# GitHub's macOS arm64 pool kept failing to start a job: `verify (macos-latest, 22)` sat
+# queued for 15 minutes, ran no step, and was cancelled with "The job was not acquired by
 # Runner of type hosted even after multiple attempts". In a Release run that skips the
 # publish, and nothing says so: 0.19.0 waited until someone re-ran it by hand. A gate that
 # fails for a real reason is just as quiet. 0.18.0 sat unpublished for three days after a

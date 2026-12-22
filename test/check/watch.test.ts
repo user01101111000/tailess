@@ -90,9 +90,7 @@ async function settled(): Promise<number> {
   return seen;
 }
 
-// `start` can wait five seconds for the watch to hear something. With a test's own waits on
-// top, that is past the five seconds a test gets by default.
-describe("the source watch behind emit --watch", { timeout: 15_000 }, () => {
+describe("the source watch behind emit --watch", () => {
   it("does not watch what the scan skips", async () => {
     // node_modules above all: on Linux, watching it is thousands of inotify watches for
     // files the scan never reads.
