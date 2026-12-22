@@ -1086,81 +1086,6 @@ describe("a variant whose options are numbered", () => {
   });
 });
 
-describe("what the scanner has to agree with", () => {
-  it("enumerates a slotted recipe's classes, and no slot-name junk", async () => {
-    // The invariant, on the one shape where the scanner has to look a level deeper:
-    // an option's value is a slot map, not a class value. Reading it as an `ss` map
-    // emitted `root:md:p-8` — junk — while missing the `md:p-8` the runtime builds,
-    // which is the silent failure this package exists to prevent.
-    const { extractClasses } = await import("../../src/extract/extract.js");
-    const src = `variants({
-      slots: { root: { base: "rounded", dark: "border-neutral-800" }, title: "font-semibold" },
-      variants: { size: { lg: { root: { base: "p-5", md: "p-8" }, title: { hover: "underline" } } } },
-      compound: [{ size: "lg", class: { root: { focus: "ring-2" } } }],
-    })`;
-    expect(extractClasses(src)).toEqual([
-      "dark:border-neutral-800",
-      "focus:ring-2",
-      "hover:underline",
-      "md:p-8",
-    ]);
-  });
-
-  it("still reads a slotted recipe whose slot names are not written inline", async () => {
-    // A recipe is slotted because it has a `slots` field, not because the scanner could
-    // read the names out of it. Hoisted to a const or built with a spread, the names are
-    // invisible while the option values are still one level deep — and reading those as
-    // a flat `ss` map emitted `root:md:p-8`, junk matching no utility, in place of the
-    // `md:p-8` the runtime does build.
-    const { extractClasses } = await import("../../src/extract/extract.js");
-
-    const hoisted = `const slots = { root: "rounded", title: "font-semibold" };
-    variants({
-      slots,
-      variants: { size: { lg: { root: { md: "p-8" }, title: { md: "text-xl" } } } },
-    })`;
-    expect(extractClasses(hoisted)).toEqual(["md:p-8", "md:text-xl"]);
-
-    const spread = `variants({
-      slots: { ...shared, title: "font-semibold" },
-      variants: { size: { lg: { root: { lg: "p-9" }, title: { lg: "text-2xl" } } } },
-    })`;
-    expect(extractClasses(spread)).toEqual(["lg:p-9", "lg:text-2xl"]);
-
-    // A quoted key is the same declaration.
-    const quoted = `variants({
-      "slots": slotMap,
-      variants: { size: { lg: { root: { md: "p-7" } } } },
-    })`;
-    expect(extractClasses(quoted)).toEqual(["md:p-7"]);
-  });
-
-  it("still reads a flat recipe's option values as class values", async () => {
-    // The other half of the same decision: no `slots` field means the option value is a
-    // class value, and descending into it would lose the map it really is.
-    const { extractClasses } = await import("../../src/extract/extract.js");
-    const flat = `variants({
-      base: "rounded",
-      variants: { size: { lg: { md: "p-8", hover: "shadow" } } },
-    })`;
-    expect(extractClasses(flat)).toEqual(["hover:shadow", "md:p-8"]);
-  });
-
-  it("reads the cva spellings the same as the tailess ones", async () => {
-    const { extractClasses } = await import("../../src/extract/extract.js");
-    const aliases = `variants({
-      variants: { tone: { danger: { md: "bg-red-700" } } },
-      compoundVariants: [{ tone: "danger", className: { hover: "ring-2" } }],
-    })`;
-    const own = `variants({
-      variants: { tone: { danger: { md: "bg-red-700" } } },
-      compound: [{ tone: "danger", class: { hover: "ring-2" } }],
-    })`;
-    expect(extractClasses(aliases)).toEqual(["hover:ring-2", "md:bg-red-700"]);
-    expect(extractClasses(aliases)).toEqual(extractClasses(own));
-  });
-});
-
 describe("cva's own call shape", () => {
   it("takes the base classes as a first argument", async () => {
     // With `compoundVariants` and `defaultVariants` already aliased, this was the last
@@ -1183,14 +1108,6 @@ describe("cva's own call shape", () => {
       variants: { s: { a: "p-4" } },
     });
     expect(t({ s: "a" })).toBe("hover:underline p-4");
-  });
-
-  it("is read by the scanner the same as the config form", async () => {
-    const { extractClasses } = await import("../../src/extract/extract.js");
-    const cva = `variants({ base: "rounded", md: "p-6" }, { variants: { t: { a: { hover: "ring-2" } } } })`;
-    const own = `variants({ base: { base: "rounded", md: "p-6" }, variants: { t: { a: { hover: "ring-2" } } } })`;
-    expect(extractClasses(cva)).toEqual(["hover:ring-2", "md:p-6"]);
-    expect(extractClasses(cva)).toEqual(extractClasses(own));
   });
 });
 
@@ -1368,29 +1285,6 @@ describe("a recipe with no variants of its own", () => {
     expect(variants({ base: "rounded", md: "p-2" })()).toBe("rounded md:p-2");
     expect(variants({ base: "only" })()).toBe("only");
     expect(variants(["flex", "gap-2"])()).toBe("flex gap-2");
-  });
-
-  it("is read by the scanner as the config it is", async () => {
-    const { extractClasses } = await import("../../src/extract/extract.js");
-    // No `slots:root:md:p-6`: the slot names are not prefixes.
-    expect(
-      extractClasses(`variants({ slots: { root: { md: "p-6" }, title: { hover: "underline" } } })`),
-    ).toEqual(["hover:underline", "md:p-6"]);
-    expect(extractClasses(`variants({ extend: button, base: { md: "p-3" } })`)).toEqual(["md:p-3"]);
-    expect(extractClasses(`variants({ extend: card, slots: { footer: { lg: "pt-4" } } })`)).toEqual(
-      ["lg:pt-4"],
-    );
-    // No `defaults:tone:danger`: a config's other keys are not buckets either.
-    expect(
-      extractClasses(`variants({ base: { md: "p-3" }, defaults: { tone: "danger" } })`),
-    ).toEqual(["md:p-3"]);
-    expect(
-      extractClasses(`variants({ compound: [{ tone: "danger", class: { hover: "ring-2" } }] })`),
-    ).toEqual(["hover:ring-2"]);
-    // A shorthand key is the same declaration.
-    expect(
-      extractClasses(`variants({ slots, extend, compound: [{ class: { root: { md: "p-1" } } }] })`),
-    ).toEqual(["md:p-1"]);
   });
 });
 

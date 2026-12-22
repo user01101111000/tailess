@@ -11,7 +11,7 @@ const unicodeSpace = /\s/;
  * so splitting here stays equivalent to the `/\s+/` this replaced.
  *
  * ASCII is settled inline because that is every realistic separator; the regex is
- * only consulted for the non-ASCII spaces (NBSP, ` `, the Unicode space
+ * only consulted for the non-ASCII spaces (NBSP, U+2028, the Unicode space
  * block), which can only turn up in an arbitrary value like `content-['→']`.
  */
 function isBlank(code: number): boolean {

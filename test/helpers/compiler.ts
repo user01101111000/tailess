@@ -4,22 +4,41 @@
  * By default it is this repository's own, through its API. With `TAILESS_TSC` naming
  * another one's `bin/tsc`, it is that one instead, run as a program over a tsconfig.json
  * that holds the same options: TypeScript 7 ships no API these tests could call, and it
- * is the compiler a project created today installs. CI runs `test/types` both ways.
+ * is the compiler a project created today installs. CI has `test/types` ask that one, and
+ * 5.0, the oldest the README promises.
  */
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import ts from "typescript";
+import { vi } from "vitest";
+
+// A compile takes a second or two alone and several on a busy machine, so a file that asks
+// for them is not held to Vitest's five.
+vi.setConfig({ testTimeout: 30_000 });
 
 /** The `bin/tsc` of the TypeScript to ask instead of this repository's, if there is one. */
 export const otherCompiler = process.env.TAILESS_TSC || undefined;
+
+const version = otherCompiler
+  ? (JSON.parse(readFileSync(join(dirname(otherCompiler), "..", "package.json"), "utf8"))
+      .version as string)
+  : ts.version;
+
+/** Whether the compiler asked is this version or a later one: an option comes and goes. */
+export function atLeast(major: number, minor = 0): boolean {
+  const [ours = 0, oursMinor = 0] = version.split(".").map(Number);
+  return ours > major || (ours === major && oursMinor >= minor);
+}
 
 /**
  * What the compiler reports for `files` in `dir`, as one flattened message per diagnostic.
  *
  * `options` are spelled as in a tsconfig.json — `module: "esnext"`, not the API's enum —
- * because that is the one spelling both ways of asking can read.
+ * because that is the one spelling both ways of asking can read. Whatever they have it emit
+ * is written, as `tsc` would.
  */
 export async function diagnose(
   dir: string,
@@ -42,7 +61,9 @@ function callCompiler(
     files.map((file) => join(dir, file)),
     options,
   );
-  return ts.getPreEmitDiagnostics(program).map((d) => flatten(d.messageText));
+  const found = ts.getPreEmitDiagnostics(program).map((d) => flatten(d.messageText));
+  if (!options.noEmit) program.emit();
+  return found;
 }
 
 function flatten(message: string | ts.DiagnosticMessageChain): string {

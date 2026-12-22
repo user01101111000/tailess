@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import { load } from "js-yaml";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
   containerKeys,
@@ -161,6 +163,24 @@ describe("the other numbers in the prose", () => {
         );
       }
     }
+  });
+});
+
+describe("the TypeScript the README promises", () => {
+  it("is what CI checks the types on, from the oldest up", async () => {
+    // A promise nothing ran: 5.0 was the floor for as long as the README had one, and no
+    // job had it installed. `5.0` without its quotes is the number 5 here, as it is to npm.
+    const ci = load(
+      await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
+      // biome-ignore lint/suspicious/noExplicitAny: a parsed workflow file
+    ) as any;
+    const legs: Array<{ typescript: string }> = ci.jobs.typescript.strategy.matrix.include;
+    const [oldest, newest] = legs.map((leg) => leg.typescript);
+    const row = readme.split("\n").find((line) => line.startsWith("| **TypeScript** |"));
+    expect(row).toContain(`| ${oldest}+ for the types`);
+    expect(row).toContain(
+      `CI checks them on ${oldest}, ${ts.versionMajorMinor.split(".")[0]} and ${newest}.`,
+    );
   });
 });
 

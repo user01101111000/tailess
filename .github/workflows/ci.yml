@@ -217,14 +217,31 @@ jobs:
           done
 
   typescript:
-    # The newest TypeScript, which no other job runs. The lockfile pins 6, because the
-    # build's declaration step and the type tests call TypeScript's API, and 7 ships none.
-    # But 7 is what `npm i typescript` installs now, and it reports a call no overload
+    # The two ends of the TypeScript the README promises, which no other job runs. The
+    # lockfile pins 6, because the build's declaration step and the type tests call
+    # TypeScript's API, and 7 ships none.
+    #
+    # 5.0 is the oldest, and nobody working here has it. A type that needs a newer one,
+    # `NoInfer` say, passes every other job. A project on 5.0 does not know the name, and
+    # with `skipLibCheck` it is `any` without a word: `variants()` refused calls that were
+    # right there and let mistakes through.
+    #
+    # 7 is what `npm i typescript` installs now, and it reports a call no overload
     # accepts against the last overload alone: every mistake in a slotted recipe read as
     # the flat config's — "'root' does not exist in type 'SsInput'", at the part that was
-    # right — while 6 listed the slotted complaint too and every job here passed. `@7`
+    # right — while 6 listed the slotted complaint too and every job here passed. `7`
     # rather than a pin, for the reason the weekly schedule exists.
+    name: typescript (${{ matrix.typescript }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # In quotes: a bare 5.0 is the number 5, and npm installs the newest 5.x for it.
+          - typescript: "5.0"
+            project: tsconfig.types.json
+          - typescript: "7"
+            project: tsconfig.json
     steps:
       - uses: actions/checkout@v7
 
@@ -236,26 +253,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install TypeScript 7 beside the lockfile's
+      - name: Install TypeScript ${{ matrix.typescript }} beside the lockfile's
         run: |
-          npm install --prefix "$RUNNER_TEMP/ts7" --no-audit --no-fund typescript@7
-          node "$RUNNER_TEMP/ts7/node_modules/typescript/bin/tsc" --version
+          npm install --prefix "$RUNNER_TEMP/ts" --no-audit --no-fund "typescript@${{ matrix.typescript }}"
+          node "$RUNNER_TEMP/ts/node_modules/typescript/bin/tsc" --version
 
-      # src and every test, `@ts-expect-error` lines included: each marks a mistake the
-      # types must refuse, and one that no longer errors fails as surely as a new error.
+      # `@ts-expect-error` lines included: each marks a mistake the types must refuse, and
+      # one that no longer errors fails as surely as a new error. 7 reads src and every
+      # test; 5.0 the types and the tests of them, which tsconfig.types.json explains.
       - name: Typecheck
-        run: node "$RUNNER_TEMP/ts7/node_modules/typescript/bin/tsc" --noEmit
+        run: node "$RUNNER_TEMP/ts/node_modules/typescript/bin/tsc" --noEmit -p ${{ matrix.project }}
 
       - name: Build
         run: npm run build
 
       # What a consumer's compiler makes of the published declarations: the message for a
       # mistake in a recipe, the compiler options a project may have, declaration emit.
-      # `TAILESS_TSC` has them ask 7's binary, since there is no API to ask instead.
+      # `TAILESS_TSC` has them ask this job's compiler rather than the lockfile's.
       - name: The consumer-side type tests
         run: npx vitest run test/types
         env:
-          TAILESS_TSC: ${{ runner.temp }}/ts7/node_modules/typescript/bin/tsc
+          TAILESS_TSC: ${{ runner.temp }}/ts/node_modules/typescript/bin/tsc
 
   example:
     # A real Vite build, where everything but the `frameworks` job below calls the

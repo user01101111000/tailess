@@ -155,16 +155,21 @@ folder. Tailwind reads every text file there, so a class written in a script, a 
 comment has a rule whether or not tailess ran, and a check that asks for it passes either
 way. `test/examples.test.ts` compiles each folder with Tailwind alone to catch one.
 
-**Touching the types?** CI checks them on TypeScript 7 as well, which reports a call no
+**Touching the types?** CI checks them on TypeScript 5.0 and 7 as well. 5.0 is the oldest
+the README promises, so a published type can use nothing newer. 7 reports a call no
 overload accepts against the last overload alone, so the order of `variants()`'s overloads
 decides what a mistake reads as there. `test/types` compiles against `dist/` with this
 repository's TypeScript; point `TAILESS_TSC` at another one's `bin/tsc` to ask that one:
 
 ```sh
-npm install --prefix ../ts7 typescript@7
-node ../ts7/node_modules/typescript/bin/tsc --noEmit
-TAILESS_TSC=../ts7/node_modules/typescript/bin/tsc npx vitest run test/types
+npm install --prefix ../ts5.0 typescript@5.0
+node ../ts5.0/node_modules/typescript/bin/tsc --noEmit -p tsconfig.types.json
+TAILESS_TSC=../ts5.0/node_modules/typescript/bin/tsc npx vitest run test/types
 ```
+
+For 7 it is `typescript@7` and `-p tsconfig.json`: that one reads all of `src` and every
+test. `tsconfig.types.json` holds only the types and the tests of them, so a test in
+`test/utils` that loads the scanner belongs in `test/extract` instead.
 
 Handy extras: `npm run lint:fix` (auto-fix formatting), `npm run test:coverage`,
 `npm run test:watch`, and `node dist/cli.js check --content src` to run the gate against

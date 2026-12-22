@@ -2,9 +2,8 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { otherCompiler } from "../helpers/compiler.js";
+import { atLeast, diagnose } from "../helpers/compiler.js";
 
 /**
  * The plugins' types under `moduleResolution: node10`, where TypeScript reads
@@ -20,10 +19,10 @@ import { otherCompiler } from "../helpers/compiler.js";
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const built = existsSync(join(root, "dist", "postcss", "index.d.cts"));
 /**
- * Not asked of another compiler: TypeScript 7 refuses the option outright — "Option
+ * Not asked of TypeScript 7, which refuses the option outright — "Option
  * 'moduleResolution=node10' has been removed" — so no project on it resolves this way.
  */
-const applies = built && otherCompiler === undefined;
+const applies = built && !atLeast(7);
 
 /** The compiler's messages for `source` as a CommonJS project resolving like Node 10. */
 async function errorsFor(source: string): Promise<string[]> {
@@ -33,21 +32,19 @@ async function errorsFor(source: string): Promise<string[]> {
     // The package as a consumer resolves it: by name, through its own package.json.
     await symlink(root, join(dir, "node_modules", "tailess"), "junction");
     await writeFile(join(dir, "config.ts"), source);
-    const program = ts.createProgram([join(dir, "config.ts")], {
+    return await diagnose(dir, ["config.ts"], {
       noEmit: true,
       strict: true,
       skipLibCheck: true,
-      module: ts.ModuleKind.CommonJS,
-      moduleResolution: ts.ModuleResolutionKind.Node10,
+      module: "commonjs",
+      moduleResolution: "node10",
       esModuleInterop: false,
       allowSyntheticDefaultImports: false,
-      target: ts.ScriptTarget.ES2022,
+      target: "es2022",
       types: [],
-      ignoreDeprecations: "6.0",
+      // 6 asks for this before it resolves that way, and 5 does not know the value.
+      ...(atLeast(6) && { ignoreDeprecations: "6.0" }),
     });
-    return ts
-      .getPreEmitDiagnostics(program)
-      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

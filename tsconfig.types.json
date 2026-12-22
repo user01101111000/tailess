@@ -1,0 +1,10 @@
+{
+  // The types a project compiles against, with the tests that hold them to every mistake
+  // they must refuse: what the README's oldest TypeScript is a promise about, so CI checks
+  // it on that one. The rest of `src` only ever meets this repository's compiler, and 5.0
+  // refuses some of it: there, the `index` of a `matchAll` match may be undefined.
+  "extends": "./tsconfig.json",
+  // The "6.0" it inherits is a value 5.0 does not know.
+  "compilerOptions": { "ignoreDeprecations": "5.0" },
+  "include": ["src/index.ts", "test/index.test.ts", "test/custom-keys.test.ts", "test/utils"]
+}

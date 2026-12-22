@@ -52,7 +52,7 @@ const read = new WeakMap<CSSStyleSheet, Sheet>();
 function parse(sheet: CSSStyleSheet, marker: string): Sheet {
   const parsed: Sheet = { length: sheet.cssRules.length, classes: new Set(), marker: false };
   const walk = (list: ArrayLike<CSSRule>): void => {
-    for (const rule of Array.from(list) as Array<CSSStyleRule & CSSImportRule>) {
+    for (const rule of Array.from(list) as Array<CSSStyleRule & CSSGroupingRule & CSSImportRule>) {
       if (rule.selectorText) {
         for (const match of rule.selectorText.matchAll(className)) {
           parsed.classes.add(match[1] ?? "");
