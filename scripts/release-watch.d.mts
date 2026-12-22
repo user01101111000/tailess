@@ -1,9 +1,11 @@
 // Types for the pure half of release-watch.mjs, so test/release-watch.test.ts can import it.
 
 export interface Job {
+  id?: number;
   name: string;
   conclusion: string | null;
   runner_id?: number | null;
+  completed_at?: string | null;
   runner_name?: string | null;
   steps?: unknown[];
 }
@@ -32,6 +34,8 @@ export function rerunDecision(
   run: Pick<Run, "conclusion" | "run_attempt">,
   jobs: Job[],
 ): { rerun: boolean; kind: Kind; open: Job[] };
+export function withoutMacos(jobs: Job[]): { go: boolean; open: Job[] };
+export function macosVerdicts(jobs: Job[]): Job[];
 export function publishDecision(state: {
   event: string;
   now: number;

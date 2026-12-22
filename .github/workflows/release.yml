@@ -25,8 +25,51 @@ jobs:
     permissions:
       contents: read
 
-  release:
+  # The one job a release goes on without is macOS, and only when GitHub had no machine to
+  # run it on. Its arm64 pool leaves the job queued for 15 minutes and drops it: nearly one in
+  # four in December 2026, and four in a row for the release of 0.27.1. So when CI did not
+  # pass, this asks GitHub whether that is all that is missing. A macOS job that ran and
+  # failed, or was cut short, holds the release as it always did, and so does any other job.
+  #
+  # CI also runs on this push by itself, and its macOS job can have had the runner this one
+  # did not get. The gate reads that one too: a failure there holds the release. If it is
+  # still waiting, its verdict is late, not lost: release-watch.yml re-runs it.
+  gate:
     needs: ci
+    # `!= 'success'` rather than a list of the others: for a job that never got a runner
+    # GitHub answers `abandoned`, a value its documentation does not have. `!cancelled()`
+    # because a run someone cancelled must not publish, and because with no such function here
+    # GitHub skips this job after a CI that did not pass.
+    if: ${{ !cancelled() && needs.ci.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # the jobs of this run, and of CI's own on the same commit
+      checks: read # GitHub's note on a job it had no runner for
+      contents: read
+    outputs:
+      without-macos: ${{ steps.gate.outputs.without-macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+
+      - id: gate
+        run: node scripts/release-watch.mjs gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  release:
+    needs: [ci, gate]
+    # All of CI passed, or all of it but a macOS job GitHub never started.
+    if: >-
+      ${{ !cancelled() && (needs.ci.result == 'success'
+      || needs.gate.outputs.without-macos == 'true') }}
     runs-on: ubuntu-latest
     steps:
       # Both pinned to a commit, like the publish step below and for its reason: this job
@@ -69,12 +112,12 @@ jobs:
       - name: Install dependencies
         run: npm ci --engine-strict --ignore-scripts
 
-      # `needs: ci` above is the verification now — the whole matrix, on the same
-      # commit, finished before this job starts. What is left here is the build the
-      # publish itself needs, and running it here means a build failure stops the job
-      # before the publish step starts. That step still runs `prepublishOnly` — the build
-      # and both package checks — in a job that can trade an OIDC token for the right to
-      # publish, so the toolchain has that reach there; building and packing in a job
+      # `ci` above is the verification now — the whole matrix, on the same commit, finished
+      # before this job starts, but for a macOS job GitHub had no machine for. What is left
+      # here is the build the publish itself needs, and running it here means a build failure
+      # stops the job before the publish step starts. That step still runs `prepublishOnly` —
+      # the build and both package checks — in a job that can trade an OIDC token for the
+      # right to publish, so the toolchain has that reach there; building and packing in a job
       # without `id-token: write`, then publishing the tarball, is what would take it out.
       - name: Build
         run: npm run build

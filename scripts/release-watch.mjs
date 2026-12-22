@@ -4,16 +4,26 @@
  *   node scripts/release-watch.mjs rerun   a CI or Release run just ended
  *   node scripts/release-watch.mjs npm     is the version on the default branch on npm?
  *
+ * and so does `release.yml`, between its CI and its publish:
+ *
+ *   node scripts/release-watch.mjs gate    may this run publish without macOS?
+ *
  * `--dry-run` prints what it would do and changes nothing. It reads GITHUB_TOKEN and
  * GITHUB_REPOSITORY, which Actions sets; locally, `GITHUB_TOKEN=$(gh auth token)` and
- * `GITHUB_REPOSITORY=user01101111000/tailess`. `rerun` also wants RUN_ID and RUN_ATTEMPT.
+ * `GITHUB_REPOSITORY=user01101111000/tailess`. `rerun` also wants RUN_ID and RUN_ATTEMPT, and
+ * `gate` GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and GITHUB_SHA, which Actions sets too.
  *
  * Why it exists. The Release workflow publishes only after the whole CI matrix passes, and
  * GitHub's macOS arm64 pool keeps failing to start `verify (macos-latest, 22)`: the job sits
  * queued for 15 minutes, runs no step, and is cancelled with "The job was not acquired by
  * Runner of type hosted even after multiple attempts". The run fails, `release` is skipped,
- * and nothing says so: 0.19.0 waited for someone to re-run it by hand. A gate that fails for
- * a real reason is as quiet. 0.18.0 sat unpublished for three days after a macOS test failed.
+ * and nothing says so: 0.19.0 waited for someone to re-run it by hand. A CI that fails for a
+ * real reason is as quiet. 0.18.0 sat unpublished for three days after a macOS test failed.
+ *
+ * Re-running was not enough. In December 2026 the pool dropped nearly one macOS job in four, and
+ * the release of 0.27.1 lost four attempts in a row to it. So `gate` lets a release go on
+ * without a macOS job GitHub never started. One that ran and failed still holds it, whether in
+ * the Release run or in CI's own run on the same commit.
  *
  * Everything that decides is a pure function exported below. `test/fixtures/release-watch.json`
  * holds the runs it was written for, as the API returned them, and the tests judge those.
@@ -33,7 +43,7 @@ export const CAP = 50;
 /** How long a fresh push or a fresh publish has before its absence counts. */
 export const GRACE_MS = 15 * 60 * 1000;
 
-/** Conclusions that leave nothing to look at. `skipped` covers the `release` job a failed gate skips. */
+/** Conclusions that leave nothing to look at. A CI that does not pass leaves `release` `skipped`, and one that does, `gate`. */
 const SETTLED = new Set(["success", "skipped", "neutral"]);
 
 /**
@@ -50,7 +60,9 @@ export function neverStarted(job) {
 /**
  * What one attempt of a run comes to.
  *
- * - `passed`: the run succeeded.
+ * - `passed`: the run succeeded, or it is a Release run whose `release` job did. One that went
+ *   on without macOS published, and GitHub still concludes it `failure`. CI's own run on that
+ *   commit is the one whose macOS job is worth re-running.
  * - `no-runner`: every job that did not pass was one GitHub never started, and the run failed
  *   for it. Nothing was verified, so running it again verifies something for the first time.
  *   It is the only kind the watch ever re-runs.
@@ -69,7 +81,8 @@ export function neverStarted(job) {
  */
 export function classify(run, jobs) {
   const open = jobs.filter((job) => !SETTLED.has(job.conclusion ?? ""));
-  if (run.conclusion === "success") return { kind: "passed", open: [] };
+  const released = jobs.some((job) => job.name === "release" && job.conclusion === "success");
+  if (run.conclusion === "success" || released) return { kind: "passed", open: [] };
   if (open.length === 0) return { kind: "broken", open };
   if (open.some((job) => job.conclusion !== "cancelled")) return { kind: "failed", open };
   if (run.conclusion !== "failure") return { kind: "cancelled", open };
@@ -96,6 +109,41 @@ export function rerunDecision(run, jobs) {
   const { kind, open } = classify(run, jobs);
   if (kind !== "no-runner") return { rerun: false, kind, open };
   return { rerun: run.run_attempt < QUICK, kind, open };
+}
+
+/** A matrix entry on macOS: GitHub names it `verify (macos-latest, 22)`, after what the matrix gave it. */
+const onMacos = (job) => job.name.includes("(macos-");
+
+/**
+ * Whether a Release run whose CI did not pass may publish all the same, by the jobs of the CI
+ * it called. Only when every one of them passed but macOS jobs GitHub never started. A macOS
+ * job that failed or was cut short holds the release, as any other job that did not pass does.
+ *
+ * @param {Array<{ name: string, conclusion: string | null, steps?: unknown[], runner_id?: number | null }>} jobs
+ */
+export function withoutMacos(jobs) {
+  const ci = jobs.filter((job) => job.name.startsWith("ci / "));
+  const open = ci.filter((job) => job.conclusion !== "success");
+  const dropped = open.filter((job) => onMacos(job) && neverStarted(job));
+  return { go: open.length > 0 && dropped.length === open.length && ci.length > open.length, open };
+}
+
+/**
+ * The last word on macOS among all the jobs that ran on a commit: for each macOS job, the newest
+ * one that had a runner and has ended. Empty while none has. `ci / verify (…)` in a Release run
+ * is the same job as `verify (…)` in CI's own.
+ *
+ * @param {Array<{ name: string, conclusion: string | null, runner_id?: number | null, completed_at?: string | null }>} jobs
+ */
+export function macosVerdicts(jobs) {
+  const last = new Map();
+  for (const job of jobs) {
+    if (!onMacos(job) || !(job.runner_id > 0) || job.conclusion === null) continue;
+    const name = job.name.replace(/^ci \/ /, "");
+    const seen = last.get(name);
+    if (seen === undefined || seen.completed_at < job.completed_at) last.set(name, job);
+  }
+  return [...last.values()];
 }
 
 /**
@@ -202,7 +250,7 @@ const WHY = {
   broken:
     "It ended without any job failing, which is what a workflow file GitHub could not start looks like.",
   unpublished:
-    "The run passed, yet npm does not have the version. Read the log of its `release` job, whose publish step should have sent it.",
+    "Its `release` job passed, yet npm does not have the version. Read that job's log: its publish step should have sent it.",
   missing:
     "No recent Release run would publish it: none ran on a commit at this version with no pending changeset. A push GitHub never started a run for looks like this.",
 };
@@ -351,12 +399,14 @@ function connect(env, dryRun) {
       }
       return request(method, path, body === undefined ? {} : { body });
     },
+    /** The jobs of one attempt of a run, or of every attempt it has had. */
     async jobs(id, attempt) {
+      const list = attempt === undefined ? "jobs?filter=all&" : `attempts/${attempt}/jobs?`;
       const jobs = [];
       for (let page = 1; ; page++) {
         const result = await request(
           "GET",
-          `/repos/${repo}/actions/runs/${id}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
+          `/repos/${repo}/actions/runs/${id}/${list}per_page=100&page=${page}`,
         );
         jobs.push(...result.jobs);
         if (result.jobs.length < 100 || jobs.length >= result.total_count) return jobs;
@@ -582,6 +632,75 @@ async function rerun(gh, env) {
   return 0;
 }
 
+/** GitHub's own note on a job it found no machine for. */
+const NO_RUNNER = /was not acquired by Runner/;
+
+/** Whether the Release run this is asked from may publish without macOS, and why. */
+async function judge(gh, env) {
+  const id = digits(env.GITHUB_RUN_ID, "GITHUB_RUN_ID");
+  const attempt = digits(env.GITHUB_RUN_ATTEMPT, "GITHUB_RUN_ATTEMPT");
+  const sha = env.GITHUB_SHA;
+  if (!/^[0-9a-f]{40}$/.test(sha ?? "")) throw new Error("GITHUB_SHA is not a commit");
+  const list = (jobs) => jobs.map((job) => `${job.name} (${describeJob(job)})`).join(", ");
+
+  const { go, open } = withoutMacos(await gh.jobs(id, attempt));
+  if (!go) return { go, why: `CI did not pass: ${list(open)}` };
+
+  // A cancelled job can look just like one GitHub never started, so GitHub has to have said it.
+  for (const job of open) {
+    const notes = await gh.get(`/repos/${gh.repo}/check-runs/${job.id}/annotations`);
+    if (!notes.some((note) => NO_RUNNER.test(note.message))) {
+      return { go: false, why: `GitHub does not say it had no runner for ${job.name}` };
+    }
+  }
+
+  // It can have run on this commit all the same: in an earlier attempt of this run, or in CI's
+  // own run on the same push, whose macOS job got a runner sooner or later on all nine commits
+  // whose release lost one by 2026-12-22. Having no runner now does not undo a failure there:
+  // in 0.18.0's Release run a macOS test failed, and the next attempt got no runner.
+  const { workflow_runs: runs } = await gh.get(
+    `/repos/${gh.repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&per_page=10`,
+  );
+  const ran = await Promise.all([id, ...runs.map((run) => run.id)].map((each) => gh.jobs(each)));
+  const verdicts = macosVerdicts(ran.flat());
+  const failed = verdicts.filter((job) => job.conclusion !== "success");
+  if (failed.length > 0) {
+    return { go: false, why: `macOS ran on this commit and did not pass: ${list(failed)}` };
+  }
+  const elsewhere =
+    verdicts.length > 0
+      ? "macOS has passed on this commit in another run."
+      : "macOS has not run on this commit yet, and CI's own run still tries it.";
+  return {
+    go,
+    why: `GitHub had no runner for ${open.map((job) => job.name).join(", ")}, and every other job passed. ${elsewhere}`,
+  };
+}
+
+/**
+ * Asked from inside a Release run whose CI did not pass. The answer is the output
+ * `without-macos`, and anything but `true` leaves the release waiting, as it did before there
+ * was a gate. So what goes wrong here is a warning and a `false`, never a failed job: the watch
+ * re-runs a run only while nothing in it failed.
+ */
+async function gate(gh, env) {
+  let go = false;
+  try {
+    const answer = await judge(gh, env);
+    go = answer.go;
+    if (go) {
+      gh.warning("Releasing without macOS", answer.why);
+      gh.summary(`Releasing without macOS. ${answer.why}`);
+    } else {
+      gh.log(`The release waits. ${answer.why}`);
+    }
+  } catch (error) {
+    gh.warning("Could not tell whether the release can go on without macOS", error.message);
+  }
+  gh.output("without-macos", String(go));
+  return 0;
+}
+
 async function npm(gh, env, now) {
   const event = env.GITHUB_EVENT_NAME ?? "workflow_dispatch";
   const repository = await gh.get(`/repos/${gh.repo}`);
@@ -708,7 +827,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const gh = connect(env, argv.includes("--dry-run"));
   if (mode === "rerun") return rerun(gh, env);
   if (mode === "npm") return npm(gh, env, Date.now());
-  throw new Error(`usage: release-watch.mjs <rerun|npm> [--dry-run], not ${JSON.stringify(mode)}`);
+  if (mode === "gate") return gate(gh, env);
+  throw new Error(
+    `usage: release-watch.mjs <rerun|npm|gate> [--dry-run], not ${JSON.stringify(mode)}`,
+  );
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

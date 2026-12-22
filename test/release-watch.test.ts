@@ -16,6 +16,7 @@ import {
   QUICK,
   type Run,
   rerunDecision,
+  withoutMacos,
 } from "../scripts/release-watch.mjs";
 
 /**
@@ -35,6 +36,16 @@ function attempt(label: string) {
 const noRunner = attempt("0.19.0, macOS never got a runner");
 const testFailed = attempt("0.18.0, a macOS test failed");
 const published = attempt("0.18.0, published");
+
+/** The same shortage under a `release.yml` with the gate: it published, and still concluded `failure`. */
+const wentOn = {
+  run: noRunner.run,
+  jobs: [
+    ...noRunner.jobs.filter((job) => job.name !== "release"),
+    { name: "gate", conclusion: "success", runner_id: 8, steps: [{}] },
+    { name: "release", conclusion: "success", runner_id: 9, steps: [{}] },
+  ] as Job[],
+};
 
 const workflow = (file: string) =>
   load(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8")) as Record<
@@ -64,7 +75,7 @@ describe("the runs it was written for", () => {
     });
   });
 
-  it("counts the `release` job a failed gate skipped as nothing to look at", () => {
+  it("counts a `release` job skipped because CI did not pass as nothing to look at", () => {
     const release = noRunner.jobs.find((job) => job.name === "release");
     expect(release?.conclusion).toBe("skipped");
     expect(classify(noRunner.run, noRunner.jobs).open).not.toContain(release);
@@ -133,6 +144,74 @@ describe("what it never re-runs", () => {
   });
 });
 
+describe("a release without macOS", () => {
+  const macos = "ci / verify (macos-latest, 22)";
+  /** The recorded shortage, with one of its jobs ending another way. */
+  const but = (name: string, change: Partial<Job>) =>
+    noRunner.jobs.map((job) => (job.name === name ? { ...job, ...change } : job));
+
+  it.each(["0.18.0, macOS never got a runner", "0.19.0, macOS never got a runner"])(
+    "goes on after %s",
+    (label) => {
+      const { go, open } = withoutMacos(attempt(label).jobs);
+      expect(go).toBe(true);
+      expect(open.map((job) => job.name)).toEqual([macos]);
+    },
+  );
+
+  it("reads CI's jobs only: the gate itself is still running when it asks", () => {
+    const running = { name: "gate", conclusion: null, runner_id: 8, steps: [{}] };
+    expect(withoutMacos([...noRunner.jobs, running]).go).toBe(true);
+  });
+
+  it("waits after a macOS test failed", () => {
+    expect(withoutMacos(testFailed.jobs).go).toBe(false);
+  });
+
+  it.each<[string, Job[]]>([
+    ["macOS was cancelled after it started", but(macos, { runner_id: 7, steps: [{}, {}] })],
+    ["macOS ran out of time", but(macos, { conclusion: "timed_out", runner_id: 7, steps: [{}] })],
+    ["macOS is not finished", but(macos, { conclusion: null })],
+    [
+      "Windows never got a runner either",
+      but("ci / verify (windows-latest, 24)", { conclusion: "cancelled", runner_id: 0, steps: [] }),
+    ],
+    ["another job failed", but("ci / package", { conclusion: "failure" })],
+    ["another job was skipped", but("ci / package", { conclusion: "skipped" })],
+    ["nothing else ran", noRunner.jobs.filter((job) => job.name === macos)],
+    ["there is no CI job at all", []],
+    [
+      "the jobs are not the CI the release called",
+      attempt("PR #115, macOS never got a runner").jobs,
+    ],
+  ])("waits when %s", (_, jobs) => {
+    expect(withoutMacos(jobs).go).toBe(false);
+  });
+
+  it("is done once it has published, though GitHub concludes its run a failure", () => {
+    expect(wentOn.run.conclusion).toBe("failure");
+    expect(rerunDecision(wentOn.run, wentOn.jobs)).toEqual({
+      rerun: false,
+      kind: "passed",
+      open: [],
+    });
+  });
+
+  it("is re-run when its own publish job is what never got a runner", () => {
+    const jobs = wentOn.jobs.map((job) =>
+      job.name === "release" ? { ...job, conclusion: "cancelled", runner_id: 0, steps: [] } : job,
+    );
+    expect(rerunDecision(wentOn.run, jobs)).toMatchObject({ rerun: true, kind: "no-runner" });
+  });
+
+  it("goes to a person when its publish failed", () => {
+    const jobs = wentOn.jobs.map((job) =>
+      job.name === "release" ? { ...job, conclusion: "failure" } : job,
+    );
+    expect(rerunDecision(wentOn.run, jobs)).toMatchObject({ rerun: false, kind: "failed" });
+  });
+});
+
 describe("a version that is not on npm", () => {
   const now = Date.parse("2026-12-08T18:00:00Z");
   const ago = (ms: number) => new Date(now - ms).toISOString();
@@ -149,6 +228,11 @@ describe("a version that is not on npm", () => {
     it("for a while after that run passed, since the registry may lag", () => {
       const candidate = { ...published.run, updated_at: ago(GRACE_MS - 60_000) };
       expect(publishDecision({ ...state, candidate, jobs: published.jobs })).toHaveProperty("wait");
+    });
+
+    it("for as long after a run that published without macOS, instead of re-running it", () => {
+      const candidate = { ...wentOn.run, updated_at: ago(GRACE_MS - 60_000) };
+      expect(publishDecision({ ...state, candidate, jobs: wentOn.jobs })).toHaveProperty("wait");
     });
 
     it("while a fresh push may not have its Release run yet", () => {
@@ -200,6 +284,15 @@ describe("a version that is not on npm", () => {
       expect(publishDecision({ ...state, candidate, jobs: published.jobs })).toMatchObject({
         retry: false,
         alarm: "unpublished",
+      });
+    });
+
+    it("when a run published without macOS long ago and npm still has nothing", () => {
+      const candidate = { ...wentOn.run, updated_at: ago(GRACE_MS + 60_000) };
+      expect(publishDecision({ ...state, candidate, jobs: wentOn.jobs })).toEqual({
+        retry: false,
+        alarm: "unpublished",
+        open: [],
       });
     });
 
@@ -305,6 +398,14 @@ describe("the issue", () => {
     expect(body).toContain(`gh run rerun ${published.run.id} --repo user01101111000/tailess\n`);
     expect(body).not.toContain("--failed");
     expect(body).not.toContain("| Job |");
+  });
+
+  it("runs a run that published without macOS again from the job it never started", () => {
+    const body = alarmBody({ ...facts, alarm: "unpublished", run: wentOn.run, open: [] });
+    expect(body).toContain("Its `release` job passed, yet npm does not have the version.");
+    expect(body).toContain(
+      `gh run rerun ${wentOn.run.id} --failed --repo user01101111000/tailess\n`,
+    );
   });
 
   it("says what GitHub answered when it refused a re-run", () => {
@@ -568,6 +669,177 @@ describe("talking to GitHub", () => {
       );
     });
   });
+
+  describe("the gate, inside a Release run whose CI did not pass", () => {
+    const { run } = noRunner;
+    const sha = "198fb4f0c6b7d3a1e2f4958677a8b9c0d1e2f3a4";
+    const gateEnv = {
+      ...env,
+      GITHUB_RUN_ID: String(run.id),
+      GITHUB_RUN_ATTEMPT: String(run.run_attempt),
+      GITHUB_SHA: sha,
+    };
+    const NO_RUNNER =
+      "The job was not acquired by Runner of type hosted even after multiple attempts";
+    const said: Answer = () => [
+      200,
+      [{ message: "Due to capacity constraints, …" }, { message: NO_RUNNER }],
+    ];
+    const macos = (conclusion: string | null, at: string, name = "verify (macos-latest, 22)") => ({
+      name,
+      conclusion,
+      runner_id: 7,
+      steps: [{}],
+      completed_at: `2026-12-08T${at}:00Z`,
+    });
+
+    /**
+     * `now` is the attempt that asks, `before` what earlier ones left, and `own` every attempt of
+     * CI's own run on the commit. Each job gets an id, which GitHub's notes on it are asked by.
+     */
+    function serveGate(
+      now: Job[],
+      { notes, before = [], own }: { notes?: Answer; before?: Job[]; own?: Job[] } = {},
+    ) {
+      const jobs = now.map((job, id) => ({ ...job, id }));
+      const list =
+        (all: Job[]): Answer =>
+        () => [200, { total_count: all.length, jobs: all }];
+      const runUrl = `${api}/actions/runs/${run.id}`;
+      const routes: Route[] = [
+        ["GET", `${runUrl}/attempts/${run.run_attempt}/jobs?per_page=100&page=1`, list(jobs)],
+      ];
+      for (const { id, name } of jobs) {
+        if (notes && name.includes("(macos-")) {
+          routes.push(["GET", `${api}/check-runs/${id}/annotations`, notes]);
+        }
+      }
+      if (own) {
+        routes.push(
+          [
+            "GET",
+            `${api}/actions/workflows/ci.yml/runs?head_sha=${sha}&per_page=10`,
+            () => [200, { workflow_runs: [{ id: 77 }] }],
+          ],
+          ["GET", `${api}/actions/runs/77/jobs?filter=all&per_page=100&page=1`, list(own)],
+          ["GET", `${runUrl}/jobs?filter=all&per_page=100&page=1`, list([...before, ...jobs])],
+        );
+      }
+      return serve(routes);
+    }
+    const warnings = (lines: string[]) => lines.filter((line) => line.startsWith("::warning"));
+
+    const earlier = (conclusion: string, at: string) =>
+      macos(conclusion, at, "ci / verify (macos-latest, 22)");
+
+    it.each<[string, { before?: Job[]; own: Job[] }, string]>([
+      [
+        "has not run on this commit",
+        { own: [macos(null, "16:00")] },
+        "macOS has not run on this commit yet",
+      ],
+      [
+        "passed in CI's own run",
+        { own: [macos("success", "16:07")] },
+        "macOS has passed on this commit",
+      ],
+      [
+        "failed in CI's own run, and passed when it ran again there",
+        { own: [macos("success", "16:30"), macos("failure", "16:07")] },
+        "macOS has passed on this commit",
+      ],
+      [
+        "failed in an earlier attempt of this run, and passed in CI's own since",
+        { before: [earlier("failure", "16:07")], own: [macos("success", "16:30")] },
+        "macOS has passed on this commit",
+      ],
+    ])("lets the release go on when macOS %s", async (_, elsewhere, says) => {
+      const { lines } = serveGate(noRunner.jobs, { notes: said, ...elsewhere });
+      expect(await main(["gate"], gateEnv)).toBe(0);
+      expect(lines).toContain("without-macos=true");
+      expect(warnings(lines)).toEqual([
+        expect.stringMatching(
+          /^::warning title=Releasing without macOS::.* ci \/ verify \(macos-latest, 22\), /,
+        ),
+      ]);
+      expect(warnings(lines)[0]).toContain(says);
+    });
+
+    it.each<[string, { before?: Job[]; own: Job[] }]>([
+      ["in CI's own run", { own: [macos("failure", "16:07")] }],
+      ["in an earlier attempt, as in 0.18.0's run", { before: testFailed.jobs, own: [] }],
+      [
+        "in CI's own run, and is waiting to run again there",
+        { own: [macos("failure", "16:07"), macos(null, "16:30")] },
+      ],
+      [
+        "in an earlier attempt of this one, after CI's own passed",
+        { before: [earlier("failure", "16:20")], own: [macos("success", "16:07")] },
+      ],
+    ])("holds it when macOS failed on this commit %s", async (_, elsewhere) => {
+      const { lines } = serveGate(noRunner.jobs, { notes: said, ...elsewhere });
+      expect(await main(["gate"], gateEnv)).toBe(0);
+      expect(lines).toContain("without-macos=false");
+      expect(lines).toContainEqual(
+        expect.stringContaining("The release waits. macOS ran on this commit and did not pass:"),
+      );
+      expect(warnings(lines)).toEqual([]);
+    });
+
+    it.each<[string, unknown[]]>([
+      ["gives another reason", [{ message: "The operation was canceled." }]],
+      ["gives none", []],
+    ])("holds it when GitHub %s", async (_, notes) => {
+      const { lines } = serveGate(noRunner.jobs, { notes: () => [200, notes] });
+      expect(await main(["gate"], gateEnv)).toBe(0);
+      expect(lines).toContain("without-macos=false");
+      expect(warnings(lines)).toEqual([]);
+    });
+
+    it("holds it when GitHub says so for one macOS job and not for another", async () => {
+      const dropped = noRunner.jobs.find((job) => job.name.includes("(macos-")) as Job;
+      const jobs = [{ ...dropped, name: "ci / verify (macos-14, 22)" }, ...noRunner.jobs];
+      let asked = 0;
+      const { lines } = serveGate(jobs, {
+        notes: () => [200, asked++ === 0 ? [{ message: NO_RUNNER }] : []],
+      });
+      expect(await main(["gate"], gateEnv)).toBe(0);
+      expect(asked).toBe(2);
+      expect(lines).toContain("without-macos=false");
+      expect(warnings(lines)).toEqual([]);
+    });
+
+    it("holds it after a macOS test failed, with nothing left to ask", async () => {
+      const { lines } = serveGate(testFailed.jobs);
+      expect(await main(["gate"], gateEnv)).toBe(0);
+      expect(lines).toContain("without-macos=false");
+      expect(lines).toContain(
+        "The release waits. CI did not pass: ci / verify (macos-latest, 22) (failure)",
+      );
+      expect(warnings(lines)).toEqual([]);
+    });
+
+    // A failed gate job would make the run one where something failed, which the watch leaves
+    // to a person instead of re-running its macOS job.
+    it("holds it without failing when GitHub does not answer", async () => {
+      const { lines } = serveGate(noRunner.jobs, { notes: () => [502, "Bad Gateway"] });
+      expect(await main(["gate"], gateEnv)).toBe(0);
+      expect(lines).toContain("without-macos=false");
+      expect(warnings(lines)).toEqual([
+        expect.stringMatching(/^::warning title=Could not tell .*answered 502/),
+      ]);
+    });
+
+    it.each(["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA"])(
+      "holds it without failing when %s is missing",
+      async (name) => {
+        const { lines } = serveGate(noRunner.jobs, { notes: said, own: [] });
+        expect(await main(["gate"], { ...gateEnv, [name]: undefined })).toBe(0);
+        expect(lines).toContain("without-macos=false");
+        expect(warnings(lines)).toEqual([expect.stringContaining(name)]);
+      },
+    );
+  });
 });
 
 describe("the workflow that runs it", () => {
@@ -586,7 +858,19 @@ describe("the workflow that runs it", () => {
     const script = readFileSync(new URL("../scripts/release-watch.mjs", import.meta.url), "utf8");
     expect(script).toContain("/actions/workflows/release.yml/runs");
     expect(script).toContain('".github/workflows/release.yml"');
-    expect(release.jobs.release.needs).toBe("ci");
+    // And CI's own runs, whose file is the one this test reads as `ci`.
+    expect(script).toContain("/actions/workflows/ci.yml/runs");
+  });
+
+  // The script reads a Release run by its jobs' names: `ci / …` for the CI it called,
+  // `(macos-…` for a matrix entry on macOS, and `release`. GitHub makes all three from the
+  // files as they are, and a `name:` on any of these jobs would replace its part.
+  it("knows a Release run's jobs by the names they have", () => {
+    expect(release.jobs.ci.uses).toBe("./.github/workflows/ci.yml");
+    expect(release.jobs.ci.name).toBeUndefined();
+    expect(release.jobs.release.name).toBeUndefined();
+    expect(ci.jobs.verify.name).toBeUndefined();
+    expect(ci.jobs.verify.strategy.matrix.include).toContainEqual({ os: "macos-latest", node: 22 });
   });
 
   it("gives each job only what it changes", () => {

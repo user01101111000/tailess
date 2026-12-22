@@ -4,17 +4,17 @@ name: Release watch
 #
 # GitHub's macOS arm64 pool keeps failing to start a job: `verify (macos-latest, 22)` sits
 # queued for 15 minutes, runs no step, and is cancelled with "The job was not acquired by
-# Runner of type hosted even after multiple attempts". In a Release run that skips the
-# publish, and nothing says so: 0.19.0 waited until someone re-ran it by hand. A gate that
-# fails for a real reason is just as quiet. 0.18.0 sat unpublished for three days after a
-# macOS test failed in its gate.
+# Runner of type hosted even after multiple attempts". In a Release run that used to skip the
+# publish, and nothing said so: 0.19.0 waited until someone re-ran it by hand. A release goes
+# on without that job now (`gate` in release.yml), but a CI that fails for a real reason is
+# just as quiet. 0.18.0 sat unpublished for three days after a macOS test failed in its run.
 #
 # - A CI or Release run whose only unfinished jobs are ones GitHub never started is re-run
 #   at once, up to five attempts. Nothing in such a job ran, so the re-run gives the check
 #   its first verdict, not a second chance at one. A job that failed, timed out or was cut
-#   short is never re-run, and release.yml's gate is as strict as it was. A CI run nobody
-#   waits for is left alone too, since it would only compete for the same runners: one a
-#   newer run has replaced, or one whose pull request is closed.
+#   short is never re-run. A run nobody waits for is left alone too, since it would only
+#   compete for the same runners: a CI run a newer one has replaced, one whose pull request is
+#   closed, or a Release run that has published without its macOS job.
 # - When the version on `main` is not on npm, this finds the Release run that would publish
 #   it. Still going: wait. Stuck on a runner: re-run it, and after five attempts keep
 #   re-running it once an hour. Anything else, or five attempts without a runner: an issue,
