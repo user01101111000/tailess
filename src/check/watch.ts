@@ -29,15 +29,36 @@ const settle = 50;
  */
 const longest = 500;
 
+/**
+ * How long after a watch opens or closes to look once more: a second on macOS, never elsewhere.
+ *
+ * On macOS `fs.watch` returns before anything listens. libuv hands the folders to an FSEvents
+ * stream on a thread of its own, and starts that stream over whenever a watch opens or closes.
+ * The stream reports nothing from before it started, so a save in that moment goes unheard. On
+ * CI's Macs it listens within half a second. Linux and Windows listen from the call itself.
+ */
+const lateStart = process.platform === "darwin" ? 1000 : 0;
+
+/**
+ * Watch `roots`, calling `changed` once every folder is watched and again after each change.
+ *
+ * The first call is for what was saved before that. A watch reports nothing from before it
+ * opened, so a save made after the caller's own scan and before the watch was in neither, and
+ * its classes had no rule until the next save.
+ */
 export async function watchSources(
   roots: readonly string[],
   skipped: ReadonlySet<string>,
   extensions: Set<string>,
   changed: () => Promise<void>,
+  lookAgain: number = lateStart,
 ): Promise<SourceWatch> {
   const watchers = new Map<string, FSWatcher>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let since: number | undefined;
+  let again: ReturnType<typeof setTimeout> | undefined;
+  /** Whether a watch opened or closed since the last rescan: see {@link lateStart}. */
+  let restarted = false;
   let queue: Promise<void> = Promise.resolve();
   let closed = false;
 
@@ -48,6 +69,11 @@ export async function watchSources(
       .then(async () => {
         if (closed) return;
         await sync();
+        if (restarted && lookAgain > 0 && !closed) {
+          clearTimeout(again);
+          again = setTimeout(schedule, lookAgain);
+        }
+        restarted = false;
         await changed();
       })
       .catch((error: unknown) => {
@@ -65,10 +91,30 @@ export async function watchSources(
     timer = setTimeout(rescan, settle);
   };
 
+  /** Watch `dir`, unless it is watched already. */
+  const listen = (dir: string): void => {
+    // Closed with a rescan under way: nothing would close a watch opened now, and one left
+    // open keeps the process from ending.
+    if (closed || watchers.has(dir)) return;
+    try {
+      const watcher = watch(dir, (_event, name) => heard(dir, name));
+      // A folder removed while watched errors on some platforms rather than going quiet.
+      watcher.on("error", () => {
+        drop(dir);
+        schedule();
+      });
+      watchers.set(dir, watcher);
+      restarted = true;
+    } catch {
+      // Gone since its parent was read; the next pass will not find it either.
+    }
+  };
+
   /** Close the watch on `dir`, which is gone. */
   const drop = (dir: string): void => {
     watchers.get(dir)?.close();
     watchers.delete(dir);
+    restarted = true;
   };
 
   // A file the scan reads, a new folder or a gone one. Not the stylesheet Tailwind just
@@ -98,35 +144,28 @@ export async function watchSources(
     });
   };
 
+  /** Watch every folder the scan could read, and none that is gone. */
   async function sync(): Promise<void> {
     const wanted = new Set<string>();
+    const visit = (dir: string): void => {
+      wanted.add(dir);
+      listen(dir);
+    };
     for (const root of roots) {
       const path = resolve(root);
-      if ((await kind(path)) === "folder") await walk(path, skipped, wanted, new Set());
-      else wanted.add(dirname(path));
+      if ((await kind(path)) === "folder") await walk(path, skipped, visit, new Set());
+      else visit(dirname(path));
     }
     for (const dir of watchers.keys()) if (!wanted.has(dir)) drop(dir);
-    for (const dir of wanted) {
-      if (watchers.has(dir)) continue;
-      try {
-        const watcher = watch(dir, (_event, name) => heard(dir, name));
-        // A folder removed while watched errors on some platforms rather than going quiet.
-        watcher.on("error", () => {
-          drop(dir);
-          schedule();
-        });
-        watchers.set(dir, watcher);
-      } catch {
-        // Gone between the walk and the watch; the next pass will not find it either.
-      }
-    }
   }
 
-  await sync();
+  rescan();
+  await queue;
   return {
     async close() {
       closed = true;
       clearTimeout(timer);
+      clearTimeout(again);
       for (const watcher of watchers.values()) watcher.close();
       watchers.clear();
       await queue;
@@ -143,31 +182,33 @@ async function kind(path: string): Promise<"folder" | "other" | "none"> {
   }
 }
 
-/** Every directory under `dir` the scan could read, following a linked folder once. */
+/**
+ * Visit every directory under `dir` the scan could read, following a linked folder once.
+ *
+ * Each is visited before it is read, since the visit opens its watch. The other way round, a
+ * folder made between the two was in neither the listing nor an event, and no save in it was
+ * heard.
+ */
 async function walk(
   dir: string,
   skipped: ReadonlySet<string>,
-  found: Set<string>,
+  visit: (dir: string) => void,
   seen: Set<string>,
 ): Promise<void> {
-  let real = dir;
-  let entries: Dirent[] = [];
-  try {
-    real = await realpath(dir);
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    // Gone since the parent was read; the next pass will not find it either.
-  }
+  // Gone since the parent was read, and there is nothing to resolve or to list; the next pass
+  // will not find it either.
+  const real = await realpath(dir).catch(() => dir);
   if (seen.has(real)) return;
   seen.add(real);
-  found.add(dir);
+  visit(dir);
+  const entries = await readdir(dir, { withFileTypes: true }).catch((): Dirent[] => []);
   await Promise.all(
     entries.map(async (entry) => {
       if (skipped.has(entry.name)) return;
       const path = join(dir, entry.name);
       const folder =
         entry.isDirectory() || (entry.isSymbolicLink() && (await kind(path)) === "folder");
-      if (folder) await walk(path, skipped, found, seen);
+      if (folder) await walk(path, skipped, visit, seen);
     }),
   );
 }

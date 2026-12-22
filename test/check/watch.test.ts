@@ -1,4 +1,4 @@
-import { type FSWatcher, type Stats, watch, writeFileSync } from "node:fs";
+import { type FSWatcher, mkdirSync, type Stats, watch, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,9 +44,15 @@ const count = async (): Promise<void> => {
   calls += 1;
 };
 
-/** Watch `root`, and return as soon as `watchSources` does. */
-async function watchRoot(root: string, changed = count): Promise<void> {
-  watching = await watchSources([root], skippedEverywhere(), normalizeExtensions(), changed);
+/**
+ * Watch `root`, and return as soon as `watchSources` does, which has called `changed` once.
+ *
+ * Without the second look macOS gets, unless a test asks for it: that is one more call, a
+ * second later, in tests that count them.
+ */
+async function watchRoot(root: string, changed = count, lookAgain = 0): Promise<void> {
+  const skipped = skippedEverywhere();
+  watching = await watchSources([root], skipped, normalizeExtensions(), changed, lookAgain);
 }
 
 /**
@@ -63,11 +69,12 @@ async function watchRoot(root: string, changed = count): Promise<void> {
  */
 async function start(changed = count): Promise<number> {
   await watchRoot(dir, changed);
-  for (let i = 0; i < 50 && calls === 0; i += 1) {
+  const before = calls;
+  for (let i = 0; i < 50 && calls === before; i += 1) {
     await writeFile(join(dir, "ready.tsx"), `// ${i}`);
     await pause(100);
   }
-  expect(calls, "nothing was heard: the watch never started").toBeGreaterThan(0);
+  expect(calls, "nothing was heard: the watch never started").toBeGreaterThan(before);
   return settled();
 }
 
@@ -106,6 +113,18 @@ describe("the source watch behind emit --watch", { timeout: 15_000 }, () => {
 
     await writeFile(join(dir, "src", "a.tsx"), `ss({ md: "p-4" })`);
     await until(() => calls > before);
+  });
+
+  it("watches a folder made after its parent was read, and before its parent was watched", async () => {
+    // In neither the listing nor an event, it was not watched, and no save in it was heard.
+    const { watch: real } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(watch).mockImplementationOnce((path, listener) => {
+      mkdirSync(join(dir, "late", "deeper"), { recursive: true });
+      return real(path, listener);
+    });
+    await watchRoot(dir);
+    const watched = vi.mocked(watch).mock.calls.map(([path]) => path);
+    expect(watched).toContain(join(dir, "late", "deeper"));
   });
 
   it("does not rescan for a stylesheet, or the temporary file a write leaves", async () => {
@@ -196,14 +215,20 @@ describe("how the source watch settles a burst", () => {
   // starts with answers at once: a rescan that read the disk would end when the disk did,
   // and the count would be the runner's again. Here it is the settling rule's alone.
   let hear: (name: string) => void = () => {};
+  /** Report an error on the watch, as some platforms do for a folder that is gone. */
+  let fail: () => void = () => {};
 
   beforeEach(() => {
+    vi.mocked(watch).mockClear();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     // The root is a file, so its folder is watched as it is: no walk, no read of the disk.
     vi.mocked(stat).mockResolvedValue({ isDirectory: () => false } as Stats);
     vi.mocked(watch).mockImplementation((_dir, listener) => {
       hear = (name) => listener?.("change", name);
-      return { on: () => {}, close: () => {} } as unknown as FSWatcher;
+      const on = (_event: string, handler: () => void) => {
+        fail = handler;
+      };
+      return { on, close: () => {} } as unknown as FSWatcher;
     });
   });
 
@@ -225,6 +250,7 @@ describe("how the source watch settles a burst", () => {
 
   it("rescans once for five saves inside the settling time, 50 ms after the last", async () => {
     await watchRoot(join(dir, "a.tsx"));
+    calls = 0;
     await saves(50);
     // The last save was at 40 ms.
     await vi.advanceTimersByTimeAsync(39);
@@ -239,10 +265,59 @@ describe("how the source watch settles a burst", () => {
     // Windows reports a removed folder to its own watch as fast as it can. Each report put
     // the rescan off again, so the rescan that would have dropped that watch never ran.
     await watchRoot(join(dir, "a.tsx"));
+    calls = 0;
     await saves(500);
     expect(calls).toBe(0);
     // Half a second in, a save no longer puts it off: the rescan pending runs, saves or not.
     await saves(50);
     expect(calls).toBe(1);
+  });
+
+  it("rescans once it is watching, for what was saved before it was", async () => {
+    let watched = 0;
+    await watchRoot(join(dir, "a.tsx"), async () => {
+      calls += 1;
+      watched = vi.mocked(watch).mock.calls.length;
+    });
+    // The other way round, a save between the two would still be in neither.
+    expect({ calls, watched }).toEqual({ calls: 1, watched: 1 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calls).toBe(1);
+  });
+
+  it("looks once more a second after a watch opens or closes, where one starts late", async () => {
+    // macOS: a save made while its stream was starting is reported by nothing.
+    await watchRoot(join(dir, "a.tsx"), count, 1000);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000 + 49);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toBe(2);
+    // Once: nothing opened or closed on that look, so there is nothing to look for again.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calls).toBe(2);
+
+    fail();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(calls).toBe(3);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calls).toBe(4);
+  });
+
+  it("opens no watch once it is closed, with a rescan still under way", async () => {
+    // Nothing would close that one, and `emit --watch` would not end after Ctrl+C.
+    await watchRoot(join(dir, "a.tsx"));
+    let answer: (info: Stats) => void = () => {};
+    vi.mocked(stat).mockReturnValueOnce(
+      new Promise<Stats>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    hear("a.tsx");
+    await vi.advanceTimersByTimeAsync(50);
+    const closing = watching?.close();
+    answer({ isDirectory: () => false } as Stats);
+    await closing;
+    expect(watch).toHaveBeenCalledTimes(1);
   });
 });
