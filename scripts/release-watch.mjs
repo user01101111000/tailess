@@ -542,6 +542,23 @@ async function rerun(gh, env) {
     }
   }
 
+  // A closed pull request's run decides nothing any more, and after a merge its macOS job
+  // competes with the ones in `main`'s own runs. #152 was merged before its macOS job had
+  // started: the watch re-ran that twice more, and it got a runner while the release of 0.27.1
+  // was still waiting for one. The pull requests are asked, not the run, whose `pull_requests`
+  // is empty for a closed one and for a fork's open one alike.
+  if (run.event === "pull_request") {
+    const head = encodeURIComponent(`${run.head_repository.owner.login}:${run.head_branch}`);
+    const pulls = await gh.get(`/repos/${gh.repo}/pulls?state=open&head=${head}&per_page=1`);
+    if (pulls.length === 0) {
+      gh.log(
+        `${label}: GitHub never started ${names}, but its pull request from ${run.head_branch} is closed.`,
+      );
+      gh.output("rerun", "false");
+      return 0;
+    }
+  }
+
   const { moved, refused } = await rerunFailedJobs(gh, id, attempt);
   if (moved !== undefined) {
     gh.log(
