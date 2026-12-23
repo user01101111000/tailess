@@ -2211,6 +2211,10 @@ stdin is closed from the start.
 [`examples/tailwind-cli`](https://github.com/user01101111000/tailess/tree/main/examples/tailwind-cli)
 is this setup, and CI edits it under a running pair until the stylesheet follows.
 
+If the system will not let `emit --watch` watch a folder, it says so once and watches the
+rest. On Linux that usually means `fs.inotify.max_user_watches` is used up. When it cannot
+watch a single one, it exits `2`.
+
 **Publishing a component library.** A consumer's scan skips `node_modules`, and even
 pointed at your package it would be reading a bundled `dist` where the helper names are
 gone. So enumerate the classes at *your* build time and ship the result — together with

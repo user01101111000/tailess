@@ -798,6 +798,9 @@ async function keepEmitting(
       console.log(`${emitted(classes, files)} written to ${where}.`);
     },
   );
+  // Not one folder could be watched, and why has been said. With no watch to wait on, the
+  // process ended by itself here: exit 0, right after saying it was watching.
+  if (watcher === undefined) return 2;
   console.log("[tailess] watching for changes. Stop with Ctrl+C.");
   if (!signal.aborted) {
     await new Promise<void>((resolve) => {
