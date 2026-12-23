@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { type Dirent, type FSWatcher, watch } from "node:fs";
-import { readdir, realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { lstat, readdir, readlink, realpath, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { isScannable } from "../extract/collect.js";
 
 /**
@@ -14,6 +14,9 @@ import { isScannable } from "../extract/collect.js";
  * watches. So the directories the scan skips are skipped here too, and the set is walked
  * again after every change, which is how a folder made after the start is picked up, and one
  * put in the place of another.
+ *
+ * Beyond those, the folder each root is in, and the one that holds what a link leads to, for
+ * that one name: see {@link lead}.
  */
 export interface SourceWatch {
   /** Stop watching, once whatever `changed` call is under way has finished. */
@@ -75,6 +78,15 @@ export async function watchSources(
   lookAgain: number = lateStart,
 ): Promise<SourceWatch | undefined> {
   const watchers = new Map<string, Held>();
+  /** Folders the scan reads: any file it could read is news there, and any folder. */
+  const read = new Set<string>();
+  /**
+   * Paths on the way to a root, or to what a link leads to, as {@link alike} gives them. Where
+   * the folder one is in has a watch, something else taking its place is news.
+   */
+  const ways = new Set<string>();
+  /** The files at the end of those, where a save is news as well. */
+  const files = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let since: number | undefined;
   let again: ReturnType<typeof setTimeout> | undefined;
@@ -173,10 +185,11 @@ export async function watchSources(
     console.error(said.filter(Boolean).join(" "));
   };
 
-  // A file the scan reads, or a folder made, removed or put in the place of another. Not the
-  // stylesheet Tailwind just wrote, nor the temporary file a rename-over write leaves for an
-  // instant, nor a `change` to a folder, which Windows tells the parent about every time a
-  // file inside it is written. Each of those would be a rescan that finds nothing new.
+  // A file the scan reads, or a folder or link made, removed or put in the place of another.
+  // Not the stylesheet Tailwind just wrote, nor the temporary file a rename-over write leaves
+  // for an instant, nor a `change` to a folder, which Windows tells the parent about every
+  // time a file inside it is written. Nor, in a folder watched for one name only, what a
+  // bundler writes beside it. Each of those would be a rescan that finds nothing new.
   const heard = (dir: string, event: string, name: string | Buffer | null): void => {
     const entry = name === null ? null : String(name);
     // The watched folder itself was removed or moved, and its watch went with it. Windows
@@ -187,43 +200,108 @@ export async function watchSources(
       schedule();
       return;
     }
-    if (entry === null || isScannable(entry, extensions)) {
+    if (entry === null || (read.has(dir) && isScannable(entry, extensions))) {
       schedule();
       return;
     }
-    if (event !== "rename") return;
     const path = join(dir, entry);
+    if ((event === "rename" ? ways : files).has(alike(path))) {
+      schedule();
+      return;
+    }
+    if (event !== "rename" || !read.has(dir)) return;
     // Whether the folder there is still the one watched is for the rescan to say. Said here,
     // it could be about a watch that a rescan under way is about to close.
     if (watchers.has(path)) schedule();
     else {
-      void folderAt(path).then((folder) => {
-        if (folder !== undefined) schedule();
-      });
+      // A folder, or a link to one, or a link to nothing yet.
+      const found = stat(path).catch(() => lstat(path));
+      void found.then(
+        (is) => {
+          if (is.isDirectory() || is.isSymbolicLink()) schedule();
+        },
+        () => {},
+      );
     }
   };
 
   /** Watch every folder the scan could read, and none that is gone or has been replaced. */
   async function sync(): Promise<void> {
+    // Emptied, and each path put in again before it is looked at. What changes before that is
+    // there for the look to find, and what changes after it is heard as news.
+    for (const paths of [read, ways, files]) paths.clear();
     const wanted = new Set<string>();
-    const visit = (dir: string, folder: string): boolean => {
+
+    /** Watch the folder at `dir`, a real path. Returns false when it is gone. */
+    const open = once(async (dir) => {
+      const folder = await folderAt(dir);
+      if (folder === undefined || !listen(dir, folder)) return false;
       wanted.add(dir);
-      return listen(dir, folder);
+      return true;
+    });
+
+    const pass = once(async (path) => {
+      ways.add(alike(path));
+      const found = await lstat(path).catch(() => undefined);
+      return found?.isDirectory() ?? false;
+    });
+
+    const hear = async (path: string): Promise<boolean> => {
+      ways.add(alike(path));
+      const dir = dirname(path);
+      // On macOS a watch on `/` hears the whole disk, and there is nothing to hear: `/var` and
+      // `/tmp` are links of the system's own, and nobody else can make anything there.
+      if (dir === "/" && process.platform === "darwin") return true;
+      if (await open(dir)) return true;
+      // Gone, so the nearest folder above it that is not will report it made again, a level
+      // at a time.
+      if (dir !== path && (await hear(dir))) {
+        // Made again before the one above was watched, and so reported by nothing.
+        if ((await folderAt(dir)) !== undefined) schedule();
+      }
+      return false;
     };
+
+    /** Watch the folder at `dir`, a real path, and every one below it the scan could read. */
+    const walk = async (dir: string): Promise<void> => {
+      if (!(await open(dir)) || read.has(dir)) return;
+      read.add(dir);
+      const entries = await readdir(dir, { withFileTypes: true }).catch((): Dirent[] => []);
+      await Promise.all(
+        entries.map(async (entry) => {
+          if (skipped.has(entry.name)) return;
+          if (entry.isDirectory()) await walk(join(dir, entry.name));
+          else if (entry.isSymbolicLink()) await follow(dir, entry.name);
+        }),
+      );
+    };
+
+    /** The same for what the link `name` in `dir` leads to, if the scan reads through it. */
+    const follow = async (dir: string, name: string): Promise<void> => {
+      const link = join(dir, name);
+      // Whether the scan reads a file is told by the name of the link.
+      if (!isScannable(name, extensions)) {
+        const found = await stat(link).catch(() => undefined);
+        if (found?.isFile()) return;
+      }
+      ways.add(alike(link));
+      // Windows lists a folder a disk is mounted at as a link too, and has no text for it.
+      const to = await readlink(link).catch(() => undefined);
+      const file = to === undefined ? undefined : await lead(dir, to, pass, hear);
+      if (file !== undefined) {
+        files.add(alike(file));
+        return;
+      }
+      const target = await realpath(link).catch(() => link);
+      // Not back up the tree, where the scan does not follow it either.
+      if (target !== dir && !dir.startsWith(target + sep)) await walk(target);
+    };
+
     for (const root of roots) {
-      let path = resolve(root);
-      if (await walk(path, skipped, visit, new Set())) continue;
-      // A file, which the folder it is in reports. Or a folder that is gone: the nearest one
-      // above it that is not will report it made again, a level at a time.
-      let below: string;
-      let folder: string | undefined;
-      do {
-        below = path;
-        path = dirname(path);
-        folder = await folderAt(path);
-      } while (path !== below && (folder === undefined || !visit(path, folder)));
-      // Made again before the one above was watched, and so reported by nothing.
-      if ((await folderAt(below)) !== undefined) schedule();
+      const path = resolve(root);
+      const file = await lead(path, path, pass, hear);
+      if (file !== undefined) files.add(alike(file));
+      else await walk(await realpath(path).catch(() => path));
     }
     for (const dir of watchers.keys()) if (!wanted.has(dir)) drop(dir);
   }
@@ -263,34 +341,78 @@ async function folderAt(path: string): Promise<string | undefined> {
   }
 }
 
+/** More links than any system follows for one path: Windows 63, Linux 40, macOS 32. */
+const mostLinks = 64;
+
 /**
- * Visit every directory under `dir` the scan could read, following a linked folder once.
- * Returns whether `dir` is a folder at all, and still was when it was visited.
+ * Read `path` from the folder `from` a name at a time, as the system does: at a link, what
+ * the link says comes before the rest. Returns the file at the end, if there is one.
  *
- * Each is visited before it is read, since the visit opens its watch. The other way round, a
- * folder made between the two was in neither the listing nor an event, and no save in it was
- * heard. Which folder it is gets asked before the visit, for the same reason: one that takes
- * its place between the two is watched under the old number, and the next pass puts it right.
+ * Each link on the way, the end, and the first path that is not there go to `hear`, which has
+ * the folder they are in watched for them, and returns false when that folder is gone. No
+ * other watch tells of them. The one on the folder at the end goes with that folder: when it
+ * was deleted and made again a second later, or moved aside, or a link on the way was pointed
+ * elsewhere, the folder now at the end had none. And a file at the end is in a folder the scan
+ * does not walk, so no save in it was heard.
+ *
+ * The rest go to `pass`, which returns whether there is a folder, and no link, to read on in.
  */
-async function walk(
-  dir: string,
-  skipped: ReadonlySet<string>,
-  visit: (dir: string, folder: string) => boolean,
-  seen: Set<string>,
-): Promise<boolean> {
-  const folder = await folderAt(dir);
-  if (folder === undefined) return false;
-  const real = await realpath(dir).catch(() => dir);
-  if (seen.has(real)) return true;
-  seen.add(real);
-  if (!visit(dir, folder)) return false;
-  const entries = await readdir(dir, { withFileTypes: true }).catch((): Dirent[] => []);
-  await Promise.all(
-    entries.map(async (entry) => {
-      if (skipped.has(entry.name)) return;
-      if (!entry.isDirectory() && !entry.isSymbolicLink()) return;
-      await walk(join(dir, entry.name), skipped, visit, seen);
-    }),
-  );
-  return true;
+async function lead(
+  from: string,
+  path: string,
+  pass: (path: string) => Promise<boolean>,
+  hear: (path: string) => Promise<boolean>,
+): Promise<string | undefined> {
+  let dir = from;
+  const names: string[] = [];
+  const enter = (to: string): void => {
+    const { root } = parse(to);
+    if (root !== "") dir = resolve(dir, root);
+    const rest = to.slice(root.length).split(sep === "/" ? "/" : /[\\/]/);
+    names.unshift(...rest.filter((name) => name !== "" && name !== "."));
+  };
+  enter(path);
+  for (let links = 0; links < mostLinks; ) {
+    const name = names.shift();
+    if (name === undefined) return undefined;
+    if (name === "..") {
+      dir = dirname(dir);
+      continue;
+    }
+    const at = join(dir, name);
+    if (names.length > 0 && (await pass(at))) {
+      dir = at;
+      continue;
+    }
+    if (!(await hear(at))) return undefined;
+    const found = await lstat(at).catch(() => undefined);
+    if (found?.isFile()) return at;
+    if (found?.isDirectory()) {
+      dir = at;
+      continue;
+    }
+    const to = found?.isSymbolicLink() ? await readlink(at).catch(() => undefined) : undefined;
+    if (to === undefined) return undefined;
+    links += 1;
+    enter(to);
+  }
+  return undefined;
+}
+
+/** `ask`, asking once for each path: thousands of links can lead into one folder. */
+function once<T>(ask: (path: string) => Promise<T>): (path: string) => Promise<T> {
+  const answers = new Map<string, Promise<T>>();
+  return (path) => {
+    const answer = answers.get(path) ?? ask(path);
+    answers.set(path, answer);
+    return answer;
+  };
+}
+
+/**
+ * A path as it is compared with another. On Windows and macOS `Gen` is `gen`, and an event can
+ * have either. Where they are two, taking them for one costs a rescan at most.
+ */
+function alike(path: string): string {
+  return path.normalize().toLowerCase();
 }
