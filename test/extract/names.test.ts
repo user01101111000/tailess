@@ -381,12 +381,24 @@ describe("a name that is not that map", () => {
          function Card({ size }: { size: keyof typeof sizes }) { return ss(sizes[size]); }`,
       ],
     );
-    // Neither is a function: a ternary's `:` is no return type.
+    // None of these is a function: the `:` after the call is no return type.
     reads(
       ["md:p-8"],
       [
         `const box = { md: "p-8" }; const f = open ? ss(box) : (x) => x;`,
         `const box = { md: "p-8" }; const f = open ? on && ss(box) : (x) => x;`,
+        `const box = { md: "p-8" }; f(open ? big ? on && ss(box) : "p-1" : { a: on });`,
+        `const box = { md: "p-8" }; const o = { a: open ? on && ss(box) : big ? b : { c: 1 } };`,
+        `const box = { md: "p-8" }; const f = open ? on && ss(box) : big ? b : function () { return 1; };`,
+        `const box = { md: "p-8" }; switch (true) { case ss(box): { break; } case on: { break; } }`,
+      ],
+    );
+    // Here it is, with a `?` and a `:` of the type's own.
+    reads(
+      [],
+      [
+        `${lookup} function f<T>(box: T): T extends string ? A : B { return ss(box); }`,
+        `${lookup} class C { f<T>(box: T): T extends string ? A : { b: T } { return ss(box); } }`,
       ],
     );
   });

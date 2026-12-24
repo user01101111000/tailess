@@ -1185,6 +1185,9 @@ function afterType(source: Source, from: number): number {
     if (angles === 0) {
       if (c === "=" || (c === "{" && whole)) return i;
       if (c === ";" || c === ",") return -1;
+      // The branches of a ternary, as in `a ? b ? c && ss(box) : "p-1" : { … }`. The only
+      // type with these two outside its brackets is `T extends string ? A : B`.
+      if ((c === "?" || c === ":") && !/\bextends\b/.test(blank.slice(from, i))) return -1;
     }
     const bracket = at.get(i);
     if (bracket !== undefined) {
@@ -1198,7 +1201,7 @@ function afterType(source: Source, from: number): number {
     else if (c === ">" && blank[i - 1] !== "=") {
       angles -= 1;
       whole = true;
-    } else whole = c !== "|" && c !== "&" && c !== ".";
+    } else whole = !"|&.?:".includes(c);
   }
   return -1;
 }
