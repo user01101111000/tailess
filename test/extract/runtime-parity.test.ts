@@ -581,6 +581,19 @@ const hoistedCases: { body: string; env?: Record<string, unknown> }[] = [
     body: `const rules = [{ size: "lg", class: { md: "p-8" } }];
            return variants({ variants: { size: { lg: "p-1" } }, compound: rules })({ size: "lg" });`,
   },
+  // In a later place of its list, in a block, and given by a later line or a default.
+  { body: `const n = 1, { a: box } = { a: { md: "p-8" } }; return ss(box);` },
+  { body: `if (true) { var box = { md: "p-8" }; } return ss(box);` },
+  {
+    body: `const f = (box) => { box = { ...box, md: "p-8" }; return ss(box); }; return f({ base: "p-1" });`,
+  },
+  {
+    body: `const card = { md: "p-8" }; const f = ({ tone = open ? "p-1" : card }) => ss(card, tone); return f({});`,
+    env: { open: false },
+  },
+  {
+    body: `let out = ""; for (const { box = { md: "p-8" } } of [{}]) out += ss(box); return out;`,
+  },
   // Through other names, members, lookups, choices and spreads.
   { body: `const inner = { md: "p-8" }; const box = inner; return ss(box);` },
   { body: `const styles = { card: { md: "p-8" } }; return ss(styles.card, styles["card"]);` },
@@ -662,6 +675,7 @@ const typescriptCases: string[] = [
   `(() => { const box = { md: "p-8" } as const satisfies { md: string }; return ss(box); })()`,
   `(() => { const box: { md: string; lg?: string } = { md: "p-8" }; return ss(box!); })()`,
   `(() => { const box = <const>{ md: "p-8" }; return ss(box as object); })()`,
+  `(() => { const box = <Record<string, string>>{ md: "p-8" }; return ss(box); })()`,
   `(() => { const sizes = { lg: { md: "p-8" } }; const f = (size: keyof typeof sizes): string => ss(sizes[size]); return f("lg"); })()`,
   `(() => { const f = (box: Record<string, string> = { md: "p-8" }) => ss(box); return f(); })()`,
 ];

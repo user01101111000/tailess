@@ -128,13 +128,16 @@ interface Binding {
   value?: Piece | undefined;
   /** What it takes of `value`: `card` and `root` in `const { card: { root } } = styles`. */
   path?: Path | undefined;
-  /** `value` is only a default: `({ box = { … } }) =>` can be given anything else. */
+  /**
+   * It can hold anything else as well: a parameter, whose `value` is only a default, or a
+   * loop's variable.
+   */
   partial?: boolean;
   module?: Imported;
   /** Declared with `let` or `var`, so a later line can give it something else. */
   mutable?: boolean;
   exported?: boolean;
-  /** A function or a class. */
+  /** A function or a class: no map, but its members can be: `Card.sizes = { … }`. */
   own?: boolean;
   /** The lines that change what it holds. */
   writes: Write[];
@@ -313,21 +316,16 @@ function mayBeOurs(source: Source, { name, receiver, at = 0 }: RawCall): boolean
   if (receiver === "") {
     // Only where that function is seen: one inside another function says nothing here.
     return !bound(name).some(
-      ({ from, to, own, value }) =>
-        from <= at && at < to && (own || functionValue.test(textFrom(value))),
+      (one) => isAround(one, at) && (one.own || isFunction(one.value?.blank ?? "")),
     );
   }
   return (
     name === "ss" ||
     bound(receiver).some(
-      ({ module, value }) => module?.name === "*" || wholeModule.test(textFrom(value)),
+      ({ module, value }) => module?.name === "*" || wholeModule.test(value?.blank ?? ""),
     )
   );
 }
-
-/** The file from `value` on, since `<K, V>(map) => …` has a comma before it is a function. */
-const textFrom = (value: Piece | undefined): string =>
-  value ? blankOf(value.source).slice(value.at).trimStart() : "";
 
 /** The words that declare a name on the spot, or in the list they open. */
 const declaring = new Set(["const", "let", "var"]);
@@ -426,9 +424,46 @@ function values(piece: Piece): Piece[] {
     const typed = typeSuffix(value.blank);
     if (typed !== -1) return values(part(value, 0, typed));
     if (value.blank.endsWith("!")) return values(part(value, 0, -1));
-    const assertion = /^<const>\s*/.exec(value.blank);
-    return assertion ? values(part(value, assertion[0].length)) : [value];
+    const asserted = pastType(value.blank, 0);
+    return asserted > 0 && asserted < value.blank.length ? values(part(value, asserted)) : [value];
   });
+}
+
+/**
+ * The end of the `<…>` at `i` when it holds a type, as in `<Styles>{ … }` and
+ * `{ … } as Record<Size, string>`, or -1. Markup starts the same way, and `<p>{box}</p>` is
+ * no object without its first tag either: it does not end with the brace.
+ */
+function pastType(blank: string, i: number): number {
+  if (blank[i] !== "<") return -1;
+  const lead = blank.slice(Math.max(0, i - 80), i).trimEnd();
+  // After a value it compares: `a < b`.
+  if (endsValue.test(lead) && !/\b(?:as|satisfies|new)\s+[\w$.]+$/.test(lead)) return -1;
+  let nested = 0;
+  let angles = 0;
+  // Bounded, since a `<` with no partner would take the walk to the end of the file.
+  for (let j = i; j < blank.length && j < i + 2000; j += 1) {
+    const c = blank[j] as string;
+    if ("([{".includes(c)) nested += 1;
+    else if (")]}".includes(c)) nested -= 1;
+    if (nested < 0 || (nested === 0 && c === ";")) return -1;
+    if (nested > 0) continue;
+    if (c === "<") angles += 1;
+    else if (c === ">" && blank[j - 1] !== "=") {
+      angles -= 1;
+      if (angles === 0) return j + 1;
+    }
+  }
+  return -1;
+}
+
+/** Whether a value is a function, whatever that returns: `(open) => open && { … }`. */
+function isFunction(blank: string): boolean {
+  const from = after(blank, 0);
+  // `<K, V>(map) => …`, and not a `<Styles>{ … }` with such a function in it.
+  const value = blank.slice(after(blank, Math.max(from, pastType(blank, from)))).trimEnd();
+  const wrapped = value.startsWith("(") && closing(value) === value.length - 1;
+  return wrapped ? isFunction(value.slice(1, -1)) : functionValue.test(value);
 }
 
 /** `piece` cut at its top-level commas, each cut trimmed and the empty ones left out. */
@@ -439,7 +474,9 @@ function split(piece: Piece): Piece[] {
   let start = 0;
   for (let i = 0; i <= blank.length; i += 1) {
     const c = blank[i] ?? ",";
-    if ("([{".includes(c)) nested += 1;
+    const typed = nested === 0 ? pastType(blank, i) : -1;
+    if (typed !== -1) i = typed - 1;
+    else if ("([{".includes(c)) nested += 1;
     else if (")]}".includes(c)) nested -= 1;
     else if (c === "," && (nested === 0 || i === blank.length)) {
       const from = after(blank, start);
@@ -564,8 +601,12 @@ function referenceIn(piece: Piece): Reference | undefined {
     start = name.length;
   } else return undefined;
   const { path, end } = pathFrom(piece, start);
+  const next = after(blank, end);
+  // `const box = exports.box = { … }` is handed what is on the right.
+  const sign = name && assigns.exec(blank.slice(next, next + 4))?.[0].length;
+  if (sign) return { base: part(piece, next + sign), path: [] };
   // Something else follows: a call, an operator, the rest of an expression.
-  if (after(blank, end) < blank.length) return undefined;
+  if (next < blank.length) return undefined;
   // An object or a list by itself refers to nothing but itself.
   if (frozen === undefined && name === undefined && path.length === 0) return undefined;
   return { base, path };
@@ -579,7 +620,7 @@ function resolve(piece: Piece): Held[] {
   const out: Held[] = [];
   // Set before it is filled: `const a = b` and `const b = a` hold nothing.
   resolved.set(keyOf(piece), out);
-  for (const value of values(piece)) {
+  for (const value of isFunction(piece.blank) ? [piece] : values(piece)) {
     for (const one of follow(value) ?? [value]) {
       if (!out.some((had) => same(had, one))) out.push(one);
     }
@@ -803,20 +844,21 @@ function editsIn(held: Piece): Edit[] {
 function heldBy(source: Source, name: string, at: number): Taken | undefined {
   const out: Taken = { found: [], whole: true };
   for (const binding of seenFrom(bindingsOf(source, name), at)) {
-    const { value, path, module, mutable, partial, writes } = binding;
+    const { value, path, module, mutable, partial, own, writes } = binding;
     let given: Taken | undefined;
     if (module) {
       source.imports.add(module.specifier);
       given = exportOf(source, module);
     } else if (value) given = along({ found: resolve(value), whole: !partial }, path ?? []);
-    else if (mutable) given = { found: [], whole: true };
+    // `let box;`, a parameter, a function: a later line can still give it a map.
+    else if (mutable || partial || own) given = { found: [], whole: !partial };
     if (given === undefined) return undefined;
     append(out.found, given.found);
     out.whole &&= given.whole;
     for (const { keys, value } of writes) {
       if (value === undefined) out.whole = false;
       else if (keys.length > 0) out.found.push({ keys, value });
-      else if (mutable) append(out.found, resolve(value));
+      else if (mutable || partial) append(out.found, resolve(value));
     }
   }
   return out.found.length > 0 ? out : undefined;
@@ -831,13 +873,15 @@ function heldBy(source: Source, name: string, at: number): Taken | undefined {
  * returns without standing inside it.
  */
 function seenFrom(bindings: Binding[], at: number): Binding[] {
-  const around = bindings.filter(({ from, to }) => from <= at && at < to);
+  const around = bindings.filter((binding) => isAround(binding, at));
   if (around.length === 0) {
     return bindings.filter(({ value, module, mutable }) => value || module || mutable);
   }
   const inner = Math.max(...around.map(({ from }) => from));
   return around.filter(({ from }) => from === inner);
 }
+
+const isAround = ({ from, to }: Binding, at: number): boolean => from <= at && at < to;
 
 /** Every declaration of `name` in the file, each with the lines that change what it holds. */
 function bindingsOf(source: Source, name: string): Binding[] {
@@ -847,12 +891,16 @@ function bindingsOf(source: Source, name: string): Binding[] {
   const { bindings, writes } = names;
   source.memo.names.set(name, bindings);
   if (templateNames(source).has(name)) return bindings;
-  const blank = blankOf(source);
   const module = importsIn(source).get(name);
-  if (module) bindings.push({ from: 0, to: blank.length, module, writes: [] });
+  if (module) {
+    const [from, to] = wholeFile(source);
+    bindings.push({ from, to, module, writes: [] });
+  }
   for (const at of wordsOf(source).get(name) ?? []) readUse(source, name, at, names);
   for (const write of writes) {
-    for (const binding of seenFrom(bindings, write.at)) binding.writes.push(write);
+    for (const binding of seenFrom(bindings, write.at)) {
+      if (isAround(binding, write.at)) binding.writes.push(write);
+    }
   }
   return bindings;
 }
@@ -1024,8 +1072,8 @@ function enclosing({ opens, closes, parents }: Brackets, i: number): number {
   return k;
 }
 
-/** The end of a value: a name, a number, a closing bracket or quote, `i++`. */
-const endsValue = /[\p{ID_Continue}$)\]}"'`]$|\+\+$|--$/u;
+/** The end of a value: a name, a number, a bracket, a quote, `box!`, `i++`, `/…/`. */
+const endsValue = /[\p{ID_Continue}$)\]}"'`!]$|\+\+$|--$|\/\s*\/$/u;
 /** A line that goes on with the one before it, whatever that one ended in. */
 const goesOn = /^(?:[.?:&|=*%^>([`]|[+-](?![+-])|!=|(?:in|instanceof)\b)/;
 
@@ -1036,13 +1084,20 @@ const goesOn = /^(?:[.?:&|=*%^>([`]|[+-](?![+-])|!=|(?:in|instanceof)\b)/;
 function expressionEnd(source: Source, from: number): number {
   const blank = blankOf(source);
   const { opens, closes, at } = bracketsOf(source);
-  let last = "";
+  let last = from;
   for (let i = from; i < blank.length; i += 1) {
     const c = blank[i] as string;
     if (c === ";" || c === ",") return i;
+    // The comma in `Record<Size, string>` is the type's own.
+    const typed = pastType(blank, i);
+    if (typed !== -1) {
+      i = typed - 1;
+      continue;
+    }
     if (c === "\n" || c === "\r") {
       const next = after(blank, i);
-      if (endsValue.test(last) && !goesOn.test(blank.slice(next, next + 12))) return i;
+      const line = blank.slice(Math.max(from, last - 200), last);
+      if (endsValue.test(line) && !goesOn.test(blank.slice(next, next + 12))) return i;
       i = next - 1;
       continue;
     }
@@ -1058,7 +1113,7 @@ function expressionEnd(source: Source, from: number): number {
         i = closes[at.get(i) ?? -1] ?? i;
       }
     }
-    last = blank.slice(Math.max(0, i - 1), i + 1);
+    last = i + 1;
   }
   return blank.length;
 }
@@ -1078,6 +1133,8 @@ function statementEnd(source: Source, from: number): number {
     }
     let to = blank[i] === "{" ? (closes[at.get(i) as number] as number) : expressionEnd(source, i);
     while (blank[to] === ",") to = expressionEnd(source, to + 1);
+    // Past the end of the block it is in, an `else` is that one's.
+    if (blank[i] !== "{" && blank[to] === "}") return to;
     const next = after(blank, to + 1);
     if (!/^else\b/.test(blank.slice(next, next + 5))) return to;
     i = after(blank, next + 4);
@@ -1146,7 +1203,7 @@ const leading =
 /** Where the function whose parameters are the bracket `k` ends, or -1 when they are none. */
 function functionEnd(source: Source, k: number): number {
   const blank = blankOf(source);
-  const { opens, closes, at } = bracketsOf(source);
+  const { opens, closes, parents, at } = bracketsOf(source);
   const left = before(blank, opens[k] as number);
   const callee = wordEnding(blank, left);
   const lead = blank[before(blank, left + 1 - callee.length)];
@@ -1165,7 +1222,44 @@ function functionEnd(source: Source, k: number): number {
     return typed && callee !== "" && !leading.test(callee) ? -1 : arrowEnd(source, next + 2);
   }
   if (blank[next] !== "{" || control.has(callee)) return -1;
+  // Without semicolons, `ss(box)` can have a block of its own on the line after it.
+  const called = callee !== "" && !/^(?:function|catch)$/.test(callee) && lead !== "*";
+  const named = wordEnding(blank, before(blank, left + 1 - callee.length)) === "function";
+  if (called && !named && blank.slice(closes[k], next).includes("\n")) {
+    if (!holdsMethods(source, parents[k] as number)) return -1;
+  }
   return closes[at.get(next) as number] as number;
+}
+
+/** Whether a method can stand in the bracket `k`: a class or an object, and no block. */
+function holdsMethods(source: Source, k: number): boolean {
+  const blank = blankOf(source);
+  const open = bracketsOf(source).opens[k] ?? -1;
+  if (open === -1) return false;
+  const left = before(blank, open);
+  if (blank.startsWith("=>", left - 1)) return false;
+  if ("=([,:?|&>".includes(blank[left] ?? ";")) return true;
+  return /^(?:return|default)$/.test(wordEnding(blank, left)) || isClass(source, k);
+}
+
+/** Whether the bracket `k` is the body of a class, whatever that extends. */
+function isClass(source: Source, k: number): boolean {
+  const blank = blankOf(source);
+  const { opens, at } = bracketsOf(source);
+  const open = opens[k] ?? 0;
+  let angles = 0;
+  // Bounded, since in prose the walk would go back to the start of the file.
+  for (let i = open - 1; i >= Math.max(0, open - 2000); i -= 1) {
+    const c = blank[i] as string;
+    const word = /^class[\s<{]/.test(blank.slice(i, i + 6));
+    if (word && !wordCharacter.test(blank[i - 1] ?? " ")) return true;
+    // The one `}` that a head can have in it is in a type: `extends Component<{ … }>`.
+    if (";([{".includes(c) || (c === "}" && angles === 0)) return false;
+    if (")]}".includes(c)) i = opens[at.get(i) ?? -1] ?? i;
+    else if (c === "<") angles -= 1;
+    else if (c === ">" && blank[i - 1] !== "=") angles += 1;
+  }
+  return false;
 }
 
 /**
@@ -1198,7 +1292,44 @@ function blockAround(source: Source, i: number): [from: number, to: number] {
     if (!/^(?:for|await)$/.test(wordEnding(blank, before(blank, open)))) continue;
     return [open, statementEnd(source, (closes[k] as number) + 1)];
   }
-  return [0, blank.length];
+  return wholeFile(source);
+}
+
+/** Around everything in the file, a block that opens at its first character included. */
+const wholeFile = (source: Source): [from: number, to: number] => [-1, source.code.length];
+
+/** What the `const`, `let` or `var` at `i` declares names for: a `var`, its function. */
+function scopeOf(source: Source, i: number): [from: number, to: number] {
+  if (!blankOf(source).startsWith("var", i)) return blockAround(source, i);
+  const brackets = bracketsOf(source);
+  const { opens, closes, parents } = brackets;
+  for (let k = enclosing(brackets, i); k !== -1; k = parents[k] as number) {
+    if (!isBlock(source, k)) return [opens[k] as number, closes[k] as number];
+  }
+  return wholeFile(source);
+}
+
+/** Whether what the bracket `k` holds is part of the code around it, and no function's. */
+function isBlock(source: Source, k: number): boolean {
+  const blank = blankOf(source);
+  const { opens, at } = bracketsOf(source);
+  const open = opens[k] as number;
+  if (blank[open] !== "{") return true;
+  const left = before(blank, open);
+  const head = at.get(left);
+  const start = before(blank, opens[head ?? -1] ?? 0);
+  // `if (…) {`, `catch (e) {`, and in code without semicolons `run()` with a `{` below it.
+  if (blank[left] === ")") {
+    if (head === undefined || wordEnding(blank, start) === "catch") return true;
+    return functionEnd(source, head) === -1;
+  }
+  // A function's, behind the type of what it returns: `(): { a: string } {`.
+  const lead = blank.slice(Math.max(0, start - 40), start + 1);
+  if (blank[left] === "}" && /\)\s*:$|[|&]$/.test(lead)) return false;
+  return (
+    "{};:".includes(blank[left] ?? ";") ||
+    /^(?:else|do|try|catch|finally)$/.test(wordEnding(blank, left))
+  );
 }
 
 /** The `const`, `let` or `var` whose list the comma at `i` is in, or -1. */
@@ -1233,8 +1364,8 @@ function readUse(source: Source, name: string, at: number, names: Names): void {
   const right = after(blank, at + name.length);
   const ch = blank[left] ?? "";
   const rest = ch === "." && blank.startsWith("...", left - 2);
-  // A member of something else that shares the name.
-  if (ch === "." && !rest) return;
+  // A member of something else that shares the name: `props.box`, `this.#box`.
+  if ((ch === "." && !rest) || ch === "#") return;
   const word = wordEnding(blank, left);
 
   /** A name given its value elsewhere, or none: a parameter, a function. */
@@ -1242,29 +1373,30 @@ function readUse(source: Source, name: string, at: number, names: Names): void {
     const value = initialiser(source, right);
     names.bindings.push({ from, to, value, partial: true, writes: [] });
   };
-  /** One name of the `const`, `let` or `var` at `keyword`, given what follows `next`. */
-  const declare = (keyword: number, next: number, path?: Path) => {
-    const [from, to] = blockAround(source, keyword);
-    names.bindings.push({
-      from,
-      to,
-      value: initialiser(source, next),
-      path,
-      mutable: !blank.startsWith("const", keyword),
-      exported: wordEnding(blank, before(blank, keyword)) === "export",
-      writes: [],
-    });
+  /** What the `const`, `let` or `var` at `keyword` says of each name it declares. */
+  const declared = (keyword: number) => ({
+    mutable: !blank.startsWith("const", keyword),
+    exported: wordEnding(blank, before(blank, keyword)) === "export",
+    writes: [],
+  });
+  const declare = (keyword: number) => {
+    const [from, to] = scopeOf(source, keyword);
+    const partial = /^(?:of|in)\b/.test(blank.slice(right, right + 3));
+    const value = initialiser(source, right);
+    names.bindings.push({ from, to, value, partial, ...declared(keyword) });
   };
 
   if (keywordAt(blank, left) !== -1) {
-    declare(keywordAt(blank, left), right);
+    declare(keywordAt(blank, left));
     return;
   }
   if (word === "type" || word === "interface") return;
   const generator = ch === "*" && wordEnding(blank, before(blank, left)) === "function";
   if (generator || /^(?:function|class|enum|namespace)$/.test(word)) {
     const [from, to] = blockAround(source, at);
-    names.bindings.push({ from, to, own: true, writes: [] });
+    // A class can have static fields as well.
+    const partial = !generator && word !== "function";
+    names.bindings.push({ from, to, own: true, partial, writes: [] });
     return;
   }
   if (blank.startsWith("=>", right)) {
@@ -1282,36 +1414,36 @@ function readUse(source: Source, name: string, at: number, names: Names): void {
       return;
     }
   }
-  const listed = ch === open || ch === "," || rest || (ch === ":" && open === "{");
+  const key = open === "{" ? keyBefore(source, left) : undefined;
+  const listed = ch === open || ch === "," || rest || key !== undefined;
   const ends = /^(?:[,}\]]|=(?![=>]))/.test(blank.slice(right, right + 2));
-  const owner = listed && ends && "{[".includes(open || " ") ? patternOwner(source, k) : undefined;
-  if (owner !== undefined && "to" in owner) {
-    bind(owner.from, owner.to);
-    return;
-  }
-  if (owner !== undefined) {
+  const pattern =
+    listed && ends && "{[".includes(open || " ") ? patternAround(source, k) : undefined;
+  if (pattern !== undefined) {
     // `const { box, card: big } = styles` takes a key of what is on the right. What
     // `...others` leaves out cannot be told, and a default is one more thing it can be.
-    if (!rest) {
-      const key = ch === ":" ? keyBefore(source, left) : open === "{" ? name : null;
-      declare(owner.keyword, owner.next, [...owner.path, key]);
+    const { from, to, keyword, given, partial } = pattern;
+    const taken = key === undefined ? (open === "{" ? name : null) : key;
+    for (const { value, path } of rest ? [] : given) {
+      names.bindings.push({ from, to, value, path: [...path, taken], ...declared(keyword) });
     }
-    if (rest || blank[right] === "=") bind(...blockAround(source, owner.keyword));
+    if (rest || partial || blank[right] === "=") bind(from, to);
     return;
   }
   const next = blank.slice(right, right + 2);
-  const lineEnds = blank.slice(at, right).includes("\n");
-  if (ch === "," && (lineEnds || /^(?:[:;,]|=(?![=>]))/.test(next))) {
+  const lineEnds = right === blank.length || blank.slice(at, right).includes("\n");
+  if (ch === "," && (lineEnds || /^(?:[:;,}]|=(?![=>]))/.test(next))) {
     const keyword = listKeyword(source, left);
     if (keyword !== -1) {
-      declare(keyword, right);
+      declare(keyword);
       return;
     }
   }
   // Svelte's `$: box = { … }`, which declares the name as well.
   if (ch === ":" && blank[left - 1] === "$" && blank[right] === "=") {
+    const [from, to] = wholeFile(source);
     const value = initialiser(source, right);
-    names.bindings.push({ from: 0, to: blank.length, value, mutable: true, writes: [] });
+    names.bindings.push({ from, to, value, mutable: true, writes: [] });
     return;
   }
   readWrite(source, name, at, names);
@@ -1333,10 +1465,12 @@ function readWrite(source: Source, name: string, at: number, names: Names): void
   }
   if (blank[equals] === ":") return;
   const value = initialiser(source, equals);
-  if (value === undefined || functionValue.test(value.blank.trimStart())) return;
+  if (value === undefined || isFunction(value.blank)) return;
   // `<Card box={size}>` has a name, a `=` and a `{` too, with nothing between them.
   const lead = blank[before(blank, at)] ?? ";";
   if (path.length === 0 && !isSpace(blank[end] as string) && !";({,&|?".includes(lead)) return;
+  // A field of a class is a member of what the class makes.
+  if (path.length === 0 && isClass(source, enclosing(bracketsOf(source), at))) return;
   // `tone = tone[size]`: from here on it is one of its own members, and no longer the map
   // of them. What it holds where is more than can be told, so in this block nothing is.
   const narrowed = values(value)
@@ -1351,33 +1485,57 @@ function readWrite(source: Source, name: string, at: number, names: Names): void
   names.writes.push(keys.length === path.length ? { at, keys, value } : { at, keys: [] });
 }
 
-/** The key in front of the `:` at `i`: a word, a string, or `null` for a computed one. */
-function keyBefore(source: Source, i: number): string | null {
+/**
+ * The key that ends at `i` with its `:`, a word or a string, or `null` for a computed one.
+ * `undefined` when there is none: `{ tone = dark ? "p-1" : card }` has the `:` of a ternary.
+ */
+function keyBefore(source: Source, i: number): string | null | undefined {
   const blank = blankOf(source);
+  const { opens, at } = bracketsOf(source);
+  if (blank[i] !== ":") return undefined;
   const end = before(blank, i);
-  const quote = blank[end] as string;
-  if (quote !== '"' && quote !== "'") return wordEnding(blank, end) || null;
-  return source.code.slice(blank.lastIndexOf(quote, end - 1) + 1, end);
+  const last = blank[end] ?? "";
+  const quoted = last === '"' || last === "'";
+  let start = end + 1 - wordEnding(blank, end).length;
+  if (quoted) start = blank.lastIndexOf(last, end - 1);
+  else if (last === "]") start = opens[at.get(end) ?? -1] ?? start;
+  if (start > end || !"{,".includes(blank[before(blank, start)] ?? " ")) return undefined;
+  if (last === "]") return null;
+  return quoted ? source.code.slice(start + 1, end) : blank.slice(start, end + 1);
+}
+
+/** What a pattern declares names for, and all it can take them from. */
+interface Pattern {
+  from: number;
+  to: number;
+  /** The `const` in front of it, or -1 for a function's parameters. */
+  keyword: number;
+  /** Each value it is given, and the members that lead from there to the names. */
+  given: Array<{ value: Piece; path: Path }>;
+  /** It can be given something else as well: by a caller, or by a loop. */
+  partial: boolean;
 }
 
 /**
- * What the pattern in the bracket `k` declares names for: a function, as the stretch its
- * parameters are seen from, or the `const` in front of it, with what stands after the
- * pattern and the members that lead to this bracket. `undefined` when it is no pattern but
- * an object, a list or a block.
+ * The pattern that has the bracket `k` in it, or `undefined` when that is an object, a list
+ * or a block. Every part of a pattern can have a value of its own to fall back on:
+ * `({ card: { root } = { root: … } } = { card: … }) =>`.
  */
-function patternOwner(
-  source: Source,
-  k: number,
-): { from: number; to: number } | { keyword: number; next: number; path: Path } | undefined {
+function patternAround(source: Source, k: number): Pattern | undefined {
   const blank = blankOf(source);
   const { opens, closes, parents } = bracketsOf(source);
-  const path: Path = [];
+  const given: Pattern["given"] = [];
+  let path: Path = [];
   for (let inner = k; ; ) {
     const left = before(blank, opens[inner] as number);
-    const keyword = keywordAt(blank, left);
+    const value = initialiser(source, after(blank, (closes[inner] as number) + 1));
+    if (value) given.push({ value, path });
+    // In `const open = true, { box } = props` the word is at the head of the list.
+    const keyword =
+      blank[left] === "," && value ? listKeyword(source, left) : keywordAt(blank, left);
     if (keyword !== -1) {
-      return { keyword, next: after(blank, (closes[inner] as number) + 1), path };
+      const [from, to] = scopeOf(source, keyword);
+      return { from, to, keyword, given, partial: value === undefined };
     }
     const outer = parents[inner] as number;
     if (outer === -1) return undefined;
@@ -1385,10 +1543,14 @@ function patternOwner(
     const around = blank[opens[outer] as number] as string;
     if (around === "(") {
       const to = "(,.".includes(ch) ? functionEnd(source, outer) : -1;
-      return to === -1 ? undefined : { from: opens[outer] as number, to };
+      if (to === -1) return undefined;
+      return { from: opens[outer] as number, to, keyword, given, partial: true };
     }
-    if (around === "{" ? ch !== ":" : ch !== "[" && ch !== ",") return undefined;
-    path.unshift(around === "{" ? keyBefore(source, left) : null);
+    let key: string | null | undefined;
+    if (around === "{") key = keyBefore(source, left);
+    else if (ch === "[" || ch === ",") key = null;
+    if (key === undefined) return undefined;
+    path = [key, ...path];
     inner = outer;
   }
 }

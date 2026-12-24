@@ -1020,6 +1020,8 @@ export const c = (tone: Styles) => ss(tone);
 export const d = ({ tone, className }: Props) => ss(tone, className);
 export const e = () => { const tone = make(); return ss(tone); };
 export const f = maps.map((tone) => ss(tone));
+export const g = (props: Props) => { const open = true, { tone } = props; return ss(open && tone); };
+export const h = ({ size = dense ? "p-1" : plain, tone }: Props) => ss(size, tone);
 `,
     );
     // Nor is this one of ours: `visibility:visible` would be a class with no rule.

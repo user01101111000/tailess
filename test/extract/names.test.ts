@@ -83,9 +83,24 @@ describe("a map held in a variable", () => {
         `const { box: big } = { box: { md: "p-8" } }; ss(big);`,
         `const { card: { root } } = { card: { root: { md: "p-8" } } }; ss(root);`,
         `const { "my-card": big } = { "my-card": { md: "p-8" } }; ss(big);`,
-        // A parameter's own default is in view, whatever a caller passes instead.
+        // In a later place of the list, where the word before the pattern is not `const`.
+        `const n = 1, { a: box } = { a: { md: "p-8" } }; ss(box);`,
+        `const [open, setOpen] = useState(false), [box] = [{ md: "p-8" }]; ss(box);`,
+        `for (let i = 0, { box } = { box: { md: "p-8" } }; i < 1; i += 1) ss(box);`,
+        // Whichever way TypeScript is told what it is.
+        `const box = <Styles>{ md: "p-8" }; ss(box);`,
+        `const box = <Record<Key, string>>{ md: "p-8" }; ss(box);`,
+        `const box = open ? new Map<Key, string>() : { md: "p-8" }; ss(box);`,
+        `const box = styles.box = { md: "p-8" }; ss(box);`,
+        // A `var` is its function's, whatever block it is written in.
+        `if (open) { var box = { md: "p-8" }; } ss(box);`,
+        `try { f(); } catch { var box = { md: "p-8" }; } ss(box);`,
+        // What a parameter or a loop falls back on is in view, whatever it is given instead.
         `const f = ({ box = { md: "p-8" } }) => ss(box);`,
+        `const f = ({ card: { box } = { box: { md: "p-8" } } }) => ss(box);`,
+        `const f = ({ box } = { box: { md: "p-8" } }) => ss(box);`,
         `function f(box: Record<string, string> = { md: "p-8" }) { return ss(box); }`,
+        `for (const { box = { md: "p-8" } } of list) ss(box);`,
         `const $box = { md: "p-8" }; ss($box);`,
         `const größe = { md: "p-8" }; ss(größe);`,
       ],
@@ -149,9 +164,19 @@ describe("a map held in a variable", () => {
         `let size, box\nbox = { md: "p-8" }\nss(box)`,
         `let box; box ??= { md: "p-8" }; ss(box);`,
         `let box = {}; const set = () => { box = { md: "p-8" }; }; ss(box);`,
+        // Of a parameter too, and of a function.
+        `function f(box) { box = { ...box, md: "p-8" }; return ss(box); }`,
+        `function f(box) { box.md = "p-8"; return ss(box); }`,
+        `const f = ({ box }) => { box ??= { md: "p-8" }; return ss(box); };`,
+        `function Card() { return ss(Card.box); }\nCard.box = { md: "p-8" };`,
       ],
     );
     reads(["lg:p-1", "md:p-8"], [`let box = { lg: "p-1" }; box = { md: "p-8" }; ss(box);`]);
+    // All there is of it is in view, so there is nothing to report under a prefix.
+    reads(
+      ["md:hover:p-8"],
+      [`function Card() {}\nCard.hov = { hover: "p-8" };\nss({ md: Card.hov });`],
+    );
     // Set on a line of its own, `slots` still says how the options are to be read.
     reads(
       ["md:p-8"],
@@ -223,6 +248,11 @@ describe("a name that is not that map", () => {
         `${lookup} try { f(); } catch (box) { ss(box); }`,
         `${lookup} function f() { function box() {} return ss(box()); }`,
         `${lookup} function f() { const { box } = props; return ss(box); }`,
+        `${lookup} function f() { const open = true, { box } = props; return ss(open && box); }`,
+        `${lookup} function f() { const [on, set] = useState(false), { box } = useTheme(); return ss(box); }`,
+        `${lookup} function f() { const a = 1, [box] = useState(); return ss(box); }`,
+        `${lookup} for (let i = 0, { box } = props; i < 1; i += 1) ss(box);`,
+        `${lookup} function f() { if (open) { var box = make(); } return ss(box); }`,
         `${lookup}\n<li v-for="(box, i) in boxes" :class="ss(box)" />`,
         `${lookup}\n{#each boxes as box, i (i)}\n  <div class={ss(box)} />\n{/each}`,
       ],
@@ -236,6 +266,53 @@ describe("a name that is not that map", () => {
         `const box = { md: "p-8" }; const f = ({ box = { primary: "bg-blue-600" } }) => box; ss(box);`,
         `function f() { const box = { primary: "bg-blue-600" }; return box; }
          function g() { const box = { md: "p-8" }; return ss(box); }`,
+        `function f() { var box = { primary: "bg-blue-600" }; return box; }
+         function g() { if (open) { var box = { md: "p-8" }; } return ss(box); }`,
+        `var box = { md: "p-8" }; function f(): { a: string } { var box = { primary: "bg-blue-600" }; } ss(box);`,
+      ],
+    );
+  });
+
+  it("is not declared by the last branch of a ternary", () => {
+    // Its `:` stands in a pattern as a key's does, and `card` is no name of that pattern.
+    reads(
+      ["md:p-8"],
+      [
+        `const card = { md: "p-8" };
+         function f(props) { const { tone = props.dark ? "p-1" : card } = props; return ss(card, tone); }`,
+        `const card = { md: "p-8" }; const f = ({ tone = dark ? "p-1" : card }) => ss(card, tone);`,
+        `const card = { md: "p-8" }; const f = ({ tone = dark ? "p-1" : { card } }) => ss(card);`,
+        `const card = { md: "p-8" }; const f = ([tone = dark ? "p-1" : card]) => ss(card);`,
+        `const card = { md: "p-8" }; const { a: { tone = dark ? "p-1" : card } } = props; ss(card);`,
+      ],
+    );
+    // The names beside it still are.
+    reads(
+      [],
+      [
+        `${lookup} const f = ({ tone = dark ? "p-1" : plain, box }) => ss(box, tone);`,
+        `${lookup} const f = ({ tone = dark ? "p-1" : plain, own: box }) => ss(box, tone);`,
+        `${lookup} const f = ({ tone: box = dark ? "p-1" : undefined }) => ss(box);`,
+        `${lookup} const f = ({ "my-box": box, [key]: tone }) => ss(box, tone);`,
+      ],
+    );
+  });
+
+  it("is a method's parameter, and not the argument of a call with a block below it", () => {
+    reads(
+      ["md:p-8"],
+      [
+        `const box = { md: "p-8" }\nss(box)\n{\n  f()\n}`,
+        `function f() {\n  const box = { md: "p-8" }\n  ss(box)\n  {\n    g()\n  }\n}`,
+      ],
+    );
+    reads(
+      [],
+      [
+        `${lookup} class C {\n  f(box)\n  {\n    return ss(box)\n  }\n}`,
+        `${lookup} class C extends Base<{ a: 1 }> {\n  f(box)\n  {\n    return ss(box)\n  }\n}`,
+        `${lookup} const o = {\n  f(box)\n  {\n    return ss(box)\n  }\n}`,
+        `${lookup} function f(box)\n{\n  return ss(box)\n}`,
       ],
     );
   });
@@ -248,6 +325,9 @@ describe("a name that is not that map", () => {
         `const box = { md: "p-8" }; props.box = { primary: "bg-blue-600" }; ss(box);`,
         `const box = { md: "p-8" }; const card = { box: { primary: "bg-blue-600" } }; ss(box);`,
         `let box = { md: "p-8" }; const a = <Card box={{ primary: "bg-blue-600" }} />; ss(box);`,
+        `let box = { md: "p-8" }; class C { box = { primary: "bg-blue-600" }; } ss(box);`,
+        `let box = { md: "p-8" }; class Subclass extends C<{ a: 1 }> { box = { primary: "bg-blue-600" }; } ss(box);`,
+        `let box = { md: "p-8" }; class C { #box = {}; f() { this.#box = { primary: "bg-blue-600" }; } } ss(box);`,
         `const box = { md: "p-8" }; interface Props { box: string; other(box: string): void } ss(box);`,
         `const box = { md: "p-8" }; type Box = typeof box; ss(box);`,
         `const box = { md: "p-8" }; // const box = { primary: "bg-blue-600" };\nss(box);`,
@@ -289,6 +369,7 @@ describe("a name that is not that map", () => {
         `function f(variants, query = { visibility: "visible" }) { function variants(q) {} variants(query); }`,
         `const box = { visibility: "visible" }; { const responsive = (base, styles) => styles; responsive("", box); }`,
         `const box = { visibility: "visible" }; const variants = <T,>(list: T) => list; variants(box);`,
+        `const box = { visibility: "visible" }; const variants = ((list) => list); variants(box);`,
         `const box = { visibility: "visible" }; const variants = (list: Fade, done: () => void) => list; variants(box);`,
         // Its definition is no call of it.
         `const query = { visibility: "visible" }; class Shop { variants(query) { return go(query); } }`,
@@ -434,6 +515,7 @@ describe("what cannot be told from working code", () => {
       [
         `const box = { md: "p-8" }; Object.assign(box, more); ss(box);`,
         `const box = { md: "p-8" }; box[key] = "p-9"; ss(box);`,
+        `let box = { md: "p-8" }; ({ box } = more); ss(box);`,
         `const f = (box) => ss({ ...box, md: "p-8" });`,
         `const f = ({ box = { md: "p-8" } }) => ss(box);`,
       ],
@@ -455,6 +537,7 @@ describe("what cannot be told from working code", () => {
         `const card = variants({ base: "p-1" }); ss(card(), "p-2");`,
         // A function is dropped by a class value, and so is one held in a map.
         `const box = { base: "p-4", md: () => "p-8", size() { return "p-1"; } }; ss(box);`,
+        `const box = (open) => open && { primary: "bg-blue-600" }; ss(box);`,
       ],
     );
   });

@@ -1863,8 +1863,9 @@ ss({ [key]: "grid" });               // a key that is computed
 ```
 
 So does a map a package exports, and a spread of any of them. Where only a part can be
-read, that part is: a parameter's default, and not what a caller passes instead; the
-entries of `box`, and not what `Object.assign(box, more)` or `box[key] = "p-2"` adds.
+read, that part is: a parameter's default and what later lines put in it, and not what a
+caller passes instead; the entries of `box`, and not what `Object.assign(box, more)`,
+`box[key] = "p-2"` or `({ box } = more)` adds.
 
 They are not reported because working code looks no different: `ss({ md: "p-4" }, className)`
 is how a component takes its caller's class, `ss(styles.root)` how one uses a CSS module,
