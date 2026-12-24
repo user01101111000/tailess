@@ -127,8 +127,16 @@ function skipString(code: string, i: number, quote: string): number {
   return -1;
 }
 
-/** Skip a `` `...` `` template starting at `i`, including balanced `${ ... }`; returns index past the backtick. */
-function skipTemplate(code: string, i: number, nesting = 0): number {
+/**
+ * Skip a `` `...` `` template starting at `i`, including balanced `${ ... }`; returns index
+ * past the backtick. `code` is where the text of each `${ ... }` goes, when asked for.
+ */
+function skipTemplate(
+  code: string,
+  i: number,
+  nesting = 0,
+  holes?: Array<[from: number, to: number]>,
+): number {
   i += 1;
   while (i < code.length) {
     const c = code[i];
@@ -139,6 +147,7 @@ function skipTemplate(code: string, i: number, nesting = 0): number {
     if (c === "`") return i + 1;
     if (c === "$" && code[i + 1] === "{") {
       i += 2;
+      const hole = i;
       let depth = 1;
       // The last code character, for telling a regular expression from a division.
       let last = i - 1;
@@ -181,6 +190,7 @@ function skipTemplate(code: string, i: number, nesting = 0): number {
         if (!isSpace(d as string)) last = i;
         i += 1;
       }
+      holes?.push([hole, depth === 0 ? i - 1 : i]);
       continue;
     }
     i += 1;
@@ -207,7 +217,7 @@ function skipComment(code: string, i: number): number {
 }
 
 /** Whitespace, which neither ends a value nor starts one. */
-function isSpace(c: string): boolean {
+export function isSpace(c: string): boolean {
   return c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "\v";
 }
 
@@ -306,7 +316,7 @@ function regexEnd(code: string, i: number, last: number): number {
  * Skip whitespace and comments starting at `i`; returns the index of the first
  * character that is neither.
  */
-function skipTrivia(text: string, i: number): number {
+export function skipTrivia(text: string, i: number): number {
   while (i < text.length) {
     const c = text[i];
     if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "\v") {
@@ -351,6 +361,20 @@ export function namespaceNames(masked: string): Set<string> {
   return names;
 }
 
+/** Each entry of an import or export list, as `[name it had, name it gets]`. */
+export function specifiers(list: string): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  for (const raw of list.split(",")) {
+    const entry = raw.trim();
+    if (entry === "" || entry.startsWith("type ")) continue;
+    const [had = "", gets = had] = entry.split(/\s+as\s+/).map((part) => part.trim());
+    if (/^[A-Za-z_$][\w$]*$/.test(had) && /^[A-Za-z_$][\w$]*$/.test(gets)) {
+      out.push([had, gets]);
+    }
+  }
+  return out;
+}
+
 /**
  * `code` with comment bodies and template contents blanked out, same length, every
  * newline kept — so an index into the result is an index into the original.
@@ -370,8 +394,11 @@ export function namespaceNames(masked: string): Set<string> {
  * A regular expression's body is blanked either way, between its slashes. It is neither
  * code nor a specifier, and read as code its `?` was a ternary and its `merge:` a key of
  * the `configure()` call it sat in.
+ *
+ * `templates` is how many templates deep the code in `${…}` is kept, between its braces.
+ * It is code like any other to the one caller that looks for what a file declares.
  */
-export function maskLiterals(code: string, alsoStrings = false): string {
+export function maskLiterals(code: string, alsoStrings = false, templates = 0): string {
   const out = code.split("");
   const blank = (from: number, to: number) => {
     for (let k = Math.max(from, 0); k < to && k < code.length; k += 1) {
@@ -397,8 +424,15 @@ export function maskLiterals(code: string, alsoStrings = false): string {
       continue;
     }
     if (c === "`") {
-      const end = skipTemplate(code, i);
+      const holes: Array<[number, number]> = [];
+      const end = skipTemplate(code, i, 0, holes);
       blank(i + 1, end - 1);
+      if (templates > 0) {
+        for (const [from, to] of holes) {
+          const kept = maskLiterals(code.slice(from - 1, to + 1), alsoStrings, templates - 1);
+          for (let k = 0; k < kept.length; k += 1) out[from - 1 + k] = kept[k] as string;
+        }
+      }
       last = end - 1;
       i = end;
       continue;
@@ -801,7 +835,7 @@ function topLevelColon(entry: string): number {
 }
 
 /** Unquote a property key; returns null for computed keys, which we can't resolve statically. */
-function normalizeKey(raw: string): string | null {
+export function normalizeKey(raw: string): string | null {
   if (raw.startsWith("[")) return null;
   if (
     (raw.startsWith('"') && raw.endsWith('"')) ||
@@ -1075,7 +1109,12 @@ function collectKeys(group: string, out: string[], shorthand = true): void {
   const inner = close > 0 ? group.slice(1, close) : group.slice(1);
   for (const raw of splitArgs(inner)) {
     const entry = raw.slice(skipTrivia(raw, 0));
-    if (entry === "" || entry.startsWith("...")) continue;
+    if (entry === "") continue;
+    if (entry.startsWith("...")) {
+      // `...(dense && { hidden: true })` adds the keys of an object written right there.
+      for (const spread of objectLiterals(entry.slice(3))) collectKeys(spread, out, shorthand);
+      continue;
+    }
     const colon = topLevelColon(entry);
     // No colon is shorthand — `{ hidden }` — whose key is also its value.
     if (colon === -1 && !shorthand) continue;
@@ -1209,22 +1248,26 @@ export function arrayBody(text: string): string {
 }
 
 /**
- * The index of the first top-level `op` in `blank` — the value with its strings and
- * comments masked — or -1. Top level means outside every `()`, `[]` and `{}`.
+ * The index of every top-level `op` in `blank` — the value with its strings and comments
+ * masked. Top level means outside every `()`, `[]` and `{}`.
  */
-function topLevel(blank: string, op: RegExp): number {
+function topLevel(blank: string, op: RegExp): number[] {
+  const found: number[] = [];
   let depth = 0;
   for (let i = 0; i < blank.length; i += 1) {
     const c = blank[i];
     if (c === "(" || c === "[" || c === "{") depth += 1;
     else if (c === ")" || c === "]" || c === "}") depth -= 1;
-    else if (depth === 0 && op.test(blank.slice(i, i + 2))) return i;
+    else if (depth === 0 && op.test(blank.slice(i, i + 2))) {
+      found.push(i);
+      i += 1;
+    }
   }
-  return -1;
+  return found;
 }
 
 /** Where the bracket opening `blank` closes, or -1. */
-function closing(blank: string): number {
+export function closing(blank: string): number {
   let depth = 0;
   for (let i = 0; i < blank.length; i += 1) {
     const c = blank[i];
@@ -1260,12 +1303,37 @@ function ternary(blank: string): [question: number, colon: number] | undefined {
 }
 
 /**
- * The parts of an expression that can be its value.
+ * Where the parts of an expression that can be its value are: both branches of a ternary,
+ * both sides of `||` and `??`, the last of an `&&` chain — the ones before it are
+ * conditions. `blank` is the expression with its strings and comments masked.
  *
- * Both branches of a ternary, both sides of `||` and `??`, the last of an `&&` chain —
- * the ones before it are conditions — and every element of an array. A literal anywhere
- * used to vouch for the whole value, so `cond ? size : "p-2"`, `[size, "flex"]` and
- * `size ?? "p-2"` all read as fine while `size` built a class nothing enumerated.
+ * Positions rather than text, because {@link operands} is not alone in asking: what a name
+ * stands for (`names.ts`) depends on where in the file it is written, and a second copy of
+ * this would only have to disagree with it once.
+ */
+export function operandRanges(blank: string, from = 0, to = blank.length): [number, number][] {
+  const start = from + (/\S/.exec(blank.slice(from, to))?.index ?? to - from);
+  const text = blank.slice(start, to).trimEnd();
+  const inner = (a: number, b: number) => operandRanges(blank, start + a, start + b);
+  if (text.startsWith("(") && closing(text) === text.length - 1) return inner(1, text.length - 1);
+  const split = ternary(text);
+  if (split) return [...inner(split[0] + 1, split[1]), ...inner(split[1] + 1, text.length)];
+  const either = topLevel(text, /^(?:\|\||\?\?)/);
+  if (either.length > 0) {
+    return [-2, ...either].flatMap((at, i) => inner(at + 2, either[i] ?? text.length));
+  }
+  const last = topLevel(text, /^&&/).at(-1);
+  if (last !== undefined) return inner(last + 2, text.length);
+  return [[start, start + text.length]];
+}
+
+/**
+ * The parts of an expression that can be its value: those {@link operandRanges} finds, and
+ * every element of an array.
+ *
+ * A literal anywhere used to vouch for the whole value, so `cond ? size : "p-2"`,
+ * `[size, "flex"]` and `size ?? "p-2"` all read as fine while `size` built a class nothing
+ * enumerated.
  *
  * An array is split into its elements only once no operator splits the text:
  * `["sm", "md"].includes(size) ? "p-2" : "p-4"` is a condition in front of a ternary, and
@@ -1273,32 +1341,11 @@ function ternary(blank: string): [question: number, colon: number] | undefined {
  * hands a list back whole, for `on`, where a list is one stack of states.
  */
 export function operands(value: string, keepLists = false): string[] {
-  const text = value.trim();
-  const blank = maskLiterals(text, true);
-  if (text.startsWith("(") && closing(blank) === blank.length - 1) {
-    return operands(text.slice(1, -1), keepLists);
-  }
-  const split = ternary(blank);
-  if (split) {
-    const [question, colon] = split;
-    return [
-      ...operands(text.slice(question + 1, colon), keepLists),
-      ...operands(text.slice(colon + 1), keepLists),
-    ];
-  }
-  for (const [op, keepAll] of [
-    [/^(?:\|\||\?\?)/, true],
-    [/^&&/, false],
-  ] as const) {
-    const at = topLevel(blank, op);
-    if (at === -1) continue;
-    const right = operands(text.slice(at + 2), keepLists);
-    return keepAll ? [...operands(text.slice(0, at), keepLists), ...right] : right;
-  }
-  if (!keepLists && isArrayLiteral(text)) {
-    return splitArgs(arrayBody(text)).flatMap((element) => operands(element));
-  }
-  return [text];
+  return operandRanges(maskLiterals(value, true)).flatMap(([from, to]) => {
+    const part = value.slice(from, to);
+    if (keepLists || !isArrayLiteral(part)) return [part];
+    return splitArgs(arrayBody(part)).flatMap((element) => operands(element));
+  });
 }
 
 /**
@@ -1382,6 +1429,22 @@ export function yesOrNo(part: string): boolean {
  */
 export function scanCalls(code: string): RawCall[] {
   return callsMatching(code, callPattern);
+}
+
+/**
+ * A function, which a class value drops as it does `false`: `() => …`, `x => …`,
+ * `function …`. `on("hover", ({ base }) => render(base))` builds nothing.
+ */
+export const functionValue =
+  /^(?:async\s*)?(?:<[^()]*>\s*)?(?:function\b|\([^()]*(?:\([^()]*\)[^()]*)*\)\s*(?::[^=]*)?=>|[A-Za-z_$][\w$]*\s*=>)/;
+
+/**
+ * What stands between the parentheses of the call at `at`, as {@link scanCalls} read it:
+ * its arguments before they were split and trimmed, so that an index into them is one into
+ * the file.
+ */
+export function argumentText(code: string, name: string, at: number): string {
+  return readParen(code, at, name === "variants");
 }
 
 /**

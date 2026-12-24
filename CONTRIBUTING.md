@@ -36,7 +36,8 @@ src/
   utils/        # the runtime helpers — ss, cn, on, has, nth, variants, vars…
   extract/      # the scanner: scan.ts tokenises, extract.ts enumerates candidates,
                 # diagnose.ts proves what cannot work, collect.ts walks the files,
-                # recipe.ts says where the class values are in a variants() config
+                # recipe.ts says where the class values are in a variants() config,
+                # names.ts puts a map held in a variable in the place of its name
   integration/  # inject.ts writes the @source inline(…) prelude, theme.ts reads
                 # @theme / @custom-variant, entry.ts finds the Tailwind entry,
                 # sidecar.ts and report.ts serve the plugins
@@ -75,7 +76,9 @@ class it builds is unstyled.
 
 1. `src/utils/<name>.ts` — the helper, with `@example` JSDoc.
 2. `src/extract/scan.ts` — add its name to `helperNames`. **The scanner finds calls by
-   identifier; without this it does not exist.**
+   identifier; without this it does not exist.** One that takes a bucket map, as `ss` and
+   `responsive` do, goes into `readers` in `names.ts` as well: only there is a map held in a
+   variable read.
 3. `src/extract/extract.ts` — a `case` in `enumerate()` that builds the same class the
    runtime does, from the source text.
 4. `src/extract/diagnose.ts` — a `case` in `check()` if any argument can be proven wrong

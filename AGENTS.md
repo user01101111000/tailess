@@ -6,22 +6,27 @@ part that keeps generated code from being silently unstyled.
 
 ## Using tailess
 
-**Every Tailwind class must be a literal at the call site.** The runtime builds
+**Every Tailwind class must be a literal, right beside its variant.** The runtime builds
 `md:p-6` while the page renders; Tailwind never sees that string in the source, so a
-build plugin predicts it from the call site. When it cannot, the class lands on the
+build plugin predicts it by reading the call. When it cannot, the class lands on the
 element with no rule behind it — no error anywhere, just an unstyled element.
 
 Never do these, however natural they look:
 
 - Hoist a class into a `const` and pass the variable: `ss({ md: size })`
 - Build one by interpolation: `` ss({ md: `text-${scale}` }) ``
-- Spread into a bucket map, or use a computed key
+- Use a computed key: `ss({ [bp]: "p-4" })`
+- Take the map itself from a prop, a parameter, a function or a package: `ss(props.box)`,
+  `items.map((item) => ss(item.box))`, `ss(makeBox())`, or a spread of one
 - Rename the import: `import { ss as tw }` removes every prefixed class `tw()` builds
 
 Do these instead:
 
 - `match(value, { a: "p-2", b: "p-8" })` for a lookup — every branch stays literal
 - `ss({ md: cond ? "p-4" : "p-2" })` — both branches are read
+- `const box = { base: "p-4", md: "p-8" }` and `ss(box)` for a map used twice: a name is
+  followed to the map it holds, in the same file or in a scanned file it is imported from.
+  A recipe's config, a member (`styles.card`) and a lookup (`sizes[size]`) are read too
 - `vars({ "--w": `${n}%` })` with `w-[var(--w)]` for a value that comes from data
 - `button(props, ss({ md: "w-auto" }))` for a responsive override at a component's call
   site — the build reads `ss(…)` calls, never `button(…)`, so a bare map there is unstyled
@@ -44,12 +49,14 @@ class would get CSS, and `--dist` proves the build gave it some. On Rsbuild, lea
 `pluginTailwindcss()` unless the CSS imports what `tailess emit` writes: it compiles
 Tailwind before `tailess/postcss` can run.
 
-**A green `check` is not proof for a spread or a computed key.** It verifies the classes
-the scanner enumerated, and those two enumerate nothing — so there is no candidate to fail
-and the gate exits 0 while the element is unstyled. A variable, an interpolated template
-and a computed prefix *are* reported, in an `ss` bucket and in any helper's argument —
-`on("hover", size)`, `until(bp, "p-2")`, `data("state", state, …)` — and fail
-`check --strict`. Follow the rules; do not lean on the check to catch you.
+**A green `check` is not proof for a computed key, or for a map from a prop, a function
+or a package.** It verifies the classes the scanner enumerated, and those enumerate nothing
+— so there is no candidate to fail and the gate exits 0 while the element is unstyled. It
+cannot report them either: `ss({ md: "p-4" }, className)` is how a component takes its
+caller's class, and looks the same. What it cannot read under a prefix *is* reported, in an
+`ss` bucket and in any helper's argument — a variable, an interpolated template, a computed
+prefix, such a map: `on("hover", size)`, `until(bp, "p-2")`, `ss({ md: props.box })` — and
+fails `check --strict`. Follow the rules; do not lean on the check to catch you.
 
 In development the browser covers what the gate cannot: a variant class on the page with
 no CSS rule prints `[tailess] No CSS rule for "…"` to the console a few seconds after it

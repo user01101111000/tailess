@@ -6,10 +6,10 @@
 
 ## The one rule
 
-**Every class must be a literal at the call site.**
+**Every class must be a literal, right beside its variant.**
 
 The runtime builds `md:p-6` while the page renders. Tailwind never sees that string in
-the source, so a build plugin predicts it from the call site and safelists it. When the
+the source, so a build plugin predicts it by reading the call and safelists it. When the
 prediction is impossible, the class still lands on the element and **no rule is ever
 generated** — no console error, no build error, nothing. The element is simply unstyled.
 
@@ -20,13 +20,16 @@ This is the opposite of several habits that are normally good:
 const size = "p-4";
 ss({ md: size });                     // a variable
 ss({ md: `text-${scale}` });          // an interpolated template
-ss({ ...spread });                    // a spread
 ss({ [key]: "grid" });                // a computed key
 withPrefix(dynamicPrefix, "p-4");     // a computed prefix
+ss(props.box);                        // a map from a prop, a function or a package
+ss({ ...props.box });                 // …or a spread of one
 import { ss as tw } from "tailess";   // a renamed import — kills the whole file
 
 // ✅ keep the class literal, move the choice
 ss({ md: "p-4" });
+const box = { base: "p-2", md: "p-4" };
+ss(box);                                        // a name is followed to the map it holds
 match(size, { sm: "p-2", lg: "p-8" });          // a lookup, all branches literal
 ss({ md: cond ? "p-4" : "p-2" });               // both branches are read
 button(props, ss({ md: "w-auto" }));            // a component's override goes through ss()
@@ -36,6 +39,11 @@ style={vars({ "--w": `${percent}%` })}
 
 `base` is the exception: it adds no prefix, so its value passes through and Tailwind
 finds the literal wherever it really lives.
+
+A class map or a recipe's config may stand in a variable of the same file, or be imported
+from a file of the project that is scanned: `ss(box)`, `ss({ ...box, lg: "p-8" })`,
+`ss(styles.card)`, `ss(sizes[size])`, `variants(config)`, `variants({ slots })`. Its classes
+are literals beside their variants all the same, and that is what the plugin reads.
 
 ## API
 
@@ -123,13 +131,15 @@ The build plugin reports twelve things it can prove wrong from the source. Of th
 above it reports the renamed import, and the variable, the interpolated template and the
 computed prefix wherever they build a class — in an `ss` bucket or in any helper's
 argument, `on("hover", size)` and `until(bp, "p-2")` included — and `check --strict`
-fails on each. It does **not** report the spread or the computed key: for those the
-scanner enumerates nothing, so there is no candidate for `check` to compile and it exits
-0. A green `tailess check` does not prove those two are styled. Do not write them.
+fails on each. It does **not** report a computed key, or a map from a prop, a parameter, a
+function or a package: for those the scanner enumerates nothing, so there is no candidate
+for `check` to compile and it exits 0. They look like code that works, such as
+`ss({ md: "p-4" }, className)`. A green `tailess check` does not prove them styled. Do not
+write them. Only under a prefix are they reported: `ss({ md: props.box })`.
 
 In development the browser names any variant class on the page with no CSS rule —
 `[tailess] No CSS rule for "md:p-6"` in the console, a few seconds after it renders —
-those two shapes included. It only knows what was rendered: a last line, not a reason to
+those shapes included. It only knows what was rendered: a last line, not a reason to
 write them.
 
 The checks speak about a file that imports from `"tailess"`, or from a barrel of the

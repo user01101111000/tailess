@@ -549,6 +549,97 @@ describe("what the runtime builds through a namespace import, the scanner finds"
 });
 
 /**
+ * A class map or a recipe's config held in a variable, which builds what the same map in
+ * the call does. The scanner read the name and saw no map: `const box = { md: "p-8" };
+ * ss(box)` left `md:p-8` with no rule, and `check --strict` with nothing to fail.
+ *
+ * Each is the body of a function, as a component is.
+ */
+const hoistedCases: { body: string; env?: Record<string, unknown> }[] = [
+  { body: `const box = { base: "p-4", md: "p-8" }; return ss(box);` },
+  { body: `const box = { md: "p-8" }; return responsive("p-4", box);` },
+  { body: `const hov = { hover: "p-8" }; return ss({ md: hov });` },
+  {
+    body: `const config = { base: { md: "p-8" }, variants: { size: { lg: { lg: "p-9" } } }, defaults: { size: "lg" } };
+           return variants(config)();`,
+  },
+  { body: `const box = { md: "p-8" }; return variants({ base: box })();` },
+  {
+    body: `const sizes = { size: { lg: { md: "p-8" } } }; return variants({ variants: sizes })({ size: "lg" });`,
+  },
+  {
+    body: `const large = { md: "p-8" }; return variants({ variants: { size: { lg: large } } })({ size: "lg" });`,
+  },
+  {
+    body: `const slots = { root: { md: "p-8" }, icon: "p-1" }; return variants({ slots })().root;`,
+  },
+  {
+    body: `const base = { md: "p-8" }, config = { variants: { size: { lg: { xl: "p-9" } } } };
+           return variants(base, config)({ size: "lg" });`,
+  },
+  {
+    body: `const rules = [{ size: "lg", class: { md: "p-8" } }];
+           return variants({ variants: { size: { lg: "p-1" } }, compound: rules })({ size: "lg" });`,
+  },
+  // Through other names, members, lookups, choices and spreads.
+  { body: `const inner = { md: "p-8" }; const box = inner; return ss(box);` },
+  { body: `const styles = { card: { md: "p-8" } }; return ss(styles.card, styles["card"]);` },
+  {
+    body: `const sizes = { sm: { md: "p-4" }, lg: { md: "p-8" } }; return ss(sizes[size]);`,
+    env: { size: "lg" },
+  },
+  {
+    body: `const a = { md: "p-4" }, b = { lg: "p-8" }; return ss(open ? a : b, open || a);`,
+    env: { open: false },
+  },
+  { body: `const box = { base: "p-1", md: "p-8" }; return ss({ ...box, lg: "p-9" });` },
+  {
+    body: `const a = { ...b(), md: "p-4", lg: "p-8" }; function b() {} return ss({ ...a, md: "p-2" });`,
+  },
+  { body: `const list = [{ md: "p-8" }, { lg: "p-9" }]; return ss(...list);` },
+  {
+    body: `const { card: { root }, ...rest } = { card: { root: { md: "p-8" } } }; return ss(root);`,
+  },
+  { body: `const f = ({ box = { md: "p-8" } }) => ss(box); return f({});` },
+  { body: `return ss({ ...(open && { md: "p-8" }) });`, env: { open: true } },
+  { body: `return ss({ sm: { md: "p-4" }, lg: { md: "p-8" } }[size]);`, env: { size: "lg" } },
+  { body: `return ss(Object.freeze({ md: "p-8" }));` },
+  // What later lines put in it.
+  { body: `let box = { md: "p-4" }; box = { lg: "p-8" }; return ss(box);` },
+  { body: `let box; if (open) box = { md: "p-8" }; return ss(box);`, env: { open: true } },
+  { body: `const box = { base: "p-1" }; box.md = "p-8"; box["lg"] = "p-9"; return ss(box);` },
+  {
+    body: `const config = { variants: { size: { lg: { root: { md: "p-8" } } } } };
+           config.slots = { root: "p-1" };
+           return variants(config)({ size: "lg" }).root;`,
+  },
+  // A name of the same spelling that stands for something else.
+  {
+    body: `const box = { md: "p-8" }; { const box = { lg: "p-1" }; void box; }
+           const f = (box) => box.length; return ss(box, f("") && box);`,
+  },
+  // A dictionary's keys are classes in every helper, spread into another object or not.
+  {
+    body: `return on("hover", { "p-1": true, ...(open && { "p-8": true }) });`,
+    env: { open: true },
+  },
+  { body: `return on("hover", { [open ? "p-8" : "p-1"]: true });`, env: { open: false } },
+];
+
+describe("what the runtime builds from a map in a variable, the scanner finds", () => {
+  for (const { body, env = {} } of hoistedCases) {
+    it(body.replace(/\s+/g, " "), () => {
+      const candidates = new Set(extractClasses(body));
+      const emitted = evaluate(`(() => { ${body} })()`, env)
+        .split(/\s+/)
+        .filter((cls) => cls.includes(":"));
+      expect(emitted.length).toBeGreaterThan(0);
+      expect(emitted.filter((cls) => !candidates.has(cls))).toEqual([]);
+    });
+  }
+});
+
+/**
  * TypeScript the runtime never sees. The scanner reads the source as written, types and
  * all; the runtime runs what the compiler leaves. So these are transpiled first, and the
  * scanner is handed the original.
@@ -566,6 +657,13 @@ const typescriptCases: string[] = [
   // Type arguments on the call, and an angle-bracket assertion on a state list.
   `variants<any>({ variants: { s: { a: { md: "p-4" } } } })({ s: "a" })`,
   `on(<const>["dark", "hover"], "underline")`,
+  // A map in a variable, with what TypeScript writes around one.
+  `(() => { const box = { md: "p-8" } as const; return ss(box); })()`,
+  `(() => { const box = { md: "p-8" } as const satisfies { md: string }; return ss(box); })()`,
+  `(() => { const box: { md: string; lg?: string } = { md: "p-8" }; return ss(box!); })()`,
+  `(() => { const box = <const>{ md: "p-8" }; return ss(box as object); })()`,
+  `(() => { const sizes = { lg: { md: "p-8" } }; const f = (size: keyof typeof sizes): string => ss(sizes[size]); return f("lg"); })()`,
+  `(() => { const f = (box: Record<string, string> = { md: "p-8" }) => ss(box); return f(); })()`,
 ];
 
 describe("what the runtime builds from TypeScript, the scanner finds", () => {

@@ -1,5 +1,6 @@
 import { stateKeys } from "../constants.js";
 import { escapeCondition } from "../internal/condition.js";
+import { readCalls, type Source, sourceOf } from "./names.js";
 import { recipeValues } from "./recipe.js";
 import {
   argCount,
@@ -15,7 +16,6 @@ import {
   outerCalls,
   parseObject,
   type RawCall,
-  scanCalls,
   splitArgs,
   valueStrings,
   yesOrNo,
@@ -381,13 +381,20 @@ function bucketTokens(argText: string | undefined): string[] {
  * `touch:underline`, a class whose utility resolves on its own, so `check` reported the
  * variant as one with no rule — and failed code that works.
  *
- * Values that aren't statically knowable — a variable, an interpolated template,
- * a spread — cannot be recovered and are skipped.
+ * A map or a recipe's config held in a variable of the file is read as if it stood in the
+ * call (`names.ts`). Values that aren't statically knowable — a class in a variable, an
+ * interpolated template, a parameter, an import, which takes the other file to read —
+ * cannot be recovered and are skipped.
  *
  * @param code Source text of a file (ts/tsx/js/jsx/vue/svelte/…).
  * @returns Sorted, de-duplicated, `@source inline`-safe class names.
  */
 export function extractClasses(code: string): string[] {
+  return classesIn(sourceOf(code));
+}
+
+/** {@link extractClasses}, for a file that may be read together with what it imports. */
+export function classesIn(source: Source): string[] {
   const found = new Set<string>();
 
   const add: Add = Object.assign(
@@ -398,10 +405,10 @@ export function extractClasses(code: string): string[] {
         if (isSafeCandidate(candidate)) found.add(candidate);
       }
     },
-    { ours: boundTo(code) },
+    { ours: boundTo(source.code) },
   );
 
-  for (const call of scanCalls(code)) enumerate(call, add);
+  for (const call of readCalls(source)) enumerate(call, add);
 
   return [...found].sort();
 }
@@ -421,7 +428,7 @@ export function extractClasses(code: string): string[] {
  * prefix counts as much as the token — `withPrefix("has-[.my\_class]", "p-2")` is dropped
  * for its backslash all the same.
  */
-export function uncarriedClasses(code: string): string[] {
+export function uncarriedClasses(source: Source): string[] {
   const found = new Set<string>();
   const add: Add = Object.assign(
     (prefix: string, tokens: string[]) => {
@@ -434,9 +441,9 @@ export function uncarriedClasses(code: string): string[] {
         if (/[{}\\]/.test(cls) || (bothQuotes(cls) && !/\s/.test(cls))) found.add(cls);
       }
     },
-    { ours: boundTo(code) },
+    { ours: boundTo(source.code) },
   );
-  for (const call of scanCalls(code)) enumerate(call, add);
+  for (const call of readCalls(source)) enumerate(call, add);
   return [...found].sort();
 }
 
