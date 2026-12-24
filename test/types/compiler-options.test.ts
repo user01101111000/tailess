@@ -17,7 +17,8 @@ import { diagnose } from "../helpers/compiler.js";
  * `ComponentProps<"button"> & VariantProps<typeof button>` rejected `onClick`.
  */
 
-const declarations = fileURLToPath(new URL("../../dist/index.d.ts", import.meta.url));
+const dist = (file: string) => fileURLToPath(new URL(`../../dist/${file}`, import.meta.url));
+const declarations = dist("index.d.ts");
 
 const fixture = `import { variants, type VariantProps } from "tailess";
 
@@ -62,17 +63,22 @@ variants({ variants: { size: { lg: { base: "text-lg", hovr: "underline" } } } })
 `;
 
 /** `options` as a tsconfig.json spells them, over the ones every case shares. */
-async function compile(options: Record<string, unknown>): Promise<string[]> {
+async function compile(options: Record<string, unknown>, source = fixture): Promise<string[]> {
   const dir = await mkdtemp(join(process.cwd(), "node_modules", ".tailess-types-"));
   try {
-    await writeFile(join(dir, "button.ts"), fixture);
+    await writeFile(join(dir, "button.ts"), source);
     return await diagnose(dir, ["button.ts"], {
       noEmit: true,
       skipLibCheck: true,
       module: "esnext",
       moduleResolution: "bundler",
       target: "es2022",
-      paths: { tailess: [declarations] },
+      paths: {
+        tailess: [declarations],
+        "tailess/build": [dist("build.d.ts")],
+        "tailess/postcss": [dist("postcss/index.d.ts")],
+        "tailess/vite": [dist("vite/index.d.ts")],
+      },
       ...options,
     });
   } finally {
@@ -101,5 +107,17 @@ describe("variants() under a consumer's compiler options", () => {
   // that may not be passed, `defaults` built from a condition. Each was refused.
   it("types a recipe the same with exactOptionalPropertyTypes on", async () => {
     expect(await compile({ strict: true, exactOptionalPropertyTypes: true })).toEqual([]);
+  }, 30_000);
+
+  // Every declaration of every entry, not only what a recipe reaches. A type the compiler
+  // does not know is `any` without a word under `skipLibCheck`; with it off, it is named.
+  it("has no declaration the compiler cannot read", async () => {
+    const entries = `export * from "tailess";
+export * as build from "tailess/build";
+export { default as postcss } from "tailess/postcss";
+export { default as vite } from "tailess/vite";
+`;
+    const options = { strict: true, skipLibCheck: false, types: [] };
+    expect(await compile(options, entries)).toEqual([]);
   }, 30_000);
 });

@@ -714,7 +714,7 @@ function unescapeString(s: string): string {
         return point <= 0x10ffff ? String.fromCodePoint(point) : "";
       }
       // A line continuation contributes nothing to the string.
-      if (ch === "\n" || ch === "\r" || ch === "\r\n" || ch === " " || ch === " ") {
+      if (ch === "\n" || ch === "\r" || ch === "\r\n" || ch === "\u2028" || ch === "\u2029") {
         return "";
       }
       return controlEscapes[ch as string] ?? (ch as string);

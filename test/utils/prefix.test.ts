@@ -13,7 +13,7 @@ describe("withPrefix", () => {
   it("splits on every character a whitespace regex would", () => {
     // The token scan replaced a `/\s+/` split, so it has to agree with one —
     // including the separators nobody types on purpose.
-    for (const space of [" ", "\t", "\n", "\r", "\v", "\f", " ", " ", "　"]) {
+    for (const space of [" ", "\t", "\n", "\r", "\v", "\f", "\u00a0", "\u2028", "\u3000"]) {
       expect(withPrefix("md", `a${space}b`), JSON.stringify(space)).toBe("md:a md:b");
     }
     // A non-ASCII character that is *not* whitespace must stay inside its token.

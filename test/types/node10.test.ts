@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { diagnose, otherCompiler } from "../helpers/compiler.js";
+import { atLeast, diagnose } from "../helpers/compiler.js";
 
 /**
  * The plugins' types under `moduleResolution: node10`, where TypeScript reads
@@ -19,10 +19,10 @@ import { diagnose, otherCompiler } from "../helpers/compiler.js";
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const built = existsSync(join(root, "dist", "postcss", "index.d.cts"));
 /**
- * Not asked of another compiler: TypeScript 7 refuses the option outright — "Option
+ * Not asked of TypeScript 7, which refuses the option outright — "Option
  * 'moduleResolution=node10' has been removed" — so no project on it resolves this way.
  */
-const applies = built && otherCompiler === undefined;
+const applies = built && !atLeast(7);
 
 /** The compiler's messages for `source` as a CommonJS project resolving like Node 10. */
 async function errorsFor(source: string): Promise<string[]> {
@@ -42,7 +42,8 @@ async function errorsFor(source: string): Promise<string[]> {
       allowSyntheticDefaultImports: false,
       target: "es2022",
       types: [],
-      ignoreDeprecations: "6.0",
+      // 6 asks for this before it resolves that way, and 5 does not know the value.
+      ...(atLeast(6) && { ignoreDeprecations: "6.0" }),
     });
   } finally {
     await rm(dir, { recursive: true, force: true });
