@@ -423,7 +423,9 @@ function values(piece: Piece): Piece[] {
     const value = part(piece, from, to);
     const typed = typeSuffix(value.blank);
     if (typed !== -1) return values(part(value, 0, typed));
-    if (value.blank.endsWith("!")) return values(part(value, 0, -1));
+    let end = value.blank.length;
+    while (value.blank[end - 1] === "!") end -= 1;
+    if (end < value.blank.length) return values(part(value, 0, end));
     const asserted = pastType(value.blank, 0);
     return asserted > 0 && asserted < value.blank.length ? values(part(value, asserted)) : [value];
   });

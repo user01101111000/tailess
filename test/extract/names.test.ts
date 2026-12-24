@@ -610,20 +610,21 @@ describe("a file nobody wrote by hand", () => {
       { length: 40 },
       (_, i) => `const a${i + 1} = { md: a${i}, lg: a${i} };`,
     );
-    const chain = Array.from({ length: 20_000 }, (_, i) => `const b${i + 1} = b${i};`);
-    const deep = 20_000;
+    // Each of these runs out of stack before 3,500. Deeper only makes the test slower.
+    const deep = 5_000;
+    const chain = Array.from({ length: deep }, (_, i) => `const b${i + 1} = b${i};`);
     for (const code of [
       `const a0 = { md: "p-8" };\n${doubling.join("\n")}\nss(a40);`,
-      `const b0 = { md: "p-8" };\n${chain.join("\n")}\nss(b20000);`,
+      `const b0 = { md: "p-8" };\n${chain.join("\n")}\nss(b${deep});`,
       `const box = ${"(".repeat(deep)}{ md: "p-8" }${")".repeat(deep)}; ss(box);`,
       `const box = { md: "p-8" }${"!".repeat(deep)}; ss(box);`,
     ]) {
       expect(() => classes(code)).not.toThrow();
     }
     // What stops it is the one call: the others of that file are read as they are written.
-    expect(classes(`const b0 = {};\n${chain.join("\n")}\nss(b20000);\nss({ md: "p-8" });`)).toEqual(
-      ["md:p-8"],
-    );
+    expect(
+      classes(`const b0 = {};\n${chain.join("\n")}\nss(b${deep});\nss({ md: "p-8" });`),
+    ).toEqual(["md:p-8"]);
   });
 
   it("is read in a time that follows its size", () => {
