@@ -1,5 +1,33 @@
 # tailess
 
+## 0.27.2
+
+### Patch Changes
+
+- [#160](https://github.com/user01101111000/tailess/pull/160) [`35ff944`](https://github.com/user01101111000/tailess/commit/35ff944dff24ed2649ba8aeafa73157d1a6a4804) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess emit --watch` hears the saves behind a link that it missed. It watched the folder a link leads to and nothing around it, and a watch goes with its folder. In each of these a save was not heard, so its classes had no rule until a save elsewhere, and nothing said so:
+  
+  - A linked folder outside the project that was deleted and came back a moment later, as when a build cleans its output: `src/gen -> ../build/gen`. The same went for a `--content` folder that is such a link, for a link made before the folder it leads to, and for a second link on the way that was pointed elsewhere.
+  - A link to a file, such as `src/a.tsx -> ../shared/a.tsx`. The scan read the file, but no save in it was heard at all.
+  - On Windows, a linked folder or a `--content` folder that was moved aside, with another put in its place.
+  
+  It now also watches the folder that holds each of these, for that one name. What a bundler writes beside it starts no rescan, and a link that stays broken costs none. However many links lead into one folder, it is one more watch.
+  
+  A link back up the tree, such as `src/up -> ..`, no longer has everything there watched. The scan does not follow one, so those rescans found nothing.
+
+- [#157](https://github.com/user01101111000/tailess/pull/157) [`d69f1ec`](https://github.com/user01101111000/tailess/commit/d69f1ec439a998728e44164b8f7a56c871e9d068) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess emit --watch` no longer misses a save made while it starts. It scanned the project, wrote the file and only then opened its watches, and a watch reports nothing from before it opened. A file saved in between was in neither, so its classes had no rule until the next save. On a project of 1,500 files that was any save in the second half of the start. It now scans once more as soon as every folder is watched. A folder made just after its parent was read is watched too: no save in it was heard before.
+  
+  On macOS it also looks again a second after a watch opens or closes. `fs.watch` returns there before the system is listening, so a save right after the start, or in a folder just made, was missed the same way.
+  
+  Stopped in the middle of a rescan, the command now ends. A watch it opened on the way out kept it running until a second Ctrl+C.
+
+- [#160](https://github.com/user01101111000/tailess/pull/160) [`35ff944`](https://github.com/user01101111000/tailess/commit/35ff944dff24ed2649ba8aeafa73157d1a6a4804) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess emit --watch` keeps hearing a folder that is replaced. A watch is on a folder, not on its path. When a code generator deleted its output folder and made it again, the old watch stayed and no save in the new folder was heard: its classes had no rule, and nothing said so. On Linux that was any folder deleted and made again at once. On Linux and Windows it was also one moved aside with another put in its place, and a link pointed at another folder. The command now notices the other folder and watches it.
+  
+  Three more folders it did not hear:
+  
+  - A new one with a dot in its name, such as `[...slug]` or `v1.2`. It was taken for a file by its extension.
+  - A `--content` folder that was deleted together with the folder above it, and made again later. The command ended by itself, with exit code 0. It now waits for them to come back.
+  - One the system would not let it watch. On Linux that is usually `fs.inotify.max_user_watches` used up, and nothing was printed. It now says so once and watches the rest. When it cannot watch a single folder it exits 2; it used to say that it was watching, and end with 0.
+
 ## 0.27.1
 
 ### Patch Changes
