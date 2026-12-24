@@ -660,6 +660,43 @@ describe("extractClasses, nested ss() buckets", () => {
     ]);
   });
 
+  it("puts the prefix in front of an ss before the calls in it that have none", () => {
+    // `base` and a plain argument add nothing of their own; `hover` is still to come.
+    for (const inner of [
+      `ss({ base: on("focus", "p-1") })`,
+      `ss(on("focus", "p-1"))`,
+      `responsive(on("focus", "p-1"))`,
+    ]) {
+      expect(extractClasses(`on("hover", ${inner})`), inner).toEqual([
+        "focus:p-1",
+        "hover:focus",
+        "hover:focus:p-1",
+        "hover:p-1",
+      ]);
+    }
+  });
+
+  it("gives a call beside a map none of the map's prefixes", () => {
+    // Nothing stands in front of these, so what the call builds by itself is all there is:
+    // `md:focus:p-2` would be a rule for a class no page has.
+    for (const code of [
+      `ss({ md: "p-1" }, on("focus", "p-2"))`,
+      `ss({ md: "p-1", base: on("focus", "p-2") })`,
+      `responsive(on("focus", "p-2"), { md: "p-1" })`,
+      `variants({ base: on("focus", "p-2"), variants: { size: { lg: { md: "p-1" } } } })`,
+      `variants({ slots: { root: ["p-3", on("focus", "p-2")], icon: { md: "p-1" } } })`,
+    ]) {
+      expect(extractClasses(code), code).toEqual(["focus:p-2", "md:p-1"]);
+    }
+  });
+
+  it("leaves a call in a bucket under the bucket's key", () => {
+    // Inside `on("hover", …)` too, where a call with no key in front is followed.
+    const nested = extractClasses(`on("hover", ss({ md: on("focus", "p-1") }))`);
+    expect(nested).toContain("hover:md:focus:p-1");
+    expect(nested).not.toContain("hover:focus:p-1");
+  });
+
   it("keeps an object inside an array as clsx classes", () => {
     expect(extractClasses(`ss({ md: [{ "text-lg": a }, cond && "gap-4"] })`)).toEqual([
       "md:gap-4",
