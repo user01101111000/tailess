@@ -371,7 +371,7 @@ describe("the tailess.d.ts the README tells you to write", () => {
     const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
     const { join } = await import("node:path");
     const { fileURLToPath } = await import("node:url");
-    const ts = (await import("typescript")).default;
+    const { diagnose } = await import("./helpers/compiler.js");
 
     const declarations = fileURLToPath(new URL("../dist/index.d.ts", import.meta.url));
     expect(existsSync(declarations), "build first: this compiles against dist/").toBe(true);
@@ -388,18 +388,15 @@ describe("the tailess.d.ts the README tells you to write", () => {
           `configure({ keys: ["3xl", "sidebar-open"] });\n` +
           `export const a = ss({ md: "p-6", "3xl": "p-12", "sidebar-open": "translate-x-0" });\n`,
       );
-      const program = ts.createProgram([join(dir, "main.ts"), join(dir, "tailess.d.ts")], {
+      const errors = await diagnose(dir, ["main.ts", "tailess.d.ts"], {
         strict: true,
         noEmit: true,
         skipLibCheck: true,
-        module: ts.ModuleKind.ESNext,
-        moduleResolution: ts.ModuleResolutionKind.Bundler,
-        target: ts.ScriptTarget.ES2022,
+        module: "esnext",
+        moduleResolution: "bundler",
+        target: "es2022",
         paths: { tailess: [declarations] },
       });
-      const errors = ts
-        .getPreEmitDiagnostics(program)
-        .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
       expect(errors).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });

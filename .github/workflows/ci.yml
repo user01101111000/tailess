@@ -45,7 +45,10 @@ jobs:
             node: 20
           - os: windows-latest
             node: 24
-          - os: macos-latest
+          # An Intel Mac rather than `macos-latest`, because GitHub runs short of arm64 ones: in
+          # December 2026, 38 of 167 jobs here never got one and were cancelled after 15 minutes
+          # with no step run. What these tests need is macOS, not its processor.
+          - os: macos-26-intel
             node: 22
     steps:
       - uses: actions/checkout@v7

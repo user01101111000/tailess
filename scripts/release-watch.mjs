@@ -9,8 +9,8 @@
  * `GITHUB_REPOSITORY=user01101111000/tailess`. `rerun` also wants RUN_ID and RUN_ATTEMPT.
  *
  * Why it exists. The Release workflow publishes only after the whole CI matrix passes, and
- * GitHub's macOS arm64 pool keeps failing to start `verify (macos-latest, 22)`: the job sits
- * queued for 15 minutes, runs no step, and is cancelled with "The job was not acquired by
+ * GitHub's macOS arm64 pool kept failing to start `verify (macos-latest, 22)`: the job sat
+ * queued for 15 minutes, ran no step, and was cancelled with "The job was not acquired by
  * Runner of type hosted even after multiple attempts". The run fails, `release` is skipped,
  * and nothing says so: 0.19.0 waited for someone to re-run it by hand. A gate that fails for
  * a real reason is as quiet. 0.18.0 sat unpublished for three days after a macOS test failed.
@@ -536,6 +536,23 @@ async function rerun(gh, env) {
     if (newest[0] !== undefined && newest[0].id !== id) {
       gh.log(
         `${label}: GitHub never started ${names}, but run #${newest[0].run_number} has replaced it on ${run.head_branch}.`,
+      );
+      gh.output("rerun", "false");
+      return 0;
+    }
+  }
+
+  // A closed pull request's run decides nothing any more, and after a merge its macOS job
+  // competes with the ones in `main`'s own runs. #152 was merged before its macOS job had
+  // started: the watch re-ran that twice more, and it got a runner while the release of 0.27.1
+  // was still waiting for one. The pull requests are asked, not the run, whose `pull_requests`
+  // is empty for a closed one and for a fork's open one alike.
+  if (run.event === "pull_request") {
+    const head = encodeURIComponent(`${run.head_repository.owner.login}:${run.head_branch}`);
+    const pulls = await gh.get(`/repos/${gh.repo}/pulls?state=open&head=${head}&per_page=1`);
+    if (pulls.length === 0) {
+      gh.log(
+        `${label}: GitHub never started ${names}, but its pull request from ${run.head_branch} is closed.`,
       );
       gh.output("rerun", "false");
       return 0;

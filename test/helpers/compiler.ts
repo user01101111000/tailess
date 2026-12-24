@@ -13,11 +13,6 @@ import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import ts from "typescript";
-import { vi } from "vitest";
-
-// A compile takes a second or two alone and several on a busy machine, so a file that asks
-// for them is not held to Vitest's five.
-vi.setConfig({ testTimeout: 30_000 });
 
 /** The `bin/tsc` of the TypeScript to ask instead of this repository's, if there is one. */
 export const otherCompiler = process.env.TAILESS_TSC || undefined;
@@ -39,15 +34,20 @@ export function atLeast(major: number, minor = 0): boolean {
  * `options` are spelled as in a tsconfig.json — `module: "esnext"`, not the API's enum —
  * because that is the one spelling both ways of asking can read. Whatever they have it emit
  * is written, as `tsc` would.
+ *
+ * Without a `lib` of their own, the browser's types are left out: the published declarations
+ * mention none, and reading them was 60% of a file's first compile. One of those took 14.6 s
+ * on a slow CI machine.
  */
 export async function diagnose(
   dir: string,
   files: readonly string[],
   options: Record<string, unknown>,
 ): Promise<string[]> {
+  const json = { lib: ["es2022"], ...options };
   return otherCompiler
-    ? await runCompiler(otherCompiler, dir, files, options)
-    : callCompiler(dir, files, options);
+    ? await runCompiler(otherCompiler, dir, files, json)
+    : callCompiler(dir, files, json);
 }
 
 function callCompiler(
@@ -60,10 +60,29 @@ function callCompiler(
   const program = ts.createProgram(
     files.map((file) => join(dir, file)),
     options,
+    hostWithLibrary(options),
   );
   const found = ts.getPreEmitDiagnostics(program).map((d) => flatten(d.messageText));
   if (!options.noEmit) program.emit();
   return found;
+}
+
+/**
+ * TypeScript's own library, parsed once for a file of tests rather than once per compile. It
+ * is most of what a compile reads, and none of the options asked for changes how it parses.
+ */
+const library = new Map<string, ts.SourceFile | undefined>();
+
+function hostWithLibrary(options: ts.CompilerOptions): ts.CompilerHost {
+  const host = ts.createCompilerHost(options);
+  const folder = `${host.getDefaultLibLocation?.()}/`;
+  const read = host.getSourceFile;
+  host.getSourceFile = (name, ...rest) => {
+    if (!name.startsWith(folder)) return read(name, ...rest);
+    if (!library.has(name)) library.set(name, read(name, ...rest));
+    return library.get(name);
+  };
+  return host;
 }
 
 function flatten(message: string | ts.DiagnosticMessageChain): string {

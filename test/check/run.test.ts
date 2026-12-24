@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1141,7 +1142,9 @@ describe("tailess emit", () => {
   });
 });
 
-describe("tailess emit --watch", () => {
+// The limit is past what one test's own waits add up to, so that a wait gives up first and
+// says what the file held. At Vitest's five seconds the test was cut off before it could.
+describe("tailess emit --watch", { timeout: 30_000 }, () => {
   // For a host with no PostCSS chain and no tailess plugin — Tailwind's own CLI, Bun,
   // Rspack's native CSS. Each rebuilds when a stylesheet the entry imports changes, and
   // nothing changed this one: a class written after `emit` ran had no rule until someone
@@ -1151,19 +1154,30 @@ describe("tailess emit --watch", () => {
   const target = () => join(dir, "tailess.css");
   const read = () => readFile(target(), "utf8").catch(() => "");
   const holds = async (cls: string) => (await read()).includes(cls);
+  /** What `emit` said went wrong: a refresh that fails is reported, and not tried again. */
+  let complaints: string[] = [];
 
-  /** Wait for `ready`, for up to five seconds: a watcher hears of a write in milliseconds. */
+  /**
+   * Wait for `ready`, for up to five seconds: a watcher hears of a write in milliseconds, so
+   * a change that is not in the file by then was missed. Timed by the clock, since a timer
+   * asked for 20 ms takes 30 on Windows.
+   */
   async function until(ready: () => Promise<boolean>): Promise<void> {
-    for (let i = 0; i < 250; i += 1) {
-      if (await ready()) return;
+    const deadline = Date.now() + 5000;
+    while (!(await ready())) {
+      if (Date.now() > deadline) {
+        const said = complaints.join("\n") || "nothing";
+        throw new Error(`timed out. emit complained of ${said}. The file holds:\n${await read()}`);
+      }
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    throw new Error(`timed out; the file holds: ${await read()}`);
   }
 
-  async function start(): Promise<void> {
-    vi.spyOn(console, "log").mockImplementation(() => {});
-    vi.spyOn(console, "error").mockImplementation(() => {});
+  async function start(log: (line: string) => void = () => {}): Promise<void> {
+    vi.spyOn(console, "log").mockImplementation((line) => log(String(line)));
+    vi.spyOn(console, "error").mockImplementation((...said) => {
+      complaints.push(said.map(String).join(" "));
+    });
     controller = new AbortController();
     running = run({ ...base(dir), command: "emit", out: target(), watch: true }, controller.signal);
     await until(async () => (await read()).includes("@source inline("));
@@ -1174,6 +1188,7 @@ describe("tailess emit --watch", () => {
     await running;
     controller = undefined;
     running = undefined;
+    complaints = [];
   });
 
   it("rewrites the file as classes come and go, and returns 0 once stopped", async () => {
@@ -1200,6 +1215,23 @@ describe("tailess emit --watch", () => {
     await mkdir(join(dir, "late", "deeper"), { recursive: true });
     await writeFile(join(dir, "late", "deeper", "c.tsx"), `ss({ xl: "gap-9" })`);
     await until(() => holds("xl:gap-9"));
+  });
+
+  it("picks up what was saved after the first write and before it was watching", async () => {
+    // No watch reports what came before it. A save there was too late for the first scan and
+    // too early for the watch, and its classes had no rule until the next save.
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4" })`);
+    let saved = false;
+    await start((line) => {
+      // Said once the file is written, with the watch still to start.
+      if (saved || !line.includes("written to")) return;
+      saved = true;
+      writeFileSync(join(dir, "b.tsx"), `ss({ lg: "gap-7" })`);
+      mkdirSync(join(dir, "late"));
+      writeFileSync(join(dir, "late", "c.tsx"), `ss({ xl: "gap-9" })`);
+    });
+    expect(saved).toBe(true);
+    await until(async () => (await holds("lg:gap-7")) && (await holds("xl:gap-9")));
   });
 
   it("runs until Ctrl+C when it was given no signal, as from the binary", async () => {
