@@ -466,7 +466,10 @@ function isFunction(blank: string): boolean {
   return wrapped ? isFunction(value.slice(1, -1)) : functionValue.test(value);
 }
 
-/** `piece` cut at its top-level commas, each cut trimmed and the empty ones left out. */
+/**
+ * `piece` cut at its top-level commas, each cut trimmed. A hole in a list is an empty one,
+ * and what stands after a last comma is none.
+ */
 function split(piece: Piece): Piece[] {
   const { blank } = piece;
   const out: Piece[] = [];
@@ -481,7 +484,7 @@ function split(piece: Piece): Piece[] {
     else if (c === "," && (nested === 0 || i === blank.length)) {
       const from = after(blank, start);
       const to = before(blank, i) + 1;
-      if (from < to) out.push(part(piece, from, to));
+      if (from < to || i < blank.length) out.push(part(piece, from, Math.max(from, to)));
       start = i + 1;
     }
   }
@@ -525,8 +528,14 @@ function propertyIn(piece: Piece): Property | undefined {
   return identifier.test(blank) ? { key: blank, value: piece, shorthand: true } : undefined;
 }
 
-/** The members taken of something, one after another. `null` is any of them. */
+/**
+ * The members taken of something, one after another: a key, or the place in a list, which is
+ * `"0"` for its first element. `null` is any of them.
+ */
 type Path = Array<string | null>;
+
+/** A key that is a place in a list. */
+const place = /^\d+$/;
 
 /** One entry of an object or a list, or one argument of a call. */
 interface Entry {
@@ -572,7 +581,8 @@ function pathFrom(piece: Piece, i: number): { path: Path; end: number } {
     const close = open + closing(blank.slice(open));
     if (close < open) return { path, end };
     const key = rawText(part(piece, open + 1, close)).trim();
-    path.push(/^(["'`])[^"'`$\\]*\1$/.test(key) ? key.slice(1, -1) : null);
+    if (/^(["'`])[^"'`$\\]*\1$/.test(key)) path.push(key.slice(1, -1));
+    else path.push(place.test(key) ? key : null);
     end = close + 1;
   }
 }
@@ -695,12 +705,12 @@ function takeFrom(held: Held, key: string | null): Taken {
   const out: Taken = { found: [], whole: true };
   // Set before it is filled: an object spread into itself adds nothing to it.
   taken.set(asked, out);
-  for (const { piece, spread, property } of entriesIn(held)) {
+  for (const { piece, spread, property } of list ? elementsAt(held, key) : entriesIn(held)) {
     if (spread) {
-      const { found, whole } = take(resolve(spread), key);
+      const { found, whole } = take(resolve(spread), list ? null : key);
       append(out.found, found);
       out.whole &&= whole;
-    } else if (list) append(out.found, resolve(piece));
+    } else if (list && piece.blank !== "") append(out.found, resolve(piece));
     else if (property === undefined) continue;
     else if (property.key === null && key !== null) out.whole = false;
     else if (key === null || property.key === key) {
@@ -710,6 +720,18 @@ function takeFrom(held: Held, key: string | null): Taken {
     }
   }
   return out;
+}
+
+/** What `key` can be of the list `held`: the element at its place, or any for `null`. */
+function elementsAt(held: Piece, key: string | null): Entry[] {
+  const all = entriesIn(held);
+  if (key === null) return all;
+  // `list.length` is none of them.
+  if (!place.test(key)) return [];
+  const at = Number(key);
+  // A spread moves what stands after it, by as much as nothing here says.
+  const spread = all.findIndex((entry) => entry.spread !== undefined);
+  return spread === -1 || at < spread ? all.slice(at, at + 1) : all.slice(spread);
 }
 
 /** Whether `held` is an object, or a list with one in it: what is put in a name's place. */
@@ -1423,7 +1445,8 @@ function readUse(source: Source, name: string, at: number, names: Names): void {
     // `const { box, card: big } = styles` takes a key of what is on the right. What
     // `...others` leaves out cannot be told, and a default is one more thing it can be.
     const { from, to, keyword, given, partial } = pattern;
-    const taken = key === undefined ? (open === "{" ? name : null) : key;
+    const own = open === "{" ? name : placeIn(source, k, at);
+    const taken = key === undefined ? own : key;
     for (const { value, path } of rest ? [] : given) {
       names.bindings.push({ from, to, value, path: [...path, taken], ...declared(keyword) });
     }
@@ -1481,7 +1504,8 @@ function readWrite(source: Source, name: string, at: number, names: Names): void
     names.bindings.push({ from, to, writes: [] });
     return;
   }
-  const keys = path.filter((key) => key !== null);
+  // Nor is `list[0] = box` an entry of an object: it is put in like `list[i] = box`.
+  const keys = path.filter((key) => key !== null && !place.test(key)) as string[];
   names.writes.push(keys.length === path.length ? { at, keys, value } : { at, keys: [] });
 }
 
@@ -1502,6 +1526,13 @@ function keyBefore(source: Source, i: number): string | null | undefined {
   if (start > end || !"{,".includes(blank[before(blank, start)] ?? " ")) return undefined;
   if (last === "]") return null;
   return quoted ? source.code.slice(start + 1, end) : blank.slice(start, end + 1);
+}
+
+/** The place in the list `k` of what stands at `at`, or `null` far into a long one. */
+function placeIn(source: Source, k: number, at: number): string | null {
+  const from = (bracketsOf(source).opens[k] as number) + 1;
+  // Bounded, since each row of a table is asked about as well, before it is known for one.
+  return at - from > 2000 ? null : String(split(pieceOf(source, from, at)).length);
 }
 
 /** What a pattern declares names for, and all it can take them from. */
@@ -1548,7 +1579,7 @@ function patternAround(source: Source, k: number): Pattern | undefined {
     }
     let key: string | null | undefined;
     if (around === "{") key = keyBefore(source, left);
-    else if (ch === "[" || ch === ",") key = null;
+    else if (ch === "[" || ch === ",") key = placeIn(source, outer, opens[inner] as number);
     if (key === undefined) return undefined;
     path = [key, ...path];
     inner = outer;

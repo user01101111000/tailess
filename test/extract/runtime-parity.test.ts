@@ -584,6 +584,8 @@ const hoistedCases: { body: string; env?: Record<string, unknown> }[] = [
   // In a later place of its list, in a block, and given by a later line or a default.
   { body: `const n = 1, { a: box } = { a: { md: "p-8" } }; return ss(box);` },
   { body: `if (true) { var box = { md: "p-8" }; } return ss(box);` },
+  { body: `const [, box] = [{ lg: "p-1" }, { md: "p-8" }]; return ss(box);` },
+  { body: `const list = [, { lg: "p-1" }, { md: "p-8" }]; return ss(list[2]);` },
   {
     body: `const f = (box) => { box = { ...box, md: "p-8" }; return ss(box); }; return f({ base: "p-1" });`,
   },

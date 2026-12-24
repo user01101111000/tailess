@@ -298,6 +298,41 @@ describe("a name that is not that map", () => {
     );
   });
 
+  it("is at another place of the list it is taken from", () => {
+    const look = `{ primary: "bg-blue-600" }`;
+    reads(
+      ["md:p-8"],
+      [
+        `const list = [{ md: "p-8" }, ${look}]; ss(list[0]);`,
+        `const list = [${look}, { md: "p-8" },]; ss(list[1]);`,
+        `const list = [, { md: "p-8" }, ${look}]; ss(list[1]);`,
+        `const list = [{ md: "p-8" }, ...more, ${look}]; ss(list[0]);`,
+        `const steps = { 0: { md: "p-8" }, 1: ${look} }; ss(steps[0]);`,
+        `const [box, look] = [{ md: "p-8" }, ${look}]; ss(box);`,
+        `const [, box] = [${look}, { md: "p-8" }]; ss(box);`,
+        `const [a = new Map<Key, string>(), box] = [${look}, { md: "p-8" }]; ss(box);`,
+        `const { list: [, { box }] } = { list: [{ box: ${look} }, { box: { md: "p-8" } }] }; ss(box);`,
+        `const f = ([box, look] = [{ md: "p-8" }, ${look}]) => ss(box);`,
+      ],
+    );
+    // Beside a function, as a state and what sets it are, the map is still all there is.
+    reads(
+      ["lg:md:p-8"],
+      [`const [box, setBox] = [{ md: "p-8" }, () => {}]; ss({ lg: { ...box } });`],
+    );
+    // Any of them, where nothing says which: a spread moves what stands after it.
+    reads(
+      ["lg:p-1", "md:p-8"],
+      [
+        `const list = [{ lg: "p-1" }, { md: "p-8" }]; ss(list[i]);`,
+        `const list = [...more, { lg: "p-1" }, { md: "p-8" }]; ss(list[0]);`,
+        `const more = [{ md: "p-8" }], list = [...more, { lg: "p-1" }]; ss(list[0]);`,
+      ],
+    );
+    // A line that fills a place in it makes no `0:md:p-8`.
+    reads([], [`const list = [{ base: "p-1" }]; list[0] = { md: "p-8" }; ss(list);`]);
+  });
+
   it("is a method's parameter, and not the argument of a call with a block below it", () => {
     reads(
       ["md:p-8"],
@@ -427,6 +462,7 @@ describe("a map in a variable, with a part the scanner cannot read", () => {
       `const box = { hover: "p-1" }; box[key] = "p-8"; ss({ md: box });`,
       `let box = { hover: "p-1" }; box = make(); ss({ md: box });`,
       `const list = [{ hover: "p-1" }]; list.push(more); ss({ md: list[0] });`,
+      `const list = [{ hover: "p-1" }]; list[0] = more; ss({ md: list[0] });`,
       `const f = ({ box = { hover: "p-1" } }) => ss({ md: box });`,
       `const styles = { get card() { return make(); }, box: {} }; ss({ md: styles.card });`,
       // The map in one branch used to vouch for the other.
