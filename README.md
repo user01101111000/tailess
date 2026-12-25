@@ -2023,6 +2023,10 @@ data("dir", next ? 1 : -1, "-translate-x-full")    // ✅ numbers too, and their
 aria("pressed", a === b, "bg-blue-50")             // ✅ an answer — =true or =false
 ```
 
+What another call in there hands on can still go unreported, with no CSS all the same: the
+`className` in `ss({ md: cn("p-4", className) })`, and the `size` in `on("hover", ss(size))`
+or in `ss({ md: match(tone, { a: "p-4", b: size }) })`.
+
 `data` was the quietest of these. For a value it cannot read, the scanner enumerates the
 presence form, `data-[state]:`, which the call builds only for `null` or `undefined` — so
 the check found that class styled and passed. An attribute that is merely present takes
