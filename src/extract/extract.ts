@@ -516,6 +516,22 @@ function emitValue(text: string, prefixes: string[], add: Add, follow: number): 
   }
 }
 
+/**
+ * Whether the scanner finds a class in `text`, a class value under a prefix. The report of
+ * values it cannot read asks this, so that it names none a class of which is listed.
+ */
+export function findsClass(text: string): boolean {
+  let found = false;
+  const add: Add = Object.assign(
+    (_prefix: string, tokens: string[]) => {
+      if (tokens.length > 0) found = true;
+    },
+    { ours: () => true, nested: true },
+  );
+  emitValue(text, ["md"], add, maxFollow);
+  return found;
+}
+
 /** Walk one bucket's value, which is either classes, a nested map, or both. */
 function enumerateValue(
   text: string,

@@ -1034,6 +1034,25 @@ export const h = ({ size = dense ? "p-1" : plain, tone }: Props) => ss(size, ton
     expect(output).toContain("found no runtime-built classes");
     expect(code).toBe(0);
   });
+
+  it("passes a class that is a key, in cn() and where responsive() takes its base", async () => {
+    // Each has its rule. Each was a value "the scanner cannot read", which fails --strict.
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { cn, responsive, ss } from "tailess";
+const look = { hidden: !open };
+const box = { md: cn({ hidden: !open }) };
+export const a = responsive(look, { md: "block" });
+export const b = responsive({ hidden: !open }, { md: "block" });
+export const c = ss(box);
+`,
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check({ strict: true });
+    expect(output).toContain("2 runtime-built classes checked");
+    expect(output).toContain("every one has CSS");
+    expect(code).toBe(0);
+  });
 });
 
 describe("stylesheets imported from packages", () => {

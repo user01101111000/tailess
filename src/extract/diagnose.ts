@@ -6,7 +6,7 @@ import {
   screenKeys,
   stateKeys,
 } from "../constants.js";
-import { staticValue, uncarriedClasses } from "./extract.js";
+import { findsClass, staticValue, uncarriedClasses } from "./extract.js";
 import { blankOf, readCalls, type Source, sourceOf } from "./names.js";
 import { recipeValues } from "./recipe.js";
 import {
@@ -244,11 +244,12 @@ function classList(part: string): boolean {
  * `fix` is the rewrite to offer, given the key: for the prefixing helpers it is nesting
  * the other way round; for a value of `responsive` or `match` it is wrapping it in `ss`.
  *
- * `prefixed` is false for `match`, the one of them that adds no prefix. There a key that
- * is also a plausible class name is the project's own class, which works when its CSS has
- * one: `{ active: isActive }` is Bootstrap's `.active`, `{ dark: true }` the class
- * Tailwind's class strategy for dark mode looks for. Only a class list for its value —
- * `{ hover: "underline" }` — shows the key was meant as a bucket.
+ * `prefixed` is false where no prefix is added: an option of `match`, and the first
+ * argument of `responsive`. There a key that is also a plausible class name is the
+ * project's own class, which works when its CSS has one: `{ active: isActive }` is
+ * Bootstrap's `.active`, `{ dark: true }` the class Tailwind's class strategy for dark
+ * mode looks for. Only a class list for its value — `{ hover: "underline" }` — shows the
+ * key was meant as a bucket.
  */
 function bucketMapAsDictionary(
   name: string,
@@ -360,7 +361,7 @@ function dynamicBuckets(
       if (under === undefined) continue;
       // A map is looked at above, bucket by bucket; in a list it is a clsx dictionary.
       const classes = operands(trimmed, true).filter((part) => !nested || !part.startsWith("{"));
-      const part = classes.map(unreadableClass).find((part) => part !== undefined);
+      const part = firstUnreadable(classes);
       if (part !== undefined) unreadable(key, trimmed, part);
     }
     // `parseObject` skips shorthand, and `{ base: "p-1", md }` is `md: md` — a variable
@@ -376,6 +377,9 @@ function dynamicBuckets(
 /** A call to a helper the scanner reads, which it enumerates where it stands. */
 const helperCall = new RegExp(`^(?:${helperNames.join("|")})\\s*\\(`);
 
+/** A call of `cn` or `clsx`, and the arguments it hands on. */
+const joinCall = /^(?:[\w$]+\s*\.\s*)*(?:cn|clsx)\s*\(([\s\S]*)\)$/;
+
 /**
  * The first part of a class value that the scanner cannot read, or `undefined`.
  *
@@ -384,6 +388,11 @@ const helperCall = new RegExp(`^(?:${helperNames.join("|")})\\s*\\(`);
  * is its own call, read where it stands. An object is a clsx dictionary, whose keys are
  * the classes, so each of them has to be there to read: `on("hover", { ...rest })` is as
  * certain a miss as `on("hover", rest)`.
+ *
+ * A key is a class without quotes, so a part with no string in it can still hold one:
+ * `cn({ hidden: !open })`. The scanner is asked whether it finds any, and then only what
+ * `cn` joins to it is left to ask. Reported for having no string, that call failed
+ * `check --strict` over a class with its rule.
  */
 function unreadableClass(value: string): string | undefined {
   for (const part of operands(value)) {
@@ -393,11 +402,17 @@ function unreadableClass(value: string): string | undefined {
       const entry = entriesOf(dictionary).find(unreadableKey);
       if (entry !== undefined) return entry;
     } else if (extractStrings(part).length === 0) {
-      if (!part.startsWith("{") && !helperCall.test(part) && !functionValue.test(part)) return part;
+      if (part.startsWith("{") || helperCall.test(part) || functionValue.test(part)) continue;
+      if (!findsClass(part)) return part;
+      const unread = firstUnreadable(splitArgs(joinCall.exec(part)?.[1] ?? ""));
+      if (unread !== undefined) return unread;
     }
   }
   return undefined;
 }
+
+const firstUnreadable = (values: string[]): string | undefined =>
+  values.map(unreadableClass).find((part) => part !== undefined);
 
 /** Whether a dictionary's entry brings in classes the scanner cannot read. */
 function unreadableKey(entry: string): boolean {
@@ -803,30 +818,43 @@ function checkArguments(call: RawCall, report: Report): void {
       return;
     }
 
-    case "ss":
-    case "responsive": {
-      // Every argument of these is (or contains) class values; the literals inside
+    case "ss": {
+      // Every argument of this is (or contains) class values; the literals inside
       // are what matter, and `extractStrings` reaches them wherever they sit.
-      // No `bucketMapAsDictionary` here: for these two an object argument really is a
-      // bucket map, which is the whole point of them — and is what makes it the one
-      // place a bucket the scanner cannot read is worth reporting.
+      // No `bucketMapAsDictionary` here: an object argument really is a bucket map,
+      // which is the whole point of `ss` — and is what makes it the one place a bucket
+      // the scanner cannot read is worth reporting.
       for (const arg of args) {
         deadClasses(arg, report);
-        dynamicBuckets(arg, report, name === "ss");
+        dynamicBuckets(arg, report);
       }
+      return;
+    }
+
+    case "responsive": {
+      for (const arg of args) deadClasses(arg, report);
+      // Only the second argument is a map of buckets. The first is a class value with no
+      // prefix, as an option of `match` is, so `responsive({ hidden: !open }, …)` holds a
+      // dictionary. Read as a map, it was reported for a "hidden" bucket nobody can read.
+      bucketMapAsDictionary(
+        name,
+        args[0],
+        report,
+        (key) => `Write it as a map for ss(): ss({ ${key}: "…" }).`,
+        false,
+      );
+      dynamicBuckets(args[1], report, false);
       // A breakpoint's value is a flat class value, not another map:
       // `responsive("p-2", { md: { hover: "p-4" } })` builds `md:hover`, which no
       // utility matches, so `check` skips it as junk and nothing else says a word.
-      if (name === "responsive") {
-        for (const map of objectLiterals(args[1] ?? "")) {
-          for (const { key, value } of parseObject(map)) {
-            bucketMapAsDictionary(
-              name,
-              value,
-              report,
-              (inner) => `Write the stack as a map: ss({ ${key}: { ${inner}: "…" } }).`,
-            );
-          }
+      for (const map of objectLiterals(args[1] ?? "")) {
+        for (const { key, value } of parseObject(map)) {
+          bucketMapAsDictionary(
+            name,
+            value,
+            report,
+            (inner) => `Write the stack as a map: ss({ ${key}: { ${inner}: "…" } }).`,
+          );
         }
       }
       return;

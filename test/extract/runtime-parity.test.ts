@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { diagnose } from "../../src/extract/diagnose.js";
 import { extractClasses } from "../../src/extract/extract.js";
 import {
   aria,
@@ -785,5 +786,31 @@ describe("what the runtime builds from helpers in one another, the scanner finds
     }
     warn.mockRestore();
     expect(missed).toEqual([]);
+  });
+
+  it("and reports none of them when the class is a key", () => {
+    // Listed, and reported all the same as a value nobody can read, since only a class in
+    // quotes counted: `check --strict` failed over an element with its rule. `match` is left
+    // out, because under a prefix a key without quotes in one of its options is not read.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const imports = `import { ${Object.keys(helpers).join(", ")} } from "tailess";\n`;
+    const wrong: string[] = [];
+    for (const outer of [
+      ...places,
+      ...places.map((place) => (inner: string) => place(`cn(${inner})`)),
+    ]) {
+      for (const middle of places) {
+        const src = outer(middle("cn({ underline: true })"));
+        if (src.includes("match(")) continue;
+        const candidates = new Set(extractClasses(src));
+        const emitted = evaluate(src, {}).split(/\s+/);
+        const lost = emitted.filter((cls) => cls.includes(":") && !candidates.has(cls));
+        // What `withPrefix("", …)` says is true, and about the prefix.
+        const said = diagnose(imports + src).filter((d) => d.kind !== "blank-prefix");
+        if (lost.length > 0 || said.length > 0) wrong.push(src);
+      }
+    }
+    warn.mockRestore();
+    expect(wrong).toEqual([]);
   });
 });

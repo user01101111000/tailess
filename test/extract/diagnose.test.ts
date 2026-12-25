@@ -621,6 +621,11 @@ describe("an ss map handed to a helper that takes a flat class value", () => {
     const [fromMatch] = diag(`match(size, { sm: { md: "p-4" }, lg: "p-8" })`);
     expect(fromMatch?.kind).toBe("bucket-as-dictionary");
     expect(fromMatch?.message).toContain("ss(");
+    // Its first argument is a class value too, and builds "base md" out of a map for ss().
+    const [fromFirst] = diag(`responsive({ base: "p-2", md: "p-4" })`);
+    expect(fromFirst?.kind).toBe("bucket-as-dictionary");
+    expect(fromFirst?.message).toContain('ss({ base: "…" })');
+    expect(kinds(`responsive({ md: size }, { lg: "p-4" })`)).toEqual(["bucket-as-dictionary"]);
     // A real clsx dictionary there is fine.
     expect(kinds(`responsive("p-2", { md: { hidden: !open } })`)).toEqual([]);
     expect(kinds(`match(size, { sm: { "p-2": dense }, lg: "p-8" })`)).toEqual([]);
@@ -636,6 +641,10 @@ describe("an ss map handed to a helper that takes a flat class value", () => {
     expect(kinds(`until("md", { hidden: !open })`)).toEqual([]);
     expect(kinds(`on("hover", { "sr-only": cond, underline: isActive })`)).toEqual([]);
     expect(kinds(`on("hover", { block: a, flex: b })`)).toEqual([]);
+    // Read as buckets, these were reported for a "hidden" one nobody can read.
+    expect(kinds(`responsive({ hidden: !open }, { md: "block" })`)).toEqual([]);
+    expect(kinds(`responsive(open ? { active } : size, { md: "block" })`)).toEqual([]);
+    expect(kinds(`const look = { hidden: !open };\nresponsive(look, { md: "block" })`)).toEqual([]);
   });
 
   it("says nothing about a class of the project's own in a match() option", () => {
@@ -772,6 +781,9 @@ describe("a bucket the scanner cannot read", () => {
     expect(kinds(`ss({ md: a ? "p-1" : b ? "p-2" : "p-3" })`)).toEqual([]);
     expect(kinds(`ss({ md: [cond && "p-4", "flex"] })`)).toEqual([]);
     expect(kinds(`ss({ md: [{ "p-4": open }, "flex"] })`)).toEqual([]);
+    expect(kinds(`ss({ md: cn({ hidden: !open }) })`)).toEqual([]);
+    expect(kinds(`ss({ md: cond ? cn({ hidden }, [{ flex: open }]) : "p-2" })`)).toEqual([]);
+    expect(kinds(`const box = { md: cn({ hidden: !open }) };\nss(box)`)).toEqual([]);
     expect(kinds(`ss({ md: (cond ? "p-4" : "p-2") })`)).toEqual([]);
     expect(kinds(`ss({ md: user?.admin ? "p-4" : "p-2" })`)).toEqual([]);
     expect(kinds(`ss({ md: { hover: "underline" } })`)).toEqual([]);
@@ -792,6 +804,12 @@ describe("a bucket the scanner cannot read", () => {
       // biome-ignore lint/suspicious/noTemplateCurlyInString: the placeholder is the fixture
       'ss({ md: [`text-${scale}`, "font-bold"] })',
       `ss({ md: ["p-4", button({ tone })] })`,
+      `ss({ md: cn({ hidden: !open }, className) })`,
+      `ss({ md: cn({ hidden: !open, ...rest }) })`,
+      `ss({ md: button({ hidden: !open }) })`,
+      `ss({ md: cn(nth(3, { hidden: !open }), className) })`,
+      `ss({ md: cn(ss(className)) })`,
+      `ss({ md: useMemo(() => cn({ hidden: !open }), [open]) })`,
       `ss({ base: "p-1", md })`,
       `ss({ md: { base: "p-1", hover } })`,
     ]) {
@@ -979,6 +997,10 @@ describe("an argument of a helper the scanner cannot read", () => {
       `on("hover", [{ "font-bold": open }, "underline"])`,
       `on("hover", match(tone, { a: "p-1", b: "p-2" }))`,
       `on("hover", cn("p-1", cond && "p-2"))`,
+      `on("hover", cn({ underline: open }))`,
+      `on("hover", cond && clsx([{ underline: open }], cond && { italic }))`,
+      `on("hover", cn(nth(3, { underline: open })))`,
+      `on("hover", cn(responsive({ underline: open }, { md: { italic } })))`,
       `on("hover", until("md", "p-2"))`,
       `on("hover", "p-2" as const)`,
       `on("hover", \`underline\`)`,
@@ -986,6 +1008,14 @@ describe("an argument of a helper the scanner cannot read", () => {
     ]) {
       expect(kinds(code), code).toEqual([]);
     }
+  });
+
+  it("reads a class that is a key through a namespace import too", () => {
+    const said = (call: string) =>
+      diagnose(`import * as t from "tailess";\n${call}`, "a.ts").map(({ kind }) => kind);
+    expect(said(`t.ss({ md: t.cn({ hidden: !open }) })`)).toEqual([]);
+    expect(said(`t.on("hover", t.nth(3, { underline: open }))`)).toEqual([]);
+    expect(said(`t.on("hover", t.ss(className))`)).toEqual(["dynamic-value"]);
   });
 
   it("says nothing about a call that builds nothing, or prefixes nothing", () => {

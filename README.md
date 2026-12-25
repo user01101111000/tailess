@@ -2054,11 +2054,11 @@ classes: `on("hover", { base: "underline", md: "font-bold" })` builds
 `"hover:base hover:md"`. The types cannot refuse it — a `clsx` dictionary is any object,
 so an `ss` map is one too — and the runtime is completely silent, so this check is what
 catches it. It reads the same mistake in a `responsive` breakpoint
-(`responsive("p-2", { md: { hover: "p-4" } })` builds `md:hover`) and in a `match`
-option. `match` adds no prefix, so there a key that is also a class name is taken for
-one of yours — `{ active: isActive }` for a `.active` your CSS defines, `{ dark: true }`
-for the class that dark mode's class strategy looks for — unless its value is a class
-list: `{ hover: "underline" }` meant a bucket.
+(`responsive("p-2", { md: { hover: "p-4" } })` builds `md:hover`), in its first argument
+and in a `match` option. Those last two add no prefix, so there a key that is also a class
+name is taken for one of yours — `{ active: isActive }` for a `.active` your CSS defines,
+`{ dark: true }` for the class that dark mode's class strategy looks for — unless its value
+is a class list: `{ hover: "underline" }` meant a bucket.
 
 ```ts
 ss({ md: on("hover", "underline") })      // ✅ this way round — "md:hover:underline"
