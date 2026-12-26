@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { clearCache, collect } from "../../src/extract/collect.js";
+import { builtByTailess, clearCache, collect } from "../../src/extract/collect.js";
 
 /**
  * The build-time checks for a project that reaches the helpers through a barrel of its own,
@@ -223,5 +223,137 @@ describe("staying quiet", () => {
     const { classes, prefixes } = await collect({ roots: [dir] });
     expect(prefixes).toEqual([]);
     expect(classes).toEqual(["md:tw:p-4"]);
+  });
+});
+
+/**
+ * The gate asks a second question, about a class it found no rule for: was it tailess that
+ * built it? The checks above say nothing unless they can pin the barrel down. Here saying
+ * nothing lets an unstyled class through, so a module that may well be a barrel is enough.
+ */
+describe("whose a class without a rule is, by the module its helper came from", () => {
+  /** The files where a call known to be tailess's builds `mdd:p-4`, among those that seem to. */
+  async function ours(tree: Record<string, string>, cls = "mdd:p-4"): Promise<string[]> {
+    await files(tree);
+    const scan = await collect({ roots: [dir], provenance: true });
+    expect(scan.classes).toContain(cls);
+    const built = await builtByTailess(scan, new Set([cls]));
+    return (built.get(cls) ?? []).map((file) => file.slice(dir.length + 1).replaceAll("\\", "/"));
+  }
+  const uses = (from: string) => `import { ss } from "${from}";\nss({ mdd: "p-4" });\n`;
+  const wrapper = "export const ss = (...args) => args;\n";
+  const manifest = (name: string, dependencies: object) => JSON.stringify({ name, dependencies });
+
+  it("takes an alias for a barrel when one of the modules that fit it is", async () => {
+    const tree = {
+      "web/lib/utils.ts": barrel,
+      "api/lib/utils.ts": wrapper,
+      "web/Card.tsx": uses("@/lib/utils"),
+    };
+    expect(await ours(tree)).toEqual(["web/Card.tsx"]);
+  });
+
+  it("does not when none of them is", async () => {
+    const tree = {
+      "lib/ui.ts": barrel,
+      "web/lib/utils.ts": wrapper,
+      "api/lib/utils.ts": wrapper,
+      "web/Card.tsx": uses("@/lib/utils"),
+    };
+    expect(await ours(tree)).toEqual([]);
+  });
+
+  it("takes a package for one when it depends on tailess, as a monorepo's own does", async () => {
+    // `@acme/ui/lib/utils` is `packages/ui/src/lib/utils.ts`, which no path says.
+    const tree = {
+      "packages/ui/src/lib/utils.ts": barrel,
+      "apps/web/node_modules/@acme/ui/package.json": manifest("@acme/ui", { tailess: "^0.27.0" }),
+      "apps/web/src/Card.tsx": uses("@acme/ui/lib/utils"),
+    };
+    expect(await ours(tree)).toEqual(["apps/web/src/Card.tsx"]);
+  });
+
+  it("takes it for one when its source is not in the scan", async () => {
+    const tree = {
+      "node_modules/@acme/ui/package.json": manifest("@acme/ui", { tailess: "^0.27.0" }),
+      "src/Card.tsx": uses("@acme/ui"),
+    };
+    expect(await ours(tree)).toEqual(["src/Card.tsx"]);
+  });
+
+  it("takes the package over a folder of the app's own that ends the same way", async () => {
+    const tree = {
+      "packages/ui/src/index.ts": barrel,
+      "apps/web/node_modules/@acme/ui/package.json": manifest("@acme/ui", { tailess: "^0.27.0" }),
+      "apps/web/src/components/ui/index.ts": "export const Button = () => null;\n",
+      "apps/web/src/Card.tsx": uses("@acme/ui"),
+    };
+    expect(await ours(tree)).toEqual(["apps/web/src/Card.tsx"]);
+  });
+
+  it("does not take another module of that package for one", async () => {
+    const tree = {
+      "packages/ui/src/lib/utils.ts": barrel,
+      "packages/ui/src/lib/dom.ts": wrapper,
+      "apps/web/node_modules/@acme/ui/package.json": manifest("@acme/ui", { tailess: "^0.27.0" }),
+      "apps/web/src/Card.tsx": uses("@acme/ui/lib/dom"),
+    };
+    expect(await ours(tree)).toEqual([]);
+  });
+
+  it("does not when it depends on something else, whatever the project's barrels hand on", async () => {
+    const tree = {
+      "lib/ui.ts": barrel,
+      "node_modules/simple-ss/package.json": manifest("simple-ss", { "tailess-like": "1.0.0" }),
+      "src/Card.tsx": uses("simple-ss"),
+    };
+    expect(await ours(tree)).toEqual([]);
+  });
+
+  it("takes a folder's index for one by the folder alone", async () => {
+    const tree = {
+      "ui/index.ts": barrel,
+      "ui/Card.tsx": uses("."),
+      "ui/parts/Row.tsx": uses(".."),
+      "ui/dom/index.ts": wrapper,
+      "ui/dom/Menu.tsx": uses("."),
+    };
+    expect(await ours(tree)).toEqual(["ui/Card.tsx", "ui/parts/Row.tsx"]);
+  });
+
+  it("takes an alias that fits nothing for the project's own barrel, if there is one", async () => {
+    // Nuxt's explicit spelling of an auto-import, and a `paths` entry of one segment.
+    const tree = { "utils/ui.ts": barrel, "a.ts": uses("#imports"), "b.ts": uses("@ui") };
+    expect(await ours(tree)).toEqual(["a.ts", "b.ts"]);
+    await rm(join(dir, "utils"), { recursive: true });
+    expect(await ours({})).toEqual([]);
+  });
+
+  it("does not take a barrel's name for a helper the barrel got elsewhere", async () => {
+    const tree = {
+      "lib/ui.ts": `export { on } from "tailess";\nexport { ss } from "./ss";\n`,
+      "lib/ss.ts": wrapper,
+      "Card.tsx": uses("./lib/ui"),
+      "Row.tsx": `import * as ui from "./lib/ui";\nui.ss({ mdd: "p-4" });\n`,
+    };
+    expect(await ours(tree)).toEqual([]);
+  });
+
+  it("does not take a file outside the scan for one, though the project uses tailess", async () => {
+    const tree = {
+      "package.json": manifest("app", { tailess: "^0.27.0" }),
+      "lib/ui.ts": barrel,
+      "Card.tsx": uses("../../elsewhere/ss"),
+    };
+    expect(await ours(tree)).toEqual([]);
+  });
+
+  it("reads a file with a byte order mark, and a class behind a Tailwind prefix", async () => {
+    const tree = {
+      "setup.ts": `import { configure } from "tailess";\nconfigure({ prefix: "tw" });\n`,
+      "Card.tsx": `\uFEFFimport { ss } from "tailess";\nss({ mdd: "tw:p-4" });\n`,
+      "theirs.ts": `crypto.ss({ mdd: "tw:p-4" });\n`,
+    };
+    expect(await ours(tree, "tw:mdd:p-4")).toEqual(["Card.tsx"]);
   });
 });

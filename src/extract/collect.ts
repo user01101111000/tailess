@@ -13,8 +13,10 @@ import {
   declaredKeys,
   diagnose,
   diagnosticsIn,
+  knownCalls,
   type Links,
   linksOf,
+  runningCode,
 } from "./diagnose.js";
 import { classesIn } from "./extract.js";
 import { type Source, sourceOf } from "./names.js";
@@ -569,6 +571,56 @@ function barrelFor(
 }
 
 /**
+ * Whether the module `specifier` names, written in `from`, may hand `name` on from tailess.
+ *
+ * {@link barrelFor} has to be certain, since on its word a file is checked as tailess's.
+ * This one is asked about a class that has no rule, where a wrong no lets it through. So an
+ * alias counts when any module that fits it is a barrel, and an installed package when it
+ * depends on tailess, as a monorepo's `@acme/ui` does — unless the module it names is in the
+ * scan, and is no barrel. An alias nothing fits — `#ui`, Nuxt's `#imports` — says only that
+ * it is in the project, where a barrel that hands the name on is the likely reading.
+ */
+function mayHandOn(
+  from: string,
+  specifier: string,
+  name: string,
+  barrels: ReadonlyMap<string, ReadonlySet<string>>,
+  modules: Modules,
+): boolean {
+  if (specifier === "tailess") return true;
+  const hands = (file: string): boolean => barrels.get(file)?.has(name) === true;
+  if (specifier.startsWith(".")) {
+    // `"."` and `".."` are a folder's index, as `"./"` is.
+    const barrel = barrelFor(from, specifier.replace(/^\.\.?$/, "$&/"), barrels, modules);
+    return barrel !== undefined && hands(barrel);
+  }
+  const installed = installedPackage(from, specifier);
+  if (installed?.usesTailess === false) return false;
+  const alias = installed?.name ?? specifier.replace(/\/.*$/, "");
+  const tail = specifier.slice(alias.length + 1);
+  const fits = tail === "" ? [] : modules.fitting(tail);
+  if (fits.length > 0) return fits.some(hands);
+  return installed !== undefined || [...barrels.keys()].some(hands);
+}
+
+/** The installed package `specifier` names, as seen from the file `from`, if it names one. */
+function installedPackage(
+  from: string,
+  specifier: string,
+): { name: string; usesTailess: boolean } | undefined {
+  const name = /^(?:@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? "";
+  for (let dir = dirname(from); ; dir = dirname(dir)) {
+    try {
+      const manifest = readFileSync(join(dir, "node_modules", name, "package.json"), "utf8");
+      return { name, usesTailess: /"tailess"\s*:/.test(manifest) };
+    } catch {
+      // Not installed here; perhaps further up.
+    }
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+/**
  * Every file of the project that hands on tailess's helpers, and which: the ones that
  * re-export from "tailess", then each that re-exports from one of those — an `index.ts`
  * over the barrel — until no file hands on anything new.
@@ -756,6 +808,15 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
   return scan;
 }
 
+/** Puts each of `prefixes` first in a class that has it, as the runtime does. */
+function leadWith(prefixes: Iterable<string>): (cls: string) => string {
+  return (cls) => {
+    let out = cls;
+    for (const prefix of prefixes) out = prefixFirst(out, prefix);
+    return out;
+  };
+}
+
 async function run(options: CollectOptions): Promise<CollectResult> {
   const extensions = normalizeExtensions(options.extensions);
   // The output names are position-sensitive, unless the project names one itself — then
@@ -798,11 +859,7 @@ async function run(options: CollectOptions): Promise<CollectResult> {
     if (!taken[index]?.names.has("configure")) return;
     for (const prefix of entry.prefixes.bare) prefixes.add(prefix);
   });
-  const lead = (cls: string): string => {
-    let out = cls;
-    for (const prefix of prefixes) out = prefixFirst(out, prefix);
-    return out;
-  };
+  const lead = leadWith(prefixes);
   const together = readTogether(files, perFile, modules);
   const checked = await Promise.all(
     perFile.map(async (entry, index) => {
@@ -859,4 +916,59 @@ async function run(options: CollectOptions): Promise<CollectResult> {
     ownMerge,
     ...(sources ? { sources } : {}),
   };
+}
+
+/**
+ * Which of `wanted` a call known to be tailess's builds, and in which files. `scan` is a
+ * scan with `provenance` that enumerated them.
+ *
+ * A scan reads any call with a helper's name, because a class nothing uses costs the
+ * stylesheet nothing. A class that fails the gate costs a project its build, and there it
+ * matters whose call it was: see {@link knownCalls}. The gate asks about the few classes in
+ * doubt, after the scan, so nothing is read or kept for it on the way.
+ */
+export async function builtByTailess(
+  scan: CollectResult,
+  wanted: ReadonlySet<string>,
+): Promise<Map<string, string[]>> {
+  const found = new Map<string, string[]>();
+  if (wanted.size === 0) return found;
+  const { files } = scan;
+  const entries = await Promise.all(files.map(scanFile));
+  const modules = modulesOf(files);
+  const barrels = barrelsOf(files, entries, modules);
+  const lead = leadWith(scan.prefixes);
+
+  // A class map can stand in a module the file imports it from, so what is asked about is
+  // read as the scan read it. Only the calls are told apart here, not the maps.
+  const sources = new Map<string, Source>();
+  const open = (file: string): Source => {
+    const known = sources.get(file);
+    if (known) return known;
+    let code = "";
+    try {
+      code = readFileSync(file, "utf8");
+    } catch {
+      // Deleted since the scan.
+    }
+    const source = sourceOf(runningCode(code, file), (specifier) => {
+      const named = moduleFor(file, specifier, modules);
+      return named === undefined ? undefined : open(named);
+    });
+    sources.set(file, source);
+    return source;
+  };
+
+  const suspects = new Set([...wanted].flatMap((cls) => scan.sources?.get(cls) ?? []));
+  for (const file of [...suspects].sort()) {
+    // The import patterns start at the beginning of a line, and a byte order mark is not it.
+    const code = (await readFile(file, "utf8").catch(() => "")).replace(/^\uFEFF/, "");
+    const known = knownCalls(code, file, (specifier, name) =>
+      mayHandOn(file, specifier, name, barrels, modules),
+    );
+    for (const cls of new Set(classesIn(open(file), known).map(lead))) {
+      if (wanted.has(cls)) found.set(cls, [...(found.get(cls) ?? []), file]);
+    }
+  }
+  return found;
 }

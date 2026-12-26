@@ -6,7 +6,7 @@ import {
   screenKeys,
   stateKeys,
 } from "../constants.js";
-import { findsClass, staticValue, uncarriedClasses } from "./extract.js";
+import { type Counts, findsClass, staticValue, uncarriedClasses } from "./extract.js";
 import { blankOf, readCalls, type Source, sourceOf } from "./names.js";
 import { recipeValues } from "./recipe.js";
 import {
@@ -1098,6 +1098,111 @@ function callableHere(masked: string): Set<string> | null {
 }
 
 /**
+ * Whether a call is tailess's own, by how the file came to its name — or `undefined` when
+ * nothing in the file can be. `through` is what it took from one of the project's barrels.
+ *
+ * A bare call is ours only under a name the file imported from tailess: Solid's `on`
+ * beside tailess's `ss` is a file that imports the package, and its
+ * `on(accessor, (c) => ({ open: c > 0 }))` was checked as a class map.
+ */
+function ownCalls(masked: string, through?: ReadonlySet<string>): Counts | undefined {
+  const receivers = callableHere(masked) ?? (through?.size ? new Set([""]) : null);
+  if (!receivers) return undefined;
+  const bare = importedNames(masked);
+  for (const name of through ?? []) bare.add(name);
+  return ({ name, receiver }) => (receiver === "" ? bare.has(name) : receivers.has(receiver));
+}
+
+/** `code` with what does not run blanked: a comment, or a README's code fence. */
+export function runningCode(code: string, file: string): string {
+  const inert = inertCode(code, file);
+  return code.replace(/[^\n]/g, (char, at: number) => (inert[at] === 1 ? " " : char));
+}
+
+/**
+ * The calls in a file that are tailess's as far as anyone can tell, for a gate that has
+ * found a class without a rule and has to know whose it is. `handsOn` says whether a module
+ * the file imports from may hand a helper on.
+ *
+ * Wider than what {@link diagnose} goes by, since a call left out here is a class the gate
+ * lets through. A barrel imported whole counts, and so does a name the file neither imports
+ * nor declares: that is what auto-import leaves in the source, Nuxt's or
+ * `unplugin-auto-import`'s, and a module cannot call a name it got from nowhere. Code a
+ * global reaches can: see {@link globalsReach}.
+ */
+export function knownCalls(
+  code: string,
+  file: string,
+  handsOn: (specifier: string, name: string) => boolean,
+): Counts {
+  const masked = maskLiterals(code);
+  const through = new Set<string>();
+  for (const [, list = "", from = ""] of masked.matchAll(importFrom)) {
+    for (const [had, gets] of specifiers(list)) {
+      if (had === gets && scannedHelpers.has(had) && handsOn(from, had)) through.add(had);
+    }
+  }
+  const whole = new Map<string, string>();
+  for (const [, name = "", from = ""] of masked.matchAll(importAllFrom)) whole.set(name, from);
+
+  const own = ownCalls(masked, through);
+  let unbound: Set<string> | undefined;
+  return (call) => {
+    if (own?.(call)) return true;
+    const { name, receiver } = call;
+    if (receiver !== "") {
+      const from = whole.get(receiver);
+      return from !== undefined && handsOn(from, name);
+    }
+    if (unbound === undefined) {
+      const blank = maskLiterals(code, true);
+      const names = globalsReach(code, blank, file) ? [] : helperNames;
+      unbound = new Set(names.filter((helper) => !binds(blank, helper)));
+    }
+    return unbound.has(name);
+  };
+}
+
+/**
+ * Whether a bare name in the file may be anybody's: in a page's inline handler or an example
+ * in prose, in a bundle, whose names a minifier gave out, and in a script that is no module,
+ * which calls the functions of the script before it. `blank` is `code` with its strings and
+ * comments blanked.
+ */
+function globalsReach(code: string, blank: string, file: string): boolean {
+  if (proseFile.test(file) || bundled(code)) return true;
+  return /\.js$/i.test(file) && !/(?:^|[;}])[ \t]*(?:import|export)\b/m.test(blank);
+}
+
+/**
+ * Whether a file gives `name` a meaning of its own: an import, a declaration, a parameter,
+ * a method or a property that a template can call. `blank` has its strings and comments
+ * blanked.
+ *
+ * Read by its shape rather than its scope, and on the loose side: `[ss, on]` counts as
+ * well. A name wrongly taken for the file's own costs the gate a misspelled variant, and
+ * one wrongly taken for tailess's fails a build over code that works. Prose is not code,
+ * though, and a template is full of it: the `on` of "turn it on now" gives nothing a
+ * meaning.
+ */
+function binds(blank: string, name: string): boolean {
+  return new RegExp(
+    [
+      // `function on(`, `const on =`, `import on from`, `{ listen as on }`
+      `\\b(?:function(?:\\s*\\*\\s*|\\s+)|(?:const|let|var|import|as)\\s+)${name}(?![\\w$])`,
+      // `on => …`
+      `(?<![\\w$.])${name}\\s*=>`,
+      // One of a list or an object's own: `{ on }`, `(el, on = noop)`, `[on]`, `on: fn`. Not
+      // `<g on="…">` or `on={…}`, an attribute.
+      `(?:[{[(,;:]|\\.\\.\\.)\\s*${name}\\s*(?:[,;:?)}\\]]|=(?![=>]|\\s*["'\`{]))`,
+      // `on(event, fn) { … }`, with a return type or without
+      `(?:[{},;]\\s*|^[ \\t]*)(?:async\\s+)?${name}\\s*\\([^()]*(?:\\([^()]*\\)[^()]*)*\\)\\s*(?::[^(){};]*)?\\{`,
+    ].join("|"),
+    "m",
+  ).test(blank);
+}
+
+/**
  * What one file says about passing tailess along: what it re-exports from the package, what
  * it re-exports from another file, and which helpers it imports from where.
  *
@@ -1125,6 +1230,9 @@ const passable = new Set<string>([...helperNames, "match", "configure"]);
 /** `import { a, b as c } from "x"`: the list, and where from. */
 const importFrom =
   /(?:^|;)[ \t]*import\s+(?!type\b)(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^}]*)\}\s*from\s*["']([^"']+)["']/gm;
+/** `import * as ui from "x"`: the name, and where from. */
+const importAllFrom =
+  /(?:^|;)[ \t]*import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s*from\s*["']([^"']+)["']/gm;
 /** `export { a, b as c } from "x"`. */
 const exportFrom = /(?:^|;)[ \t]*export\s+(?!type\b)\{([^}]*)\}\s*from\s*["']([^"']+)["']/gm;
 /** `export * from "x"`, and not `export * as ns from "x"`, which hands on a namespace. */
@@ -1536,22 +1644,15 @@ export function diagnosticsIn(
     renamedImports(masked, blankOf(source), report);
   }
 
-  const receivers = callableHere(masked) ?? (viaBarrel ? new Set([""]) : null);
-  if (receivers) {
-    // A bare call is ours only under a name the file imported from tailess: Solid's `on`
-    // beside tailess's `ss` is a file that imports the package, and its
-    // `on(accessor, (c) => ({ open: c > 0 }))` was checked as a class map.
-    const bare = importedNames(masked);
-    for (const name of through ?? []) bare.add(name);
+  const own = ownCalls(masked, through);
+  if (own) {
     // Nor a call that does not run: in a comment, or in a README's code fence.
     const inert = inertCode(code, file);
+    const counts: Counts = (call) => (call.at === undefined || inert[call.at] !== 1) && own(call);
     for (const call of [...readCalls(source), ...scanMatchCalls(code)]) {
-      if (call.at !== undefined && inert[call.at] === 1) continue;
-      if (call.receiver === "" ? bare.has(call.name) : receivers.has(call.receiver)) {
-        check(call, report);
-      }
+      if (counts(call)) check(call, report);
     }
-    for (const cls of uncarriedClasses(source)) {
+    for (const cls of uncarriedClasses(source, counts)) {
       // `nth("3n{1}", …)` is already named, by the helper that took the value — which the
       // class may spell with `_` for a space: `supports('(content: "it\'s")', …)` builds
       // `supports-[(content:_"it's")]:…`.

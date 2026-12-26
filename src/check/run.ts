@@ -23,6 +23,7 @@ import { writeAtomically } from "../integration/sidecar.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 import { hasRule } from "../internal/selector.js";
 import { type Built, readBuilt } from "./dist.js";
+import { buildsAny, type Compiled, ownBroken } from "./foreign.js";
 import { type DroppedList, droppedLists } from "./imports.js";
 import { type Command, commands, jsonResult } from "./result.js";
 import {
@@ -972,7 +973,7 @@ async function runCheck(options: Options): Promise<number> {
     ...scanOptions(options, roots),
     provenance: true,
   });
-  const { classes, files, sources } = scanned;
+  const { classes, files } = scanned;
   // The checks both plugins run over the stylesheet itself — a `@theme` that removes a
   // breakpoint, a `@custom-variant` — which a build under `diagnostics: "error"` fails
   // on. `--strict` is documented as the one gate covering both, and never ran them.
@@ -1027,14 +1028,16 @@ async function runCheck(options: Options): Promise<number> {
   // compiler to be found missing.
   reportDiagnostics(diagnostics, options.cwd, quiet ? "off" : "warn");
 
-  if (classes.length === 0) {
+  // Said once more after compiling, when all that was found proves to be another library's.
+  const nothingToCheck = (): number => {
     say(
       `[tailess] scanned ${files.length} file${files.length === 1 ? "" : "s"} and found ` +
         "no runtime-built classes — nothing to check.",
     );
     const failed = options.strict && failing > 0;
     return finish(failed ? 1 : 0, { checked: 0, files: files.length, diagnostics: asJson });
-  }
+  };
+  if (!(await buildsAny(scanned))) return nothingToCheck();
 
   // What the build wrote answers this for certain, either way: a guess from the config
   // would only fail a build whose output already proves the plugin ran.
@@ -1113,12 +1116,13 @@ async function runCheck(options: Options): Promise<number> {
   // A class only has to work in *one* stylesheet — a project can have several, and a
   // component is styled by whichever one its page loads. So a class is broken only if
   // no entry has its rule — and only an entry that generates utilities at all has a say.
-  const sheets: CompiledSheet[] = [];
+  const sheets: Array<CompiledSheet & Compiled> = [];
   const silent: string[] = [];
   // Compiling runs the project's `@plugin`s in this process, and some print — daisyUI's
   // banner goes through console.log. Under --json stdout is the one JSON object, so
   // anything they say goes to stderr for as long as they run.
-  await (quiet ? toStderr : (task: () => Promise<void>) => task())(async () => {
+  const guarded = quiet ? toStderr : <T>(task: () => Promise<T>): Promise<T> => task();
+  await guarded(async () => {
     for (const entry of entries) {
       const source = await readFile(entry, "utf8");
       const compiler = await compile(source, { base: dirname(entry), loadModule, loadStylesheet });
@@ -1129,7 +1133,7 @@ async function runCheck(options: Options): Promise<number> {
       const bare = compiler.build(utilities);
       const css = compiler.build([...probe, ...sentinels]);
       const prefix = ["", ...prefixes].find((p) => hasRule(css, sentinel(p)));
-      if (prefix !== undefined) sheets.push({ css, utilities: bare, baseline, prefix });
+      if (prefix !== undefined) sheets.push({ css, utilities: bare, baseline, prefix, compiler });
       else silent.push(entry);
     }
   });
@@ -1143,7 +1147,11 @@ async function runCheck(options: Options): Promise<number> {
     );
     return finish(2, { error: "no-utilities", stylesheets: shown(silent, options.cwd) });
   }
-  const { broken, styled } = judgeAcross(classes, sheets);
+  const { broken: unstyled, styled } = judgeAcross(classes, sheets);
+  const { broken, sources } = await guarded(() => ownBroken(unstyled, scanned, prefixes, sheets));
+  // What another library's call only seemed to build is not a class that was checked.
+  const checked = classes.length - (unstyled.length - broken.length);
+  if (checked === 0) return nothingToCheck();
   // Every class that compiles here, and has no rule in what the build wrote.
   const missing = built === undefined ? [] : styled.filter((cls) => !built.has(cls));
   const distShown = dist === undefined ? "" : posix(relative(options.cwd, dist) || dist);
@@ -1151,11 +1159,11 @@ async function runCheck(options: Options): Promise<number> {
   const brokenJson = broken.map((b) => ({
     class: b.candidate,
     utility: b.utility,
-    files: shown(sources?.get(b.candidate), options.cwd),
+    files: shown(sources.get(b.candidate), options.cwd),
     ...(b.prefix ? { prefix: b.prefix } : {}),
   }));
   const summary = {
-    checked: classes.length,
+    checked,
     files: files.length,
     stylesheets: shown(entries, options.cwd),
     broken: brokenJson,
@@ -1171,7 +1179,7 @@ async function runCheck(options: Options): Promise<number> {
           built: shown(built.files, options.cwd),
           missing: missing.map((cls) => ({
             class: cls,
-            files: shown(sources?.get(cls), options.cwd),
+            files: shown(sources.get(cls), options.cwd),
           })),
         }
       : {}),
@@ -1180,7 +1188,7 @@ async function runCheck(options: Options): Promise<number> {
   if (broken.length === 0 && missing.length === 0) {
     const against = built ? ` and the CSS your build wrote to ${distShown}` : "";
     say(
-      `[tailess] ${classes.length} runtime-built classes checked against ` +
+      `[tailess] ${checked} runtime-built classes checked against ` +
         `${entries.length} stylesheet${entries.length === 1 ? "" : "s"}${against} — every one ` +
         "has CSS.",
     );
@@ -1194,7 +1202,7 @@ async function runCheck(options: Options): Promise<number> {
     return finish(0, summary);
   }
 
-  if (broken.length > 0) reportBroken(broken, classes.length, options, sources, complain);
+  if (broken.length > 0) reportBroken(broken, checked, options, sources, complain);
   if (missing.length > 0) {
     if (broken.length > 0) complain("");
     complain(
@@ -1203,7 +1211,7 @@ async function runCheck(options: Options): Promise<number> {
     );
     const listed = options.max > 0 ? missing.slice(0, options.max) : missing;
     for (const cls of listed) {
-      const where = shown(sources?.get(cls), options.cwd);
+      const where = shown(sources.get(cls), options.cwd);
       complain(where.length ? `  ${cls}\n    ${where.join(", ")}` : `  ${cls}`);
     }
     if (listed.length < missing.length) {
@@ -1224,7 +1232,7 @@ function reportBroken(
   broken: readonly BrokenClass[],
   total: number,
   options: Options,
-  sources: Map<string, string[]> | undefined,
+  sources: ReadonlyMap<string, string[]>,
   complain: (message: string) => void,
 ): void {
   complain(
@@ -1235,7 +1243,7 @@ function reportBroken(
   // whole project, and truncating it is what sends the reader to grep instead.
   const listed = options.max > 0 ? broken.slice(0, options.max) : broken;
   for (const { candidate, utility, prefix } of listed) {
-    const where = shown(sources?.get(candidate), options.cwd);
+    const where = shown(sources.get(candidate), options.cwd);
     complain(
       `  ${candidate}\n` +
         (where.length ? `    ${where.join(", ")}\n` : "") +

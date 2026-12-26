@@ -1,0 +1,147 @@
+import {
+  containerKeys,
+  maxContainerKeys,
+  maxScreenKeys,
+  screenKeys,
+  stateKeys,
+} from "../constants.js";
+import { builtByTailess, type CollectResult } from "../extract/collect.js";
+import { hasRule } from "../internal/selector.js";
+import { type BrokenClass, splitCandidate, utilitySentinel } from "./verify.js";
+
+/**
+ * Leaving out of the gate's answer the classes tailess never built.
+ *
+ * The scanner finds calls by name, so another library's `client.variants({ visibility:
+ * "visible" })` yields `visibility:visible`. Handed to Tailwind, that is one candidate too
+ * many and costs nothing. Judged, it looks exactly like a class that lost its rule —
+ * `visible` resolves on its own, `visibility:visible` does not — and the gate failed code
+ * that works and has nothing to do with tailess.
+ *
+ * Whose call it was cannot always be told: `ui.ss(…)`, through a wrapper of the project's,
+ * reads like `crypto.ss(…)`. So a class counts when a call known to be tailess's builds
+ * it, whatever its variant. From any other call it counts when its variant can only be one:
+ * a size, a key the project declares, a `group-hover`. `md:p-4` without a rule is a failure
+ * wherever it came from, and `mdd:p-4` one where the call is known.
+ */
+
+/** A stylesheet's compiler once the check is done with it, and the prefix it answers to. */
+export interface Compiled {
+  compiler: { build(candidates: string[]): string };
+  prefix: string;
+}
+
+const sizes = new Set<string>([
+  ...screenKeys,
+  ...maxScreenKeys,
+  ...containerKeys,
+  ...maxContainerKeys,
+]);
+const states = new Set<string>(stateKeys);
+
+/**
+ * A variant that takes whatever text it is given, so that being one says nothing:
+ * `supports-[display]` from `CSS.supports("display", "grid")`, `has-[tab]` from
+ * `params.has("tab", "table")`.
+ */
+const takesAnything = /\[|^(?:(?:group|peer|has|in|not)-)*(?:aria|data|nth|supports)-/;
+
+/**
+ * A variant whose name other libraries use too: `open` and `focus` are events, `*` is any
+ * of them. The name is the word the call was given. In `group-open/users`, from
+ * `api.group("users", "open", "table")`, that is `open`, while a `group-open` with no label
+ * is a key somebody wrote out.
+ */
+const everyday = /^(?:(?:group|peer)-(?=[a-z]+\/))?(?:[a-z]+|\*+)(?:\/.*)?$/;
+
+/** The segments of a class's variant: `dark` and `md` in `dark:md:p-4`. */
+export function variantsOf(candidate: string): string[] {
+  const out: string[] = [];
+  let split = splitCandidate(candidate);
+  while (split !== null) {
+    const { prefix } = split;
+    split = splitCandidate(prefix);
+    out.unshift(split === null ? prefix : split.utility);
+  }
+  return out;
+}
+
+/**
+ * Whether a segment can only be a variant, may be one, or is none that anybody knows.
+ * `keys` are the ones the project declares, and `compiled` those its CSS turned out to have.
+ */
+function reading(
+  segment: string,
+  keys: ReadonlySet<string>,
+  compiled: ReadonlySet<string>,
+): "variant" | "either" | "unknown" {
+  if (takesAnything.test(segment)) return "either";
+  const key = segment.replace(/\/.*$/, "");
+  if (sizes.has(key) || keys.has(key) || keys.has(key.replace(/^max-/, ""))) return "variant";
+  if (!states.has(key) && !compiled.has(segment)) return "unknown";
+  return everyday.test(segment) ? "either" : "variant";
+}
+
+/** Which of `variants` the CSS has, each asked for on a utility every stylesheet has. */
+function compiledVariants(variants: string[], sheets: readonly Compiled[]): Set<string> {
+  const found = new Set<string>();
+  for (const { compiler, prefix } of sheets) {
+    const asked = (variant: string): string =>
+      `${prefix === "" ? "" : `${prefix}:`}${variant}:${utilitySentinel}`;
+    const css = compiler.build(variants.map(asked));
+    for (const variant of variants) if (hasRule(css, asked(variant))) found.add(variant);
+  }
+  return found;
+}
+
+/**
+ * Whether tailess builds any class of the scan. In a project that takes only `cn` from it,
+ * `socket.on("open", "hidden")` can be all the scanner finds, and that is no reason to ask
+ * for the plugin or for a `configure({ prefix })`.
+ *
+ * Asked before anything is compiled, so a variant nobody knows may still be the CSS's own,
+ * and one segment that can only be a variant is enough.
+ */
+export async function buildsAny(scan: CollectResult): Promise<boolean> {
+  const keys = new Set(scan.keys);
+  const none = new Set<string>();
+  const meant = (cls: string): boolean =>
+    variantsOf(cls).some((segment) => reading(segment, keys, none) === "variant");
+  return scan.classes.some(meant) || (await builtByTailess(scan, new Set(scan.classes))).size > 0;
+}
+
+/**
+ * The classes of `broken` that are tailess's to answer for, and where each class of the
+ * scan is built. One whose variant leaves it open is placed only in the files where a call
+ * known to be tailess's builds it.
+ *
+ * A variant leaves it open when a segment is unknown, and also when none of them can only
+ * be a variant. Behind `prefix(tw)` a class that is all `open` or `has-[tab]` has no rule
+ * because it lacks the `tw:`, as another library's would.
+ */
+export async function ownBroken(
+  broken: readonly BrokenClass[],
+  scan: CollectResult,
+  prefixes: readonly string[],
+  sheets: readonly Compiled[],
+): Promise<{ broken: readonly BrokenClass[]; sources: ReadonlyMap<string, string[]> }> {
+  const variants = new Map(
+    broken.map(({ candidate }) => [
+      candidate,
+      variantsOf(candidate).filter((segment) => !prefixes.includes(segment)),
+    ]),
+  );
+  const compiled = compiledVariants([...new Set([...variants.values()].flat())], sheets);
+  const keys = new Set(scan.keys);
+  const doubtful = new Set<string>();
+  for (const [candidate, segments] of variants) {
+    const read = segments.map((segment) => reading(segment, keys, compiled));
+    if (read.includes("unknown") || !read.includes("variant")) doubtful.add(candidate);
+  }
+
+  const ours = await builtByTailess(scan, doubtful);
+  return {
+    broken: broken.filter(({ candidate }) => !doubtful.has(candidate) || ours.has(candidate)),
+    sources: new Map([...(scan.sources ?? []), ...ours]),
+  };
+}

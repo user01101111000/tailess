@@ -2252,6 +2252,21 @@ count, such as shadcn/ui's `.dark { … }`. Neither does a class that only appea
 another rule's selector, as `.open` does in `group-[.open]:`. Tailwind never puts a
 variant on a hand-written class, so `md:dark` having no rule tells you nothing.
 
+It also asks whose class it is. The scanner goes by a call's name, and other libraries
+have a `variants`, a `group` and an `on` as well. It reads
+`client.variants({ visibility: "visible" })` as the class `visibility:visible`, which has
+no rule because nobody meant one. So a class with no rule fails the check in two cases:
+
+- A call of tailess's builds it: the file takes the helper from `"tailess"`, from one of
+  your [barrels](#build-time-checks) or from a package that depends on tailess, or uses it
+  with no import at all, which is how auto-import leaves it.
+- Its variant can only be a variant: a breakpoint, a container size, a key you declared, a
+  state like `group-hover`. A `md:p-4` with no rule fails whoever built it.
+
+That leaves one gap. Through a wrapper of your own, `ui.ss({ mdd: "p-4" })` looks like
+someone else's `ss`, and the misspelled `mdd` passes. TypeScript refuses it if the wrapper
+keeps tailess's types, and in development the console names it when it renders.
+
 It uses your Tailwind, resolved from your tree, and loads your `@plugin`s and `@config`
 the way Tailwind itself does — so a variant or utility that only exists because of a
 plugin counts as generated rather than missing.

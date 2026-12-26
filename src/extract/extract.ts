@@ -252,7 +252,8 @@ const nthVariants: Record<string, string> = {
  * `ours` says whether a call reached through `receiver` — `t` in `t.on(…)` — is known to
  * be the package's own, because the file bound the whole package to that name. It rides
  * on the sink because every call the walk follows may need it, and the sink is the one
- * thing each step already hands on.
+ * thing each step already hands on. `counts` rides there for the same reason: it says
+ * which calls to read at all, a nested one as much as the one around it.
  *
  * So does `nested`: the call stands in another one's classes, whose prefix goes in front of
  * all that is recorded here. An empty prefix is then no reason to pass anything over.
@@ -260,8 +261,14 @@ const nthVariants: Record<string, string> = {
 interface Add {
   (prefix: string, tokens: string[]): void;
   ours: (receiver: string) => boolean;
+  counts: Counts;
   nested: boolean;
 }
+
+/** Whether to read a call, for a caller that wants only some of a file's. */
+export type Counts = (call: RawCall) => boolean;
+
+const everyCall: Counts = () => true;
 
 /**
  * Whether `receiver` is a name `code` binds the whole package to. The file is masked and
@@ -396,8 +403,12 @@ export function extractClasses(code: string): string[] {
   return classesIn(sourceOf(code));
 }
 
-/** {@link extractClasses}, for a file that may be read together with what it imports. */
-export function classesIn(source: Source): string[] {
+/**
+ * {@link extractClasses}, for a file that may be read together with what it imports, and
+ * reading only the calls `counts` accepts: what those alone build, so a class stacked by a
+ * nested call takes both of them.
+ */
+export function classesIn(source: Source, counts: Counts = everyCall): string[] {
   const found = new Set<string>();
 
   const add: Add = Object.assign(
@@ -408,7 +419,7 @@ export function classesIn(source: Source): string[] {
         if (isSafeCandidate(candidate)) found.add(candidate);
       }
     },
-    { ours: boundTo(source.code), nested: false },
+    { ours: boundTo(source.code), counts, nested: false },
   );
 
   for (const call of readCalls(source)) enumerate(call, add);
@@ -430,8 +441,12 @@ export function classesIn(source: Source): string[] {
  * place those characters belong in a class, so a stray `"{"` in a handler is not one. The
  * prefix counts as much as the token — `withPrefix("has-[.my\_class]", "p-2")` is dropped
  * for its backslash all the same.
+ *
+ * Only in the calls `counts` accepts. This one is reported to a person, where
+ * {@link extractClasses} hands Tailwind a list, so it cannot be as loose: next to an import
+ * of tailess, `i18n.has("greeting", "{name}")` was said to build `has-[greeting]:{name}`.
  */
-export function uncarriedClasses(source: Source): string[] {
+export function uncarriedClasses(source: Source, counts: Counts): string[] {
   const found = new Set<string>();
   const add: Add = Object.assign(
     (prefix: string, tokens: string[]) => {
@@ -444,7 +459,7 @@ export function uncarriedClasses(source: Source): string[] {
         if (/[{}\\]/.test(cls) || (bothQuotes(cls) && !/\s/.test(cls))) found.add(cls);
       }
     },
-    { ours: boundTo(source.code), nested: false },
+    { ours: boundTo(source.code), counts, nested: false },
   );
   for (const call of readCalls(source)) enumerate(call, add);
   return [...found].sort();
@@ -494,7 +509,7 @@ function followCalls(
 ): void {
   const stacked: Add = Object.assign(
     (inner: string, tokens: string[]) => add(under(prefix, inner), tokens),
-    { ours: add.ours, nested: true },
+    { ours: add.ours, counts: add.counts, nested: true },
   );
   for (const call of calls) enumerate(call, stacked, depth, follow - 1);
 }
@@ -526,7 +541,7 @@ export function findsClass(text: string): boolean {
     (_prefix: string, tokens: string[]) => {
       if (tokens.length > 0) found = true;
     },
-    { ours: () => true, nested: true },
+    { ours: () => true, counts: everyCall, nested: true },
   );
   emitValue(text, ["md"], add, maxFollow);
   return found;
@@ -569,6 +584,7 @@ function enumerateArgument(text: string, depth: number, add: Add, follow: number
 }
 
 function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void {
+  if (!add.counts(call)) return;
   const { name, args } = call;
 
   switch (name) {

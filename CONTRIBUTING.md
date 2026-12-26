@@ -41,7 +41,8 @@ src/
   integration/  # inject.ts writes the @source inline(…) prelude, theme.ts reads
                 # @theme / @custom-variant, entry.ts finds the Tailwind entry,
                 # sidecar.ts and report.ts serve the plugins
-  check/        # the `tailess` binary: run.ts drives it, verify.ts is the comparison
+  check/        # the `tailess` binary: run.ts drives it, verify.ts is the comparison,
+                # foreign.ts tells another library's classes from tailess's
   internal/     # shared, not exported — escaping, lookup, env, selector
   vite/         # the Vite plugin
   postcss/      # the PostCSS plugin
