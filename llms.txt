@@ -128,6 +128,11 @@ never ran, or ran after Tailwind compiled. On Rsbuild, `pluginTailwindcss()` doe
 latter — it compiles Tailwind before PostCSS — so remove it and let
 `"tailess/postcss"` then `"@tailwindcss/postcss"` in `postcss.config` compile instead.
 
+Tailwind's CLI and Bun cannot run the plugin. For them, run
+`tailess emit --content src --out src/tailess.css` in the script that builds the CSS, ahead
+of Tailwind, and `@import` that file in the entry.
+`check --strict` fails on a class the file lacks when no script writes it again.
+
 The build plugin reports twelve things it can prove wrong from the source. Of the shapes
 above it reports the renamed import, and the variable, the interpolated template, the `+`
 and the computed prefix wherever they build a class — in an `ss` bucket or in any helper's

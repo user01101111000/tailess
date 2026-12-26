@@ -51,7 +51,7 @@ export const resolveWithNode: ImportResolver = async (specifier, importer) => {
 };
 
 /** `https://…`, `data:…`, `//cdn…`: nothing on disk to follow. */
-const remote = /^(?:[a-z][a-z\d+.-]*:|\/\/)/i;
+export const remote = /^(?:[a-z][a-z\d+.-]*:|\/\/)/i;
 
 const tailwindSpecifier = /(?:^|[/\\])tailwindcss(?:$|[/\\])|^tailwindcss/;
 // An at-rule's *name* is ASCII case-insensitive in CSS, so `@Import` is the same
