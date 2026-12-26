@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { extractClasses } from "../../src/extract/extract.js";
+import { classesIn, extractClasses, isOwnKey } from "../../src/extract/extract.js";
+import { sourceOf } from "../../src/extract/names.js";
 
 describe("extractClasses", () => {
   it("prefixes ss() buckets with their key and skips base", () => {
@@ -695,7 +696,8 @@ describe("extractClasses, nested ss() buckets", () => {
 
   it("reads a call with types on it as the same call without them", () => {
     // Its paren was taken for one that only groups, and the options for a map: `md:a:p-1`
-    // was listed, has no rule, and `check` failed code that works.
+    // has no rule, and `check` failed code that works. This is what `check` goes by.
+    const certain = (code: string) => classesIn(sourceOf(code), () => true, isOwnKey);
     const options = `{ a: "p-1", b: "p-2" }`;
     for (const call of [
       `match<Tone, Record<Tone, string>>(tone, ${options})`,
@@ -710,11 +712,16 @@ describe("extractClasses, nested ss() buckets", () => {
       `pick<Tone>(tone, (${options} as const))`,
       `pick<Tone>(tone, (open ? ${options} : { a: "p-2" }))`,
     ]) {
-      expect(extractClasses(`ss({ md: ${call} })`), call).toEqual(["md:p-1", "md:p-2"]);
-      expect(extractClasses(`on("hover", ${call})`), call).toEqual(["hover:p-1", "hover:p-2"]);
+      expect(certain(`ss({ md: ${call} })`), call).toEqual(["md:p-1", "md:p-2"]);
+      expect(certain(`on("hover", ${call})`), call).toEqual(["hover:p-1", "hover:p-2"]);
     }
     // What a recipe is called with is no map either, and `outline` alone is a class.
-    expect(extractClasses(`ss({ md: button?.({ variant: "outline" }) })`)).toEqual(["md:outline"]);
+    expect(certain(`ss({ md: button?.({ variant: "outline" }) })`)).toEqual(["md:outline"]);
+    // A `match` is known to look up, so its options are not on the list for Tailwind either.
+    expect(extractClasses(`ss({ md: match<Tone, Options<Tone>>(tone, ${options}) })`)).toEqual([
+      "md:p-1",
+      "md:p-2",
+    ]);
   });
 
   it("still reads a map that a call with types may hand on", () => {
@@ -733,8 +740,16 @@ describe("extractClasses, nested ss() buckets", () => {
     ]) {
       expect(extractClasses(code), code).toEqual(["md:p-1"]);
     }
-    // One a function returns can have any key, and be a dictionary where a class goes.
-    expect(extractClasses(`ss(useMemo<Box>(() => ({ "3xl": "p-1" }), []))`)).toEqual(["3xl:p-1"]);
+    // A project declares keys of its own, and not in the file that uses one.
+    for (const code of [
+      `ss(useMemo<Box>(() => ({ "3xl": "p-1" }), []))`,
+      `ss(define<Box>({ "3xl": "p-1" }))`,
+      `ss(props.box?.({ "3xl": "p-1" }))`,
+      `responsive("p-2", define<Steps>({ "3xl": "p-1" }))`,
+    ]) {
+      expect(extractClasses(code), code).toEqual(["3xl:p-1"]);
+    }
+    // One a function returns can be a dictionary, where a class goes.
     for (const made of ["{ underline: open }", "cn({ underline: open })", "[{ underline }]"]) {
       expect(extractClasses(`on("hover", useMemo<Cls>(() => (${made}), []))`), made).toEqual([
         "hover:underline",

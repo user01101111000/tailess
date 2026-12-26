@@ -1511,6 +1511,28 @@ export const g = (tone, open) => ss({ md: match(tone, { a: "p-1", b: { underline
     expect(code).toBe(1);
   });
 
+  it("tells a key of the project's own from an option, in what a typed call is given", async () => {
+    // Going by tailess's own keys alone, the scan lost `3xl:p-1`: no CSS, and nothing said.
+    await writeFile(
+      join(dir, "setup.ts"),
+      `import { configure } from "tailess";\nconfigure({ keys: ["3xl"] });\n`,
+    );
+    await writeFile(
+      join(dir, "a.ts"),
+      `import { ss } from "tailess";\nss(define<Box>({ "3xl": "p-1" }));\n` +
+        `ss({ md: pick<Tone>(tone, { danger: "p-2" }) });\n`,
+    );
+    await writeFile(join(dir, "a.css"), `${stylesheet}\n@theme { --breakpoint-3xl: 120rem; }`);
+    const styled = await check({ strict: true });
+    expect(styled.output).toContain("2 runtime-built classes checked");
+    expect(styled.code).toBe(0);
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const lost = await check();
+    expect(lost.output).toContain("3xl:p-1");
+    expect(lost.output).not.toContain("danger");
+    expect(lost.code).toBe(1);
+  });
+
   it("passes a typed lookup, and fails --strict on what one hands on", async () => {
     // `md:a:p-1` was listed for the first two, and `check` failed without `--strict` too.
     const lines = [

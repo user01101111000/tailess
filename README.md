@@ -2015,7 +2015,8 @@ What `+` puts together is read piece by piece, each as if it stood there alone. 
 pieces meet with no space between them, the class that runs over the `+` is in neither, and is
 reported too, if it always does. `"p-4" + (open && " m-2")` passes, since it works where
 `open` is `""`, but where it is `false` the class is `p-4false`: write
-`"p-4" + (open ? " m-2" : "")`.
+`"p-4" + (open ? " m-2" : "")`. So does `"p-4" + cn("m-2")`, though it makes `p-4m-2`: keep the
+space, `"p-4 " + cn("m-2")`.
 
 A [map in a variable](#a-map-in-a-variable) is checked where it is used, as if it stood
 there: with `const box = { md: size }`, it is `ss(box)` that is reported. For a map from
