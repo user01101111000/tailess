@@ -122,13 +122,18 @@ async function until(ready: () => boolean): Promise<void> {
 }
 
 /**
- * Wait for the count to stop moving for 300 ms, and return it. A loaded CI runner delivers
+ * Wait for the count to stop moving for `quiet` ms, and return it. A loaded CI runner delivers
  * the last events of one change after the rescan they started, which is a second rescan and
  * no fault; a count that never settles is one.
+ *
+ * It can still move once after that. A rescan is counted when it ends, and on a slow machine
+ * one can be under way for longer than this waits.
  */
 async function settled(quiet = 300): Promise<number> {
+  const deadline = Date.now() + 20_000;
   let seen = -1;
   while (seen !== calls) {
+    if (Date.now() > deadline) throw new Error("the rescans never stopped");
     seen = calls;
     await pause(quiet);
   }
@@ -150,6 +155,21 @@ async function hears(folder: string, file = "later.tsx"): Promise<boolean> {
   return calls > before;
 }
 
+/**
+ * Whether `noise` starts no rescan. It is made up to three times, each with a number for new
+ * names, since a rescan from before can still end meanwhile: see {@link settled}. That spoils
+ * one time. A rescan that the noise starts spoils all three.
+ */
+async function ignores(noise: (i: number) => void | Promise<void>): Promise<boolean> {
+  for (let i = 0; i < 3; i += 1) {
+    const before = await settled(process.platform === "darwin" ? 1500 : 300);
+    await noise(i);
+    await pause(300);
+    if (calls === before) return true;
+  }
+  return false;
+}
+
 /** An error as `fs.watch` throws it. */
 function refusal(code: string, path = dir): NodeJS.ErrnoException {
   return Object.assign(new Error(`${code}: no luck, watch '${path}'`), { code });
@@ -161,14 +181,10 @@ describe("the source watch behind emit --watch", () => {
     // files the scan never reads.
     await mkdir(join(dir, "node_modules", "pkg"), { recursive: true });
     await mkdir(join(dir, "src"), { recursive: true });
-    const before = await start();
-
-    await writeFile(join(dir, "node_modules", "pkg", "index.tsx"), `ss({ md: "p-4" })`);
-    await pause(300);
-    expect(calls).toBe(before);
-
-    await writeFile(join(dir, "src", "a.tsx"), `ss({ md: "p-4" })`);
-    await until(() => calls > before);
+    await start();
+    const install = (i: number) => writeFile(join(dir, "node_modules", "pkg", `${i}.tsx`), "");
+    expect(await ignores(install)).toBe(true);
+    expect(await hears(join(dir, "src"))).toBe(true);
   });
 
   it("watches a folder made after its parent was read, and before its parent was watched", async () => {
@@ -187,12 +203,12 @@ describe("the source watch behind emit --watch", () => {
     // Tailwind writing its output, or emit renaming over the file it keeps, would otherwise
     // be a rescan each that finds nothing new.
     await mkdir(join(dir, "src"), { recursive: true });
-    const before = await start();
-
-    await writeFile(join(dir, "src", "app.css"), "@import 'tailwindcss';");
-    await writeFile(join(dir, "src", ".tailess.1.1.tmp"), "");
-    await pause(300);
-    expect(calls).toBe(before);
+    await start();
+    const build = async (i: number) => {
+      await writeFile(join(dir, "src", `app${i}.css`), "@import 'tailwindcss';");
+      await writeFile(join(dir, "src", `.tailess.1.${i}.tmp`), "");
+    };
+    expect(await ignores(build)).toBe(true);
   });
 
   it("rescans when a folder is removed, and stops watching it", async () => {
@@ -205,9 +221,7 @@ describe("the source watch behind emit --watch", () => {
     await until(() => calls > before);
     // Quiet afterwards: no watch is left on it to keep reporting. With one left, the count
     // never settles — a rescan every half second, for as long as the watch runs.
-    const after = await settled();
-    await pause(700);
-    expect(calls).toBe(after);
+    await settled(700);
   });
 
   it("follows a linked folder to where it points", async () => {
@@ -557,22 +571,19 @@ describe("what a link leads to", () => {
     await watchAsEmit(src);
     rmSync(join(src, "gen"));
     await until(() => calls > 1);
-    const before = await settled(process.platform === "darwin" ? 1500 : 300);
-    writeFileSync(join(gen, "a.tsx"), "");
-    await pause(300);
-    expect(calls).toBe(before);
+    expect(await ignores((i) => writeFileSync(join(gen, `${i}.tsx`), ""))).toBe(true);
   });
 
   it("does not rescan for what a bundler writes beside it", async () => {
     link("app/src/gen", "lib/build/gen");
     await watchAsEmit(src);
-    const before = await settled(process.platform === "darwin" ? 1500 : 300);
-    mkdirSync(join(build, "assets"));
-    for (const file of ["main.js", "main.css", "page.html", join("assets", "a.js")]) {
-      writeFileSync(join(build, file), "");
-    }
-    await pause(300);
-    expect(calls).toBe(before);
+    const bundle = (i: number) => {
+      mkdirSync(join(build, `assets${i}`));
+      for (const file of [`${i}.js`, `${i}.css`, `${i}.html`, join(`assets${i}`, "a.js")]) {
+        writeFileSync(join(build, file), "");
+      }
+    };
+    expect(await ignores(bundle)).toBe(true);
   });
 
   it("takes one more watch and a look each, however many links lead into one folder", async () => {

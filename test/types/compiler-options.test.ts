@@ -93,21 +93,21 @@ describe("variants() under a consumer's compiler options", () => {
 
   it("types a recipe the same with strictNullChecks on", async () => {
     expect(await compile({ strict: true })).toEqual([]);
-  }, 30_000);
+  });
 
   it("types a recipe the same with strictNullChecks off", async () => {
     expect(await compile({ strict: true, strictNullChecks: false })).toEqual([]);
-  }, 30_000);
+  });
 
   it("types a recipe the same with no strictness flags at all", async () => {
     expect(await compile({})).toEqual([]);
-  }, 30_000);
+  });
 
   // Where a bare optional key refuses a value that may be explicitly undefined: a parent
   // that may not be passed, `defaults` built from a condition. Each was refused.
   it("types a recipe the same with exactOptionalPropertyTypes on", async () => {
     expect(await compile({ strict: true, exactOptionalPropertyTypes: true })).toEqual([]);
-  }, 30_000);
+  });
 
   // Every declaration of every entry, not only what a recipe reaches. A type the compiler
   // does not know is `any` without a word under `skipLibCheck`; with it off, it is named.
@@ -119,5 +119,5 @@ export { default as vite } from "tailess/vite";
 `;
     const options = { strict: true, skipLibCheck: false, types: [] };
     expect(await compile(options, entries)).toEqual([]);
-  }, 30_000);
+  });
 });

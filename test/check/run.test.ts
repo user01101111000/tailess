@@ -1913,9 +1913,7 @@ describe("tailess emit", () => {
   });
 });
 
-// The limit is past what one test's own waits add up to, so that a wait gives up first and
-// says what the file held. At Vitest's five seconds the test was cut off before it could.
-describe("tailess emit --watch", { timeout: 30_000 }, () => {
+describe("tailess emit --watch", () => {
   // For a host with no PostCSS chain and no tailess plugin — Tailwind's own CLI, Bun,
   // Rspack's native CSS. Each rebuilds when a stylesheet the entry imports changes, and
   // nothing changed this one: a class written after `emit` ran had no rule until someone
@@ -1929,12 +1927,14 @@ describe("tailess emit --watch", { timeout: 30_000 }, () => {
   let complaints: string[] = [];
 
   /**
-   * Wait for `ready`, for up to five seconds: a watcher hears of a write in milliseconds, so
-   * a change that is not in the file by then was missed. Timed by the clock, since a timer
-   * asked for 20 ms takes 30 on Windows.
+   * Wait for `ready`, for up to ten seconds. A watcher hears of a write in milliseconds, and
+   * a slow machine has taken five seconds over the rescan, so a change that is not in the file
+   * by then was missed. Timed by the clock, since a timer asked for 20 ms takes 30 on Windows.
+   * All the waits of one test have to fit in its limit, so that the one that fails can say
+   * what the file held.
    */
   async function until(ready: () => Promise<boolean>): Promise<void> {
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 10_000;
     while (!(await ready())) {
       if (Date.now() > deadline) {
         const said = complaints.join("\n") || "nothing";
@@ -2010,15 +2010,15 @@ describe("tailess emit --watch", { timeout: 30_000 }, () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const before = { int: process.listeners("SIGINT"), term: process.listeners("SIGTERM") };
     const watching = run({ ...base(dir), command: "emit", out: target(), watch: true });
-    await until(() => holds("md:p-4"));
     // What Ctrl+C calls: the listener it added, and not every other one in this process.
     const added = (signal: "SIGINT" | "SIGTERM") =>
       process
         .listeners(signal)
         .filter((listener) => !before[signal === "SIGINT" ? "int" : "term"].includes(listener));
-    const [stop] = added("SIGINT");
-    expect(stop).toBeTypeOf("function");
-    stop?.("SIGINT");
+    // Not for the file: the listener is added a little after that is written.
+    await until(async () => added("SIGINT").length > 0);
+    expect(await holds("md:p-4")).toBe(true);
+    added("SIGINT")[0]?.("SIGINT");
     expect(await watching).toBe(0);
     for (const signal of ["SIGINT", "SIGTERM"] as const) {
       for (const listener of added(signal)) process.removeListener(signal, listener);

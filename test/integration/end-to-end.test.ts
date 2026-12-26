@@ -550,9 +550,10 @@ describe("Vite integration", () => {
       `${source}\nexport const extra = ss({ xl: "uppercase" });`,
     );
     for (const listener of listeners) listener(join(dir, "app.tsx"));
-    await new Promise((r) => setTimeout(r, 200));
 
-    expect(emitted).toEqual([["change", entryId()]]);
+    // However long the rescan takes. It had 200 ms here, and a slow Mac in CI needed more.
+    const told = () => expect(emitted).toEqual([["change", entryId()]]);
+    await vi.waitFor(told, { timeout: 10_000 });
   });
 
   it("ignores changes to files it does not scan", async () => {

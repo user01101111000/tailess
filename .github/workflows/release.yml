@@ -28,6 +28,7 @@ jobs:
   release:
     needs: ci
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       # Both pinned to a commit, like the publish step below and for its reason: this job
       # holds `id-token: write` and `contents: write`, and a moved tag runs whatever it

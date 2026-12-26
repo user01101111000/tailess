@@ -281,7 +281,7 @@ describe("every example in the README", () => {
     const imports = `import { configure, ss } from "tailess";\n`;
     const prefix = `@import "tailwindcss" prefix(tw);`;
     expect(await check(imports + blocks.filter(prefixed).join("\n\n"), prefix)).toBe(0);
-  }, 30_000);
+  });
 
   it("shows what tailess check really prints", async () => {
     // The sample had dropped the file line and the closing hint, so a CI script written
@@ -339,7 +339,7 @@ describe("every example in the README", () => {
       clearCache();
       clearReported();
     }
-  }, 30_000);
+  });
 });
 
 describe("the maps the README says are read, and the ones it says are not", () => {
@@ -440,5 +440,5 @@ describe("the tailess.d.ts the README tells you to write", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 });
