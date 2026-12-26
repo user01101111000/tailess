@@ -47,31 +47,45 @@ describe("extractClasses", () => {
     expect(extractClasses(`on(["dark", "hover"], "bg-black")`)).toEqual(["dark:hover:bg-black"]);
   });
 
-  it("reads on() through a name the file binds the package to, whatever its state", () => {
-    // `on` takes the keys a project declares, and through a namespace import its call was
-    // filtered like an event emitter's: `sidebar-open:translate-x-0` was built, never
-    // enumerated, and `check` passed over it.
-    const ns = `import * as t from "tailess";\n`;
-    expect(extractClasses(`${ns}t.on("sidebar-open", "translate-x-0");`)).toEqual([
-      "sidebar-open:translate-x-0",
+  it("reads on() whatever it is reached through, and whatever its state", () => {
+    // `on` takes the keys a project declares, and the sizes too at runtime. Anywhere but on
+    // a name the file bound the package to, only Tailwind's own states were read, so that an
+    // event emitter's call was not. `ui.on("sidebar-open", …)`, through a barrel imported
+    // whole or a wrapper object, was built, never enumerated, and `check` passed over it.
+    for (const on of ["on", "ui.on", "ui?.on", "this.ui.on", "useUi().on"]) {
+      expect(extractClasses(`${on}("sidebar-open", "p-1")`), on).toEqual(["sidebar-open:p-1"]);
+      expect(extractClasses(`${on}(["sidebar-open", "hover"], "p-2")`), on).toEqual([
+        "sidebar-open:hover:p-2",
+      ]);
+      expect(extractClasses(`${on}("max-md", "p-3")`), on).toEqual(["max-md:p-3"]);
+      expect(extractClasses(`ss({ lg: ${on}("sidebar-open", "p-4") })`), on).toContain(
+        "lg:sidebar-open:p-4",
+      );
+    }
+    // An emitter's own reads the same. Tailwind knows no `end:`, so it costs nothing.
+    expect(extractClasses(`stream.on("end", "animate-spin")`)).toEqual(["end:animate-spin"]);
+  });
+
+  it("reads nothing out of a function handed to on(), which the runtime drops", () => {
+    // An event emitter is handed little else. Read for its strings, the body of every
+    // listener in a project went to Tailwind, each word behind the name of the event.
+    for (const listener of [
+      `() => nav.show("flex")`,
+      `event => nav.show("flex")`,
+      `async ({ detail }) => { nav.show("flex"); }`,
+      `(event: Change<string>): Promise<void> => nav.show("flex")`,
+      `<T,>(event: T) => nav.show("flex")`,
+      `(nav = $("#nav"), show = noop()) => nav.show("flex")`,
+      `function () { nav.show("flex"); }`,
+      `async function onOpen(event) { await nav.show("flex"); }`,
+    ]) {
+      expect(extractClasses(`bus.on("open", ${listener});`), listener).toEqual([]);
+      expect(extractClasses(`on(["sidebar-open", "md"], ${listener});`), listener).toEqual([]);
+    }
+    // A call in its body is one of its own, and stands where it stands.
+    expect(extractClasses(`bus.on("open", () => nav.set(on("hover", "p-1")))`)).toEqual([
+      "hover:p-1",
     ]);
-    expect(extractClasses(`const t = require("tailess");\nt.on("sidebar-open", "p-2");`)).toEqual([
-      "sidebar-open:p-2",
-    ]);
-    expect(extractClasses(`const t = await import("tailess");\nt.on(["x", "y"], "p-2");`)).toEqual([
-      "x:y:p-2",
-    ]);
-    // Any other receiver still has to name Tailwind's own states: an emitter's event is
-    // not one, in a file that binds the package or not.
-    expect(extractClasses(`${ns}stream.on("end", "animate-spin");`)).toEqual([]);
-    expect(extractClasses(`const t = { on() {} };\nt.on("sidebar-open", "p-2");`)).toEqual([]);
-    // Nor does a binding that is not code.
-    expect(
-      extractClasses(`// import * as t from "tailess";\nt.on("sidebar-open", "p-2");`),
-    ).toEqual([]);
-    expect(
-      extractClasses(`const s = 'import * as t from "tailess"';\nt.on("sidebar-open", "p-2");`),
-    ).toEqual([]);
   });
 
   it("handles until() and between()", () => {

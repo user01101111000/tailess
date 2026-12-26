@@ -37,11 +37,13 @@ src/
   extract/      # the scanner: scan.ts tokenises, extract.ts enumerates candidates,
                 # diagnose.ts proves what cannot work, collect.ts walks the files,
                 # recipe.ts says where the class values are in a variants() config,
-                # names.ts puts a map held in a variable in the place of its name
+                # names.ts puts a map held in a variable in the place of its name,
+                # language.ts tells comments from code and text in each kind of file
   integration/  # inject.ts writes the @source inline(…) prelude, theme.ts reads
                 # @theme / @custom-variant, entry.ts finds the Tailwind entry,
                 # sidecar.ts and report.ts serve the plugins
-  check/        # the `tailess` binary: run.ts drives it, verify.ts is the comparison
+  check/        # the `tailess` binary: run.ts drives it, verify.ts is the comparison,
+                # foreign.ts tells another library's classes from tailess's
   internal/     # shared, not exported — escaping, lookup, env, selector
   vite/         # the Vite plugin
   postcss/      # the PostCSS plugin

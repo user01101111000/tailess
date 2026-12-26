@@ -377,6 +377,13 @@ const cases: Array<{ src: string; env?: Record<string, unknown> }> = [
   { src: `ss({ lg /* desktops */: "p-3", md: "p-2" })` },
   // A parenthesized state list is still a list.
   { src: `on((["dark", "hover"]), "underline")` },
+  // The scanner passes over a function handed to `on`, since the runtime drops one. It does
+  // not drop what a function returns, nor what stands beside one.
+  { src: `on("hover", (() => "p-2")())` },
+  { src: `on("hover", function () { return "p-2"; }())` },
+  { src: `on("hover", memo(() => "p-2"))`, env: { memo: (get: () => string) => get() } },
+  { src: `on("hover", [() => "p-1", "p-2"])` },
+  { src: `on("hover", open ? "p-2" : () => "p-1")`, env: { open: true } },
   // Escapes the runtime decodes: each of these is a space, so the value is two classes.
   { src: String.raw`ss({ md: "p-4\x20text-lg" })` },
   { src: String.raw`ss({ md: "p-4 text-lg" })` },
@@ -544,30 +551,42 @@ describe("what the runtime builds under a Tailwind prefix, the scanner finds", (
 });
 
 /**
- * Calls through a name the file binds the whole package to. `on` takes a project's own
- * keys there as well, which the scanner filtered out as if `t` were an event emitter —
- * so the scanner is handed the import, and the runtime the package under that name.
+ * Calls through a name that holds the helpers. `on` takes a project's own keys there as
+ * well, which the scanner filtered out as if `t` were an event emitter: first behind an
+ * import of the package, then behind everything but one. So the scanner is handed each way
+ * a file comes to such a name, and the runtime the helpers under it.
  */
 const namespaceCases: string[] = [
   `t.on("sidebar-open", "translate-x-0")`,
   `t.on(["sidebar-open", "hover"], "p-2")`,
+  `t.on("md", "p-2")`,
   `t.ss({ md: t.on("sidebar-open", "p-2") })`,
   `t.until("lg", t.on("sidebar-open", "hidden"))`,
   `t.until("lg", t.ss({ base: t.on("sidebar-open", "hidden") }))`,
 ];
 
-describe("what the runtime builds through a namespace import, the scanner finds", () => {
-  for (const src of namespaceCases) {
-    it(src, () => {
-      const candidates = new Set(extractClasses(`import * as t from "tailess";\n${src}`));
-      const emitted = evaluate(src, { t: helpers })
-        .split(/\s+/)
-        .filter((cls) => cls !== "" && cls.includes(":"));
-      expect(emitted.length).toBeGreaterThan(0);
-      expect(emitted.filter((cls) => !candidates.has(cls))).toEqual([]);
-    });
-  }
-});
+const namespaces: Record<string, string> = {
+  "a namespace import": `import * as t from "tailess";`,
+  "a barrel imported whole": `import * as t from "./lib/ui";`,
+  "a wrapper object": `import { t } from "./lib/wrap";`,
+  "a prop": `export const Card = ({ t }) =>`,
+};
+
+describe.each(Object.entries(namespaces))(
+  "what the runtime builds through %s, the scanner finds",
+  (_, binding) => {
+    for (const src of namespaceCases) {
+      it(src, () => {
+        const candidates = new Set(extractClasses(`${binding}\n${src}`));
+        const emitted = evaluate(src, { t: helpers })
+          .split(/\s+/)
+          .filter((cls) => cls !== "" && cls.includes(":"));
+        expect(emitted.length).toBeGreaterThan(0);
+        expect(emitted.filter((cls) => !candidates.has(cls))).toEqual([]);
+      });
+    }
+  },
+);
 
 /**
  * A class map or a recipe's config held in a variable, which builds what the same map in

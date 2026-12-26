@@ -17,7 +17,7 @@ export interface RawCall {
    * `socket.on(...)` is not a tailess call.
    */
   receiver: string;
-  /** Index of the call's `(` in the scanned text; see {@link inertCode}. */
+  /** Index of the call's `(` in the scanned text, for `inertCode` to say whether it runs. */
   at?: number;
 }
 
@@ -109,7 +109,7 @@ const maxTemplateNesting = 64;
  * quote in markup. Reporting that instead of consuming to the next quote is
  * what keeps a contraction in JSX text from swallowing the code after it.
  */
-function skipString(code: string, i: number, quote: string): number {
+export function skipString(code: string, i: number, quote: string): number {
   i += 1;
   while (i < code.length) {
     const c = code[i];
@@ -127,16 +127,8 @@ function skipString(code: string, i: number, quote: string): number {
   return -1;
 }
 
-/**
- * Skip a `` `...` `` template starting at `i`, including balanced `${ ... }`; returns index
- * past the backtick. `code` is where the text of each `${ ... }` goes, when asked for.
- */
-function skipTemplate(
-  code: string,
-  i: number,
-  nesting = 0,
-  holes?: Array<[from: number, to: number]>,
-): number {
+/** Skip a `` `...` `` template starting at `i`, including balanced `${ ... }`; returns index past the backtick. */
+function skipTemplate(code: string, i: number, nesting = 0): number {
   i += 1;
   while (i < code.length) {
     const c = code[i];
@@ -147,7 +139,6 @@ function skipTemplate(
     if (c === "`") return i + 1;
     if (c === "$" && code[i + 1] === "{") {
       i += 2;
-      const hole = i;
       let depth = 1;
       // The last code character, for telling a regular expression from a division.
       let last = i - 1;
@@ -190,7 +181,6 @@ function skipTemplate(
         if (!isSpace(d as string)) last = i;
         i += 1;
       }
-      holes?.push([hole, depth === 0 ? i - 1 : i]);
       continue;
     }
     i += 1;
@@ -199,7 +189,7 @@ function skipTemplate(
 }
 
 /** Skip `//` and block comments; returns the index past the comment, or `i` if none. */
-function skipComment(code: string, i: number): number {
+export function skipComment(code: string, i: number): number {
   if (code[i] === "/" && code[i + 1] === "/") {
     i += 2;
     // Either newline character ends the comment. `\r` matters on its own because a
@@ -228,6 +218,7 @@ const nameChar = /[\p{ID_Continue}$‌‍]/u;
 const regexKeywords = new Set([
   "await",
   "case",
+  "default",
   "delete",
   "do",
   "else",
@@ -254,7 +245,7 @@ const regexKeywords = new Set([
  *
  * A `<` or a bare `>` is read as markup. `</div>` and JSX text after a tag stay text.
  */
-function regexAfter(text: string, last: number): boolean {
+export function regexAfter(text: string, last: number): boolean {
   if (last < 0) return true;
   const c = text[last] as string;
   if (nameChar.test(c)) {
@@ -308,7 +299,7 @@ function skipRegex(code: string, i: number): number {
  * with it, and `ss({ md: /"/.test(s) ? "p-1" : "p-2" })` enumerated `md:,` and `md:?` in
  * place of both classes while `check --strict` passed.
  */
-function regexEnd(code: string, i: number, last: number): number {
+export function regexEnd(code: string, i: number, last: number): number {
   return code[i] === "/" && regexAfter(code, last) ? skipRegex(code, i) : -1;
 }
 
@@ -385,6 +376,9 @@ export function specifiers(list: string): Array<[string, string]> {
  * renamed — and a plain regex over raw source gets both wrong in the same way: a
  * commented-out line is the most likely leftover of the very edit they exist to catch.
  *
+ * This reads JavaScript. A scanned file can be a page, or hold elements, whose text is not
+ * code: `maskFile` in `language.ts` does the same for one of those.
+ *
  * Plain strings keep their contents by default. A PostCSS config wires the plugin by
  * naming it in one, and an import's module specifier is one, so blanking those would
  * blind the callers to the thing they are looking for. `alsoStrings` blanks them too, for
@@ -394,11 +388,8 @@ export function specifiers(list: string): Array<[string, string]> {
  * A regular expression's body is blanked either way, between its slashes. It is neither
  * code nor a specifier, and read as code its `?` was a ternary and its `merge:` a key of
  * the `configure()` call it sat in.
- *
- * `templates` is how many templates deep the code in `${…}` is kept, between its braces.
- * It is code like any other to the one caller that looks for what a file declares.
  */
-export function maskLiterals(code: string, alsoStrings = false, templates = 0): string {
+export function maskLiterals(code: string, alsoStrings = false): string {
   const out = code.split("");
   const blank = (from: number, to: number) => {
     for (let k = Math.max(from, 0); k < to && k < code.length; k += 1) {
@@ -424,15 +415,8 @@ export function maskLiterals(code: string, alsoStrings = false, templates = 0): 
       continue;
     }
     if (c === "`") {
-      const holes: Array<[number, number]> = [];
-      const end = skipTemplate(code, i, 0, holes);
+      const end = skipTemplate(code, i);
       blank(i + 1, end - 1);
-      if (templates > 0) {
-        for (const [from, to] of holes) {
-          const kept = maskLiterals(code.slice(from - 1, to + 1), alsoStrings, templates - 1);
-          for (let k = 0; k < kept.length; k += 1) out[from - 1 + k] = kept[k] as string;
-        }
-      }
       last = end - 1;
       i = end;
       continue;
@@ -456,71 +440,6 @@ export function maskLiterals(code: string, alsoStrings = false, templates = 0): 
     i += 1;
   }
   return out.join("");
-}
-
-/** Markdown-flavoured files, where a backtick opens inline code rather than a template. */
-const markdownFile = /\.(?:mdx?|markdown)$/i;
-/** Files whose markup can hold an HTML comment. */
-const markupFile = /\.(?:vue|svelte|astro|html?|mdx?|markdown)$/i;
-/** A fenced code block, ``` or ~~~, through its closing fence or the end of the file. */
-const fencedBlock = /^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}\1[ \t]*$|(?![\s\S]))/gm;
-/** An inline code span on one line: `ss({ md: size })` in a sentence. */
-const codeSpan = /(`+)[^`\n][^\n]*?\1/g;
-
-/**
- * One flag per character of `code`: set where nothing runs — a JavaScript comment, an
- * HTML comment in a markup file, a fenced block or an inline code span in Markdown.
- *
- * Enumeration reads all of it on purpose, since an extra candidate is free. The
- * diagnostics must not: `// was: ss({ md: size })`, a JSDoc "do not write
- * `ss({ md: size })`", a commented-out Vue element or a README's code fence each failed
- * `check --strict` and `diagnostics: "error"` on a line that never runs.
- */
-export function inertCode(code: string, file?: string): Uint8Array {
-  const out = new Uint8Array(code.length);
-  const markdown = file !== undefined && markdownFile.test(file);
-  if (markdown) {
-    for (const m of code.matchAll(fencedBlock)) out.fill(1, m.index, m.index + m[0].length);
-    for (const m of code.matchAll(codeSpan)) out.fill(1, m.index, m.index + m[0].length);
-  }
-  if (file !== undefined && markupFile.test(file)) {
-    for (const m of code.matchAll(/<!--[\s\S]*?(?:-->|$)/g)) {
-      out.fill(1, m.index, m.index + m[0].length);
-    }
-  }
-  let i = 0;
-  // The last code character, for telling a regular expression from a division. A
-  // regular expression is code, so it stays unflagged; it is skipped so that the `//` in
-  // `/^https?:\/\//` cannot flag the rest of its line, and the calls on it, as a comment.
-  let last = -1;
-  while (i < code.length) {
-    const c = code[i] as string;
-    if (out[i] === 1) i += 1;
-    else if (c === "'" || c === '"') {
-      const end = skipString(code, i, c);
-      last = end === -1 ? i : end - 1;
-      i = end === -1 ? i + 1 : end;
-    } else if (c === "`" && !markdown) {
-      i = skipTemplate(code, i);
-      last = i - 1;
-    } else {
-      const end = c === "/" ? skipComment(code, i) : i;
-      if (end !== i) {
-        out.fill(1, i, end);
-        i = end;
-        continue;
-      }
-      const close = regexEnd(code, i, last);
-      if (close !== -1) {
-        last = close - 1;
-        i = close;
-        continue;
-      }
-      if (!isSpace(c)) last = i;
-      i += 1;
-    }
-  }
-  return out;
 }
 
 /**

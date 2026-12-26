@@ -1805,6 +1805,7 @@ tw({ md: "p-6" });                   // ✗ not found — nothing supplies md:p-
 import * as t from "tailess";
 t.ss({ md: "p-6" });                 // ✓ a namespace import is fine
 t.ss?.({ md: "p-6" });               // ✓ so is an optional call
+ui.on("sidebar-open", "p-6");        // ✓ and a barrel or an object of your own
 t["ss"]({ md: "p-6" });              // ✗ not found — an element access is not a name
 ```
 
@@ -2252,6 +2253,30 @@ count, such as shadcn/ui's `.dark { … }`. Neither does a class that only appea
 another rule's selector, as `.open` does in `group-[.open]:`. Tailwind never puts a
 variant on a hand-written class, so `md:dark` having no rule tells you nothing.
 
+It also asks whose class it is. The scanner goes by a call's name, and other libraries
+have a `variants`, a `group` and an `on` as well. It reads
+`client.variants({ visibility: "visible" })` as the class `visibility:visible`, which has
+no rule because nobody meant one. So a class with no rule fails the check in two cases:
+
+- A call of tailess's builds it: the file takes the helper from `"tailess"`, from one of
+  your [barrels](#build-time-checks) or from a package that depends on tailess, or uses it
+  with no import at all, which is how auto-import leaves it.
+- Its variant can only be a variant: a breakpoint, a container size, a key you declared, a
+  state like `group-hover`. A `md:p-4` with no rule fails whoever built it, unless it was
+  an `on` handed more than classes, which may be waiting for an event:
+  `breakpoints.on("md", debounce(() => nav.show("flex")))`.
+
+Either way the call has to be one that runs. The scanner also reads
+`// was: ss({ md: "p-4" })`, the `@example` in a doc comment and the code blocks of a
+README, since a rule too many costs little. No element is waiting for those, so a class
+that stands nowhere else never fails the check, with `--dist` or without. What counts as a
+comment is a matter of the file's own language: in the text of a page, `//` is part of a
+URL and `src/*` is a glob, and the call after them is checked.
+
+That leaves one gap. Through a wrapper of your own, `ui.ss({ mdd: "p-4" })` looks like
+someone else's `ss`, and the misspelled `mdd` passes. TypeScript refuses it if the wrapper
+keeps tailess's types, and in development the console names it when it renders.
+
 It uses your Tailwind, resolved from your tree, and loads your `@plugin`s and `@config`
 the way Tailwind itself does — so a variant or utility that only exists because of a
 plugin counts as generated rather than missing.
@@ -2272,7 +2297,8 @@ const css = buildPrelude(classes);   // the @source inline(...) Tailwind needs
 
 It is Node-only — it walks the file system — which is why it is a subpath rather than
 part of `tailess` itself: the runtime pulls in no Node types at all, and that stays true.
-Also exported: `extractClasses`, `isTailwindEntry`, `tailwindPrefixIn`, `collectTheme`,
+Hand `diagnose` a file's path along with its code, since what is a comment depends on the
+language the file is in. Also exported: `extractClasses`, `isTailwindEntry`, `tailwindPrefixIn`, `collectTheme`,
 `reportDiagnostics`, `hasRule`, `selectorFor`, `defaultExtensions`, `defaultIgnore`.
 
 `extractClasses(code)` and `diagnose(code, file)` see one file and nothing around it. A
