@@ -26,6 +26,10 @@ import { type BrokenClass, splitCandidate, utilitySentinel } from "./verify.js";
  * a size, a key the project declares, a `group-hover`. `md:p-4` without a rule is a failure
  * wherever it came from, and `mdd:p-4` one where the call is known. The exception is an
  * `on` that may wait for an event, which can be called `md` as well.
+ *
+ * And only code that runs builds a class. `// was: ss({ md: "p-4" })`, the example in a doc
+ * comment and the one in a README's code fence are read by the scanner like any other call,
+ * and no element is waiting for what they would have built.
  */
 
 /** A stylesheet's compiler once the check is done with it, and the prefix it answers to. */
@@ -76,12 +80,8 @@ const mayWait: Counts = ({ name, args }) => {
   return [...called].some(([, callee = ""]) => !ownFunctions.has(callee));
 };
 
-/** The classes of `wanted` that no call builds but one that {@link mayWait}. */
-async function onlyHeard(scan: CollectResult, wanted: ReadonlySet<string>): Promise<Set<string>> {
-  const heard = await builtBy(scan, wanted, mayWait);
-  for (const cls of await builtBy(scan, heard, (call) => !mayWait(call))) heard.delete(cls);
-  return heard;
-}
+/** Every other call: what it is handed are classes, whoever it belongs to. */
+const takesClasses: Counts = (call) => !mayWait(call);
 
 /** The segments of a class's variant: `dark` and `md` in `dark:md:p-4`. */
 export function variantsOf(candidate: string): string[] {
@@ -125,8 +125,8 @@ function compiledVariants(variants: string[], sheets: readonly Compiled[]): Set<
 
 /**
  * Whether tailess builds any class of the scan. In a project that takes only `cn` from it,
- * `socket.on("open", "hidden")` can be all the scanner finds, and that is no reason to ask
- * for the plugin or for a `configure({ prefix })`.
+ * `socket.on("open", "hidden")` can be all the scanner finds, or an example in a README, and
+ * neither is a reason to ask for the plugin or for a `configure({ prefix })`.
  *
  * Asked before anything is compiled, so a variant nobody knows may still be the CSS's own,
  * and one segment that can only be a variant is enough, unless it may be an event's name.
@@ -134,23 +134,24 @@ function compiledVariants(variants: string[], sheets: readonly Compiled[]): Set<
 export async function buildsAny(scan: CollectResult): Promise<boolean> {
   const keys = new Set(scan.keys);
   const none = new Set<string>();
-  for (const cls of scan.classes) {
-    if (!variantsOf(cls).some((segment) => reading(segment, keys, none) === "variant")) continue;
-    // One class at a time: in a project that uses tailess, the first one answers.
-    if ((await onlyHeard(scan, new Set([cls]))).size === 0) return true;
-  }
+  const certain = scan.classes.filter((cls) =>
+    variantsOf(cls).some((segment) => reading(segment, keys, none) === "variant"),
+  );
+  // One is enough, and in a project that uses tailess the first file has it.
+  if ((await builtBy(scan, new Set(certain), takesClasses, 1)).size > 0) return true;
   return (await builtByTailess(scan, new Set(scan.classes))).size > 0;
 }
 
 /**
  * The classes of `broken` that are tailess's to answer for, and where each class of the
- * scan is built. One whose variant leaves it open is placed only in the files where a call
- * known to be tailess's builds it.
+ * scan is built. A class in doubt is placed only in the files where a call known to be
+ * tailess's builds it, and any other of `broken` where code that runs does.
  *
  * A variant leaves it open when a segment is unknown, and also when none of them can only
  * be a variant. Behind `prefix(tw)` a class that is all `open` or `has-[tab]` has no rule
  * because it lacks the `tw:`, as another library's would. A class is as open, whatever its
- * variant, when all that builds it is an `on` that may wait for an event.
+ * variant, when all that builds it is an `on` that may wait for an event, and when nothing
+ * that runs builds it at all.
  */
 export async function ownBroken(
   broken: readonly BrokenClass[],
@@ -173,11 +174,13 @@ export async function ownBroken(
   }
 
   const settled = new Set([...variants.keys()].filter((candidate) => !doubtful.has(candidate)));
-  for (const cls of await onlyHeard(scan, settled)) doubtful.add(cls);
+  const built = await builtBy(scan, settled, takesClasses);
+  // A class the scan places nowhere has no file to ask, and counts by its variant alone.
+  for (const cls of settled) if (!built.has(cls) && scan.sources?.has(cls)) doubtful.add(cls);
 
   const ours = await builtByTailess(scan, doubtful);
   return {
     broken: broken.filter(({ candidate }) => !doubtful.has(candidate) || ours.has(candidate)),
-    sources: new Map([...(scan.sources ?? []), ...ours]),
+    sources: new Map([...(scan.sources ?? []), ...built, ...ours]),
   };
 }

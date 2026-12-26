@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  builtBy,
   collect,
   type FileDiagnostic,
   normalizeExtensions,
@@ -1149,11 +1150,15 @@ async function runCheck(options: Options): Promise<number> {
   }
   const { broken: unstyled, styled } = judgeAcross(classes, sheets);
   const { broken, sources } = await guarded(() => ownBroken(unstyled, scanned, prefixes, sheets));
-  // What another library's call only seemed to build is not a class that was checked.
-  const checked = classes.length - (unstyled.length - broken.length);
+  // Every class that compiles here, and has no rule in what the build wrote. It had no
+  // reason to write one that only a README or a comment mentions.
+  const unwritten = built === undefined ? [] : styled.filter((cls) => !built.has(cls));
+  const running = await builtBy(scanned, new Set(unwritten), () => true);
+  const missing = unwritten.filter((cls) => running.has(cls));
+  // Neither those nor what another library's call only seemed to build have been checked.
+  const checked =
+    classes.length - (unstyled.length - broken.length) - (unwritten.length - missing.length);
   if (checked === 0) return nothingToCheck();
-  // Every class that compiles here, and has no rule in what the build wrote.
-  const missing = built === undefined ? [] : styled.filter((cls) => !built.has(cls));
   const distShown = dist === undefined ? "" : posix(relative(options.cwd, dist) || dist);
 
   const brokenJson = broken.map((b) => ({
@@ -1179,7 +1184,7 @@ async function runCheck(options: Options): Promise<number> {
           built: shown(built.files, options.cwd),
           missing: missing.map((cls) => ({
             class: cls,
-            files: shown(sources.get(cls), options.cwd),
+            files: shown(running.get(cls), options.cwd),
           })),
         }
       : {}),
@@ -1211,7 +1216,7 @@ async function runCheck(options: Options): Promise<number> {
     );
     const listed = options.max > 0 ? missing.slice(0, options.max) : missing;
     for (const cls of listed) {
-      const where = shown(sources.get(cls), options.cwd);
+      const where = shown(running.get(cls), options.cwd);
       complain(where.length ? `  ${cls}\n    ${where.join(", ")}` : `  ${cls}`);
     }
     if (listed.length < missing.length) {

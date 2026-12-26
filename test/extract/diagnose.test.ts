@@ -547,6 +547,79 @@ describe("a regular expression in the file", () => {
   });
 });
 
+describe("text of a page that looks like a comment", () => {
+  // `//` is most of a URL there and `src/*` a glob. Read as comments, they hid the call after
+  // them, and `check --strict` passed over a class nobody had read.
+  const at = (file: string | undefined, code: string) => diagnose(code, file).map((d) => d.kind);
+  const own = `import { ss } from "tailess";\n`;
+  const script = `<script setup>\n${own}</script>\n`;
+
+  it("does not hide the call after it", () => {
+    for (const [file, code] of [
+      ["a.tsx", `${own}<p>http://x.io <b className={ss({ md: size })} /></p>`],
+      ["a.tsx", `${own}<p>src/*.ts <b className={ss({ md: size })} /> dist/*/x</p>`],
+      ["a.js", `${own}const a = <p>src/*</p>;\n\nss({ md: size });\n`],
+      ["a.tsx", `${own}const a = <p>a \` b</p>;\nss({ md: size });\nconst c = \`d\`;\n`],
+      ["a.vue", `${script}<template>http://x.io <b :class="ss({ md: size })" /></template>`],
+      ["a.vue", `${script}<template><a href=http://x.io :class="ss({ md: size })" /></template>`],
+      ["a.svelte", `${script}<p>http://x.io <b class={ss({ md: size })} /></p>`],
+      ["a.astro", `---\n${own}---\n<p>http://x.io <b class={ss({ md: size })} /></p>`],
+      ["a.mdx", `${own}\nhttp://x.io <b className={ss({ md: size })} />\n`],
+      ["a.md", `${script}\nhttp://x.io <b :class="ss({ md: size })" />\n`],
+      ["a.html.erb", `<% it's %>http://x.io <b x-bind:class="ss({ md: size })" />\n${script}`],
+    ] as const) {
+      expect(at(file, code), code).toEqual(["dynamic-value"]);
+    }
+  });
+
+  it("needs no file to tell a page from a script", () => {
+    // A loader of somebody's own may have no path to hand over.
+    const call = `<p>http://x.io <b :class="ss({ md: size })" /></p>\n`;
+    const jsx = "<p>http://x.io <b className={ss({ md: size })} /></p>";
+    const was = `<script setup>\n${own}// was: ss({ md: size })\n</script>\n`;
+    expect(at(undefined, call + script)).toEqual(["dynamic-value"]);
+    expect(at(undefined, own + jsx)).toEqual(["dynamic-value"]);
+    expect(at(undefined, `${was}<template>http://x.io</template>\n`)).toEqual([]);
+  });
+
+  it("does not hide the import in a script below it", () => {
+    for (const text of ["src/*", "a ` b", "http://x.io"]) {
+      const vue = `<template><p>${text}</p><b :class="ss({ md: size })" /></template>\n${script}`;
+      expect(at("a.vue", vue), text).toEqual(["dynamic-value"]);
+      const renamed = `<p>${text}</p>\n<script>\nimport { ss as tw } from "tailess";\n</script>\n`;
+      expect(at("a.svelte", renamed), text).toEqual(["renamed-import"]);
+    }
+  });
+
+  it("does not hide a configure() below it", () => {
+    const code =
+      `<template><p>src/*</p></template>\n<script setup>\nimport { configure } from "tailess";\n` +
+      `configure({ prefix: "tw", keys: ["sidebar"] });\n</script>\n`;
+    expect(configuredPrefixes(code, "a.vue").own).toEqual(["tw"]);
+    expect(declaredKeys(code, "a.vue")).toEqual(["sidebar"]);
+    expect(configuresRender(code, "a.vue")).toBe(true);
+    const barrel = `<p>src/*</p>\n<script module>\nexport { ss } from "tailess";\n</script>\n`;
+    expect(linksOf(barrel, "a.svelte").fromTailess).toEqual(["ss"]);
+  });
+
+  it("says nothing about a comment beside it", () => {
+    for (const [file, code] of [
+      ["a.tsx", `${own}<p>http://x.io {/* ss({ md: size }) */} src/*</p>; // ss({ md: size })`],
+      ["a.tsx", `${own}<p\n  // ss({ md: size })\n  title="//" /* ss({ md: size }) */>//</p>`],
+      ["a.vue", `${script}<template>http://x.io {{ /* ss({ md: size }) */ a }}</template>`],
+      ["a.vue", `${script}<template>src/* <!-- {{ ss({ md: size }) }} --></template>`],
+      ["a.svelte", `${script}<p>http://x.io {/* ss({ md: size }) */ a}</p>`],
+      ["a.astro", `---\n${own}// ss({ md: size })\n---\n<p>// {/* ss({ md: size }) */}</p>`],
+      ["a.mdx", `${own}\nhttp://x.io {/* ss({ md: size }) */} \`ss({ md: size })\`\n`],
+      ["a.md", `${script}\nhttp://x.io:\n\n    ss({ md: size });\n`],
+      // README's own example of an extension to scan besides the default ones.
+      ["a.html.erb", `<p>http://x.io</p>\n<script>\n${own}// ss({ md: size })\n</script>\n`],
+    ] as const) {
+      expect(at(file, code), code).toEqual([]);
+    }
+  });
+});
+
 describe("where an import statement is prose rather than code", () => {
   it("says nothing about a renamed import inside Markdown or HTML", () => {
     // The scanner reads Markdown because a class can appear in one, but the imports

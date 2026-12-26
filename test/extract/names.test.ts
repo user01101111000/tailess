@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { diagnose } from "../../src/extract/diagnose.js";
-import { extractClasses } from "../../src/extract/extract.js";
+import { classesIn, extractClasses } from "../../src/extract/extract.js";
+import { sourceOf } from "../../src/extract/names.js";
 
 /**
  * A class map or a recipe's config held in a variable.
@@ -638,5 +639,38 @@ describe("a file nobody wrote by hand", () => {
     const started = performance.now();
     expect(classes(code)).toHaveLength(2_001);
     expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
+
+describe("a map in a file that is not all code", () => {
+  // `src/*` in the text of a page opens no comment, and a lone backtick no template. Read as
+  // one, each hid every declaration below it: no class on the list, and nothing said.
+  const box = `const box = { md: "p-8" };`;
+
+  it("is found below text that looks like a comment", () => {
+    for (const text of ["src/*", "a ` b", "http://x.io", "it's 1) :("]) {
+      for (const [file, code] of [
+        ["a.tsx", `${head}const A = () => <p>${text}</p>; ${box}\nss(box);`],
+        [
+          "a.vue",
+          `<template><p>${text}</p><b :class="ss(box)" /></template>\n` +
+            `<script setup>\n${head}${box}\n</script>`,
+        ],
+        ["a.svelte", `<p>${text}</p><b class={ss(box)} />\n<script>\n${head}${box}\n</script>`],
+        ["a.astro", `---\n${head}${box}\n---\n<p>${text} <b class={ss(box)} /></p>`],
+      ] as const) {
+        expect(classesIn(sourceOf(code, file)), code).toEqual(["md:p-8"]);
+        expect(diagnose(code, file), code).toEqual([]);
+      }
+    }
+  });
+
+  it("is none in a comment", () => {
+    for (const [file, code] of [
+      ["a.tsx", `${head}const A = <p>http://x.io</p>; // ${box}\nss(box);`],
+      ["a.vue", `<!-- ${box} -->\n<script setup>\n${head}/* ${box} */ ss(box);\n</script>`],
+    ] as const) {
+      expect(classesIn(sourceOf(code, file)), code).toEqual([]);
+    }
   });
 });

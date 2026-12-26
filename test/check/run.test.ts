@@ -948,6 +948,38 @@ describe("code that only looks like a tailess call", () => {
     expect(await verdict(tree)).toEqual({ ...passed, checked: 2 });
   });
 
+  it("passes a size and a declared key that nothing running builds", async () => {
+    // Nobody else says `md:`, so these counted wherever they stood: behind the prefix each
+    // failed a project over an example, or over the line somebody left for later.
+    const page = (code: string) => `<p>http://x.io</p>\n${code}\n<p>src/*</p>\n`;
+    const tree = {
+      "setup.ts": `import { configure } from "tailess";\nconfigure({ prefix: "tw", keys: ["sidebar"] });\n`,
+      "Card.tsx": `import { ss } from "tailess";\nexport const card = ss({ md: "tw:p-9" });\n`,
+      "line.ts": `// was: ss({ md: "p-1" })\nexport {};\n`,
+      "block.ts": `export const a = 1; /* ss({ sidebar: "p-1" }) */\n`,
+      "doc.ts": `/**\n * @example\n * ss({ lg: "p-1", sidebar: "p-2" })\n */\nexport const a = 1;\n`,
+      "Old.tsx": `export const A = () => <p>http://x.io {/* ss({ md: "p-2" }) */}</p>; // ss({ lg: "p-2" })\n`,
+      "Old.vue": `<template>${page(`<!-- <b :class="ss({ md: 'p-3' })" /> -->`)}</template>\n`,
+      "Old.svelte": page(`<!-- <b class={ss({ md: "p-4" })} /> -->{/* ss({ lg: "p-4" }) */ a}`),
+      "Old.astro": page(`<!-- {ss({ md: "p-5" })} -->{/* ss({ lg: "p-5" }) */}`),
+      "old.html": page(`<!-- <b onclick="ss({ md: 'p-6' })"></b> -->`),
+      "README.md": page(
+        `Not \`ss({ md: "p-7" })\`:\n\n\`\`\`ts\nss({ sidebar: "p-7" });\n\`\`\`\n\n    ss({ lg: "p-7" });\n`,
+      ),
+      "guide.mdx": page(
+        `Not \`ss({ md: "p-8" })\`:\n\n\`\`\`ts\nss({ lg: "p-8" });\n\`\`\`\n\n{/* ss({ md: "p-8" }) */}`,
+      ),
+      "docusaurus.md": `import { ss } from "tailess"; // ss({ md: "p-9" })\n\n<p>{/* ss({ lg: "p-9" }) */}</p>\n`,
+      "mdsvex.md": page(
+        `<script>\nimport { ss } from "tailess";\n</script>\n<p>{/* ss({ md: "p-10" }) */ a}</p>`,
+      ),
+    };
+    expect(await verdict(tree, `@import "tailwindcss" prefix(tw);`)).toEqual({
+      ...passed,
+      checked: 1,
+    });
+  });
+
   it("passes one inside a call of tailess's", async () => {
     const tree = {
       "a.ts":
@@ -1062,6 +1094,20 @@ describe("code that only looks like a tailess call", () => {
     const { code, broken } = await verdict(tree, `@import "tailwindcss" prefix(tw);`);
     expect(broken).toEqual({ "md:flex": ["b.ts"] });
     expect(code).toBe(1);
+  });
+
+  it("does not ask for them on account of an example", async () => {
+    // Our own `AGENTS.md` tells people to copy a page of these into their project.
+    const examples = {
+      "AGENTS.md": '- Never `ss({ md: size })`: write `ss({ md: cond ? "p-4" : "p-2" })`\n',
+      "README.md": '# ui\n\n```tsx\nimport { ss } from "tailess";\nss({ md: "p-4" });\n```\n',
+      "b.ts": `// was: ss({ md: "p-4" })\nexport {};\n`,
+    };
+    expect(await verdict({ ...onlyCn, ...examples })).toEqual({ ...passed, checked: 0 });
+    await writeFile(join(dir, "app.css"), `@import "tailwindcss" prefix(tw);`);
+    const { code, output } = await check();
+    expect(output).toContain("nothing to check");
+    expect(code).toBe(0);
   });
 
   it("asks for both as soon as tailess builds a class", async () => {
@@ -1244,6 +1290,43 @@ describe("a class with no rule, however its helper came to the file", () => {
     expect(code).toBe(1);
   });
 
+  it("fails on a call after a // or a /* that is text of the page", async () => {
+    // In the text of markup these are a URL and a glob. Read as comments they took the call
+    // after them along, down to the import of tailess in a `<script>` further on.
+    const own = `import { ss } from "tailess";\n`;
+    const tree = {
+      "setup.ts": `import { configure } from "tailess";\nconfigure({ prefix: "tw" });\n`,
+      "Url.tsx": `${own}export const A = () => <a>http://x.io {ss({ open: "p-1" })}</a>;\n`,
+      "Glob.tsx": `${own}export const A = () => <p>src/*.ts {ss({ open: "p-2" })} and dist/*/x</p>;\n`,
+      "Below.js": `${own}export const A = () => <p>src/*</p>;\n\nexport const b = ss({ open: "p-3" });\n`,
+      "Hole.vue": `<script setup>\n${own}</script>\n<template><a>http://x.io {{ ss({ open: "p-4" }) }}</a></template>\n`,
+      "Last.vue": `<template><p>src/*</p><b :class="ss({ open: 'p-5' })" /></template>\n<script setup>\n${own}</script>\n`,
+      "Text.svelte": `<script>\n${own}</script>\n<a href="http://x.io">// {ss({ open: "p-6" })}</a>\n`,
+      "Text.astro": `---\n${own}---\n<a>http://x.io <b class={ss({ open: "p-7" })} /></a>\n`,
+      "text.mdx": `${own}\nSee http://x.io <b className={ss({ open: "p-8" })} />\n`,
+      // Docusaurus reads a `.md` as MDX, where an indented line is no block of code.
+      "text.md": `${own}\n<Card>\n\n    http://x.io <b className={ss({ open: "p-10" })} />\n\n</Card>\n`,
+      "Size.tsx": `export const A = () => <a>http://x.io {ui.ss({ md: "p-9" })}</a>;\n`,
+      "maps.ts": `export const box = { open: "p-11" };\n`,
+      "Map.tsx": `${own}import { box } from "./maps";\nexport const A = () => <a>http://x.io {ss(box)}</a>;\n`,
+    };
+    const { code, broken } = await verdict(tree, `@import "tailwindcss" prefix(tw);`);
+    expect(broken).toEqual({
+      "md:p-9": ["Size.tsx"],
+      "open:p-1": ["Url.tsx"],
+      "open:p-10": ["text.md"],
+      "open:p-11": ["Map.tsx"],
+      "open:p-2": ["Glob.tsx"],
+      "open:p-3": ["Below.js"],
+      "open:p-4": ["Hole.vue"],
+      "open:p-5": ["Last.vue"],
+      "open:p-6": ["Text.svelte"],
+      "open:p-7": ["Text.astro"],
+      "open:p-8": ["text.mdx"],
+    });
+    expect(code).toBe(1);
+  });
+
   it("reads past a Tailwind prefix the class does have", async () => {
     const tree = {
       "setup.ts": `import { configure } from "tailess";\nconfigure({ prefix: "tw" });\n`,
@@ -1288,6 +1371,18 @@ describe("a class with no rule, however its helper came to the file", () => {
     const { broken, checked } = await verdict(tree);
     expect(broken).toEqual({ "mode:block": ["ours.ts"] });
     expect(checked).toBe(1);
+  });
+
+  it("and only those where the call runs", async () => {
+    const tree = {
+      "a.ts": `ui.ss({ md: "p-4" });`,
+      "b.ts": `// was: ui.ss({ md: "p-4" });\nui.ss({ lg: "p-4" });`,
+      "README.md": '```ts\nui.ss({ md: "p-4" });\n```\n',
+    };
+    const css = `@import "tailwindcss";\n@theme { --breakpoint-md: initial; }`;
+    const { broken, checked } = await verdict(tree, css);
+    expect(broken).toEqual({ "md:p-4": ["a.ts"] });
+    expect(checked).toBe(2);
   });
 });
 
@@ -2426,6 +2521,24 @@ describe("checking what the build wrote, with --dist", () => {
         { class: "lg:p-6", files: ["a.tsx"] },
       ]),
     );
+  });
+
+  it("leaves out what only a README or a comment mentions", async () => {
+    // The plugin was pointed at `src`, say, and had no reason to list the README's example.
+    await project(".md\\:p-4{padding:1rem}");
+    await writeFile(join(dir, "README.md"), '```ts\nss({ hover: "p-2", lg: "p-6" });\n```\n');
+    await writeFile(join(dir, "b.ts"), `// was: ss({ sm: "p-2" })\nexport {};\n`);
+    const { code, output } = await check({ dist: "dist", json: true });
+    const json = JSON.parse(output);
+    expect(json.missing).toEqual([{ class: "lg:p-6", files: ["a.tsx"] }]);
+    expect(json.checked).toBe(2);
+    expect(code).toBe(1);
+
+    await writeFile(join(dir, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+    expect(await check({ dist: "dist" })).toMatchObject({
+      code: 0,
+      output: expect.stringContaining("1 runtime-built classes checked"),
+    });
   });
 
   it("lists at most --max of them", async () => {

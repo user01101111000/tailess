@@ -7,6 +7,7 @@ import {
   stateKeys,
 } from "../constants.js";
 import { type Counts, findsClass, staticValue, uncarriedClasses } from "./extract.js";
+import { inertCode, maskFile } from "./language.js";
 import { blankOf, readCalls, type Source, sourceOf } from "./names.js";
 import { recipeValues } from "./recipe.js";
 import {
@@ -17,7 +18,6 @@ import {
   extractStrings,
   functionValue,
   helperNames,
-  inertCode,
   isArrayLiteral,
   maskLiterals,
   namespaceNames,
@@ -1135,7 +1135,7 @@ export function knownCalls(
   file: string,
   handsOn: (specifier: string, name: string) => boolean,
 ): Counts {
-  const masked = maskLiterals(code);
+  const masked = maskFile(code, file);
   const through = new Set<string>();
   for (const [, list = "", from = ""] of masked.matchAll(importFrom)) {
     for (const [had, gets] of specifiers(list)) {
@@ -1155,7 +1155,7 @@ export function knownCalls(
       return from !== undefined && handsOn(from, name);
     }
     if (unbound === undefined) {
-      const blank = maskLiterals(code, true);
+      const blank = maskFile(code, file, true);
       const names = globalsReach(code, blank, file) ? [] : helperNames;
       unbound = new Set(names.filter((helper) => !binds(blank, helper)));
     }
@@ -1291,7 +1291,7 @@ export function linksOf(source: string, file?: string): Links {
   if (!mayLink(code) || (file !== undefined && proseFile.test(file)) || bundled(code)) {
     return links;
   }
-  const masked = maskLiterals(code);
+  const masked = maskFile(code, file);
   const handed = new Set<string>();
   const fromPackage = new Map<string, string>();
 
@@ -1336,9 +1336,9 @@ export function linksOf(source: string, file?: string): Links {
  * `collect` counts it when the name came through a barrel, which {@link configuresMerge}
  * cannot see from one file.
  */
-export function callsConfigureMerge(source: string): boolean {
+export function callsConfigureMerge(source: string, file?: string): boolean {
   if (!source.includes("configure")) return false;
-  return configureMerge.test(maskLiterals(source)) || mergeKeyed(source);
+  return configureMerge.test(maskFile(source, file)) || mergeKeyed(source, file);
 }
 
 /** `configure({ …, merge: … })`, within reach of the call's opening brace. */
@@ -1354,8 +1354,8 @@ const configureMerge = /\bconfigure\s*\(\s*\{[\s\S]{0,2000}?\bmerge\s*:/;
  * working code. Read off the call's own object here, so a `merge(a, b)` from lodash a
  * few lines further down is not taken for one.
  */
-function mergeKeyed(source: string): boolean {
-  const blank = maskLiterals(source, true);
+function mergeKeyed(source: string, file: string | undefined): boolean {
+  const blank = maskFile(source, file, true);
   for (const call of blank.matchAll(configureCall)) {
     const open = call.index + call[0].length - 1;
     if (topLevelKeys(blank, open).some((key) => key.name === "merge")) return true;
@@ -1372,11 +1372,11 @@ function mergeKeyed(source: string): boolean {
  * the check called one of them dead, failing `check --strict` on working code. A project
  * that configures its merge gets no dead-class reports rather than wrong ones.
  */
-export function configuresMerge(source: string): boolean {
+export function configuresMerge(source: string, file?: string): boolean {
   const code = source.startsWith("﻿") ? source.slice(1) : source;
   if (!code.includes("tailess")) return false;
-  const masked = maskLiterals(code);
-  return anyTailessImport.test(masked) && (configureMerge.test(masked) || mergeKeyed(code));
+  const masked = maskFile(code, file);
+  return anyTailessImport.test(masked) && (configureMerge.test(masked) || mergeKeyed(code, file));
 }
 
 /** A `configure({` call, and the object it is a member of when it is one. */
@@ -1455,8 +1455,9 @@ function literalValue(code: string, blank: string, from: number): string | undef
 function configureCalls(
   code: string,
   blank: string,
+  file: string | undefined,
 ): Array<{ own: boolean; bare: boolean; open: number }> {
-  const masked = maskLiterals(code);
+  const masked = maskFile(code, file);
   const named = importedNames(masked).has("configure");
   const namespaces = namespaceNames(masked);
   const calls: Array<{ own: boolean; bare: boolean; open: number }> = [];
@@ -1481,11 +1482,11 @@ function configureCalls(
  * `configure` imported from `"tailess"`, not another library's — and a property name
  * this cannot read, quoted or spread, counts as none.
  */
-export function configuresRender(source: string): boolean {
+export function configuresRender(source: string, file?: string): boolean {
   const code = source.startsWith("﻿") ? source.slice(1) : source;
   if (!code.includes("configure")) return false;
-  const blank = maskLiterals(code, true);
-  const calls = configureCalls(code, blank).filter((call) => call.own);
+  const blank = maskFile(code, file, true);
+  const calls = configureCalls(code, blank, file).filter((call) => call.own);
   for (const { open } of calls) {
     for (const { name, at } of topLevelKeys(blank, open)) {
       if (name === "merge" || name === "keys") return true;
@@ -1506,12 +1507,15 @@ export function configuresRender(source: string): boolean {
  * takes `configure` from a barrel of the project's — something one file cannot tell, so
  * `collect` decides.
  */
-export function configuredPrefixes(source: string): { own: string[]; bare: string[] } {
+export function configuredPrefixes(
+  source: string,
+  file?: string,
+): { own: string[]; bare: string[] } {
   const found = { own: [] as string[], bare: [] as string[] };
   const code = source.startsWith("﻿") ? source.slice(1) : source;
   if (!code.includes("configure") || !code.includes("prefix")) return found;
-  const blank = maskLiterals(code, true);
-  for (const { own, bare, open } of configureCalls(code, blank)) {
+  const blank = maskFile(code, file, true);
+  for (const { own, bare, open } of configureCalls(code, blank, file)) {
     if (!own && !bare) continue;
     for (const { name, at } of topLevelKeys(blank, open)) {
       if (name !== "prefix") continue;
@@ -1546,10 +1550,10 @@ const propertyName = /(?:^|[\s;,{])(?:"([^"\n]+)"|'([^'\n]+)'|([A-Za-z_$][\w$]*)
  * declaration is read back here, and the note goes quiet for that key. Either half is
  * enough: the other one is reported anyway, by the compiler or by the runtime.
  */
-export function declaredKeys(source: string): string[] {
+export function declaredKeys(source: string, file?: string): string[] {
   const code = source.startsWith("﻿") ? source.slice(1) : source;
   if (!code.includes("tailess")) return [];
-  const masked = maskLiterals(code);
+  const masked = maskFile(code, file);
   const keys = new Set<string>();
   if (anyTailessImport.test(masked)) {
     for (const [, list = ""] of masked.matchAll(configureKeys)) {
@@ -1592,17 +1596,18 @@ function bundled(code: string): boolean {
 /**
  * Every problem the scanner can prove from `code`.
  *
- * `file` is only ever read to decide whether an import statement in it is code, so a
- * caller with no path in hand loses nothing else by omitting it. `through` names what the
- * file imported from one of the project's own barrels that hands it on from tailess —
- * which `collect` alone can tell, since it takes reading the barrel.
+ * `file` says which language the code is in, and with it what is a comment there and whether
+ * an import statement is code. For a caller with no path in hand the code itself has to tell
+ * a page from a script. `through` names what the file imported from one of the project's own
+ * barrels that hands it on from tailess — which `collect` alone can tell, since it takes
+ * reading the barrel.
  */
 export function diagnose(
   source: string,
   file?: string,
   through?: ReadonlySet<string>,
 ): Diagnostic[] {
-  return diagnosticsIn(sourceOf(source), file, through);
+  return diagnosticsIn(sourceOf(source, file), file, through);
 }
 
 /** {@link diagnose}, for a file that may be read together with what it imports. */
@@ -1639,7 +1644,7 @@ export function diagnosticsIn(
     found.push(d);
   };
 
-  const masked = maskLiterals(code);
+  const masked = maskFile(code, file);
   if (file === undefined || !proseFile.test(file)) {
     renamedImports(masked, blankOf(source), report);
   }

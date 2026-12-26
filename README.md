@@ -2266,6 +2266,13 @@ no rule because nobody meant one. So a class with no rule fails the check in two
   an `on` handed more than classes, which may be waiting for an event:
   `breakpoints.on("md", debounce(() => nav.show("flex")))`.
 
+Either way the call has to be one that runs. The scanner also reads
+`// was: ss({ md: "p-4" })`, the `@example` in a doc comment and the code blocks of a
+README, since a rule too many costs little. No element is waiting for those, so a class
+that stands nowhere else never fails the check, with `--dist` or without. What counts as a
+comment is a matter of the file's own language: in the text of a page, `//` is part of a
+URL and `src/*` is a glob, and the call after them is checked.
+
 That leaves one gap. Through a wrapper of your own, `ui.ss({ mdd: "p-4" })` looks like
 someone else's `ss`, and the misspelled `mdd` passes. TypeScript refuses it if the wrapper
 keeps tailess's types, and in development the console names it when it renders.
@@ -2290,7 +2297,8 @@ const css = buildPrelude(classes);   // the @source inline(...) Tailwind needs
 
 It is Node-only — it walks the file system — which is why it is a subpath rather than
 part of `tailess` itself: the runtime pulls in no Node types at all, and that stays true.
-Also exported: `extractClasses`, `isTailwindEntry`, `tailwindPrefixIn`, `collectTheme`,
+Hand `diagnose` a file's path along with its code, since what is a comment depends on the
+language the file is in. Also exported: `extractClasses`, `isTailwindEntry`, `tailwindPrefixIn`, `collectTheme`,
 `reportDiagnostics`, `hasRule`, `selectorFor`, `defaultExtensions`, `defaultIgnore`.
 
 `extractClasses(code)` and `diagnose(code, file)` see one file and nothing around it. A

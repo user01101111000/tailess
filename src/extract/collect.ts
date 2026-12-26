@@ -474,19 +474,19 @@ async function scanFile(file: string): Promise<CacheEntry> {
   const code = await readFile(file, "utf8").catch(() => "");
   // Both walks read the same text once; diagnostics are cached beside the classes so
   // an unchanged file costs a `stat` on the next scan, exactly as before.
-  const source = sourceOf(code);
+  const source = sourceOf(code, file);
   const entry: CacheEntry = {
     mtimeMs,
     size,
     readAt,
-    merge: configuresMerge(code),
-    render: configuresRender(code),
-    prefixes: configuredPrefixes(code),
-    keys: declaredKeys(code),
+    merge: configuresMerge(code, file),
+    render: configuresRender(code, file),
+    prefixes: configuredPrefixes(code, file),
+    keys: declaredKeys(code, file),
     classes: classesIn(source),
     diagnostics: diagnosticsIn(source, file),
     links: linksOf(code, file),
-    mergeCall: callsConfigureMerge(code),
+    mergeCall: callsConfigureMerge(code, file),
     // Last: reading the calls is what fills it.
     imports: [...source.imports],
   };
@@ -738,7 +738,7 @@ function readTogether(
     } catch {
       // Deleted since the walk: it holds nothing, and the next scan does not list it.
     }
-    const source = sourceOf(code, (specifier) => {
+    const source = sourceOf(code, file, (specifier) => {
       const named = moduleFor(file, specifier, modules);
       wanted.set(specifier, named);
       return named === undefined ? undefined : open(named);
@@ -918,15 +918,8 @@ async function run(options: CollectOptions): Promise<CollectResult> {
   };
 }
 
-/**
- * Opens a file of the scan's as the scan read it, with the modules it imports a class map
- * from. `codeOf` is for reading less of each. What a gate's question tells apart is the
- * calls, not the maps.
- */
-function opener(
-  modules: Modules,
-  codeOf: (code: string, file: string) => string = (code) => code,
-): (file: string) => Source {
+/** Opens what runs of a file of the scan's, with the modules it imports a class map from. */
+function opener(modules: Modules): (file: string) => Source {
   const sources = new Map<string, Source>();
   const open = (file: string): Source => {
     const known = sources.get(file);
@@ -937,7 +930,7 @@ function opener(
     } catch {
       // Deleted since the scan.
     }
-    const source = sourceOf(codeOf(code, file), (specifier) => {
+    const source = sourceOf(runningCode(code, file), file, (specifier) => {
       const named = moduleFor(file, specifier, modules);
       return named === undefined ? undefined : open(named);
     });
@@ -960,43 +953,54 @@ export async function builtByTailess(
   scan: CollectResult,
   wanted: ReadonlySet<string>,
 ): Promise<Map<string, string[]>> {
-  const found = new Map<string, string[]>();
-  if (wanted.size === 0) return found;
+  if (wanted.size === 0) return new Map();
   const { files } = scan;
   const entries = await Promise.all(files.map(scanFile));
   const modules = modulesOf(files);
   const barrels = barrelsOf(files, entries, modules);
-  const lead = leadWith(scan.prefixes);
+  return builtWhere(scan, wanted, (code, file) =>
+    knownCalls(code, file, (specifier, name) => mayHandOn(file, specifier, name, barrels, modules)),
+  );
+}
 
-  const open = opener(modules, runningCode);
+/**
+ * Which of `wanted` the calls `counts` accepts build, and in which files: for the gate to
+ * ask about a kind of call, where {@link builtByTailess} asks whose a call is. It stops at
+ * the file that brings the answer to `enough` classes.
+ */
+export function builtBy(
+  scan: CollectResult,
+  wanted: ReadonlySet<string>,
+  counts: Counts,
+  enough = Number.POSITIVE_INFINITY,
+): Promise<Map<string, string[]>> {
+  return builtWhere(scan, wanted, () => counts, enough);
+}
+
+/**
+ * The files of `scan` where code that runs builds a class of `wanted`, by the class.
+ * `countsIn` says which calls of a file count.
+ *
+ * The scan reads the comments too, and a README's code fences. A call there puts no class on
+ * an element, so there is none to miss a rule.
+ */
+async function builtWhere(
+  scan: CollectResult,
+  wanted: ReadonlySet<string>,
+  countsIn: (code: string, file: string) => Counts,
+  enough = Number.POSITIVE_INFINITY,
+): Promise<Map<string, string[]>> {
+  const found = new Map<string, string[]>();
+  const lead = leadWith(scan.prefixes);
+  const open = opener(modulesOf(scan.files));
   const suspects = new Set([...wanted].flatMap((cls) => scan.sources?.get(cls) ?? []));
   for (const file of [...suspects].sort()) {
     // The import patterns start at the beginning of a line, and a byte order mark is not it.
     const code = (await readFile(file, "utf8").catch(() => "")).replace(/^\uFEFF/, "");
-    const known = knownCalls(code, file, (specifier, name) =>
-      mayHandOn(file, specifier, name, barrels, modules),
-    );
-    for (const cls of new Set(classesIn(open(file), known).map(lead))) {
+    for (const cls of new Set(classesIn(open(file), countsIn(code, file)).map(lead))) {
       if (wanted.has(cls)) found.set(cls, [...(found.get(cls) ?? []), file]);
     }
-  }
-  return found;
-}
-
-/**
- * Which of `wanted` the calls `counts` accepts build, read as `scan` read them: for the gate
- * to ask about a kind of call, where {@link builtByTailess} asks whose a call is.
- */
-export async function builtBy(
-  scan: CollectResult,
-  wanted: ReadonlySet<string>,
-  counts: Counts,
-): Promise<Set<string>> {
-  const found = new Set<string>();
-  const open = opener(modulesOf(scan.files));
-  const lead = leadWith(scan.prefixes);
-  for (const file of new Set([...wanted].flatMap((cls) => scan.sources?.get(cls) ?? []))) {
-    for (const cls of classesIn(open(file), counts).map(lead)) if (wanted.has(cls)) found.add(cls);
+    if (found.size >= enough) break;
   }
   return found;
 }

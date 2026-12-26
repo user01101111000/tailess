@@ -1,3 +1,4 @@
+import { maskFile } from "./language.js";
 import {
   argumentText,
   closing,
@@ -42,6 +43,8 @@ export type Open = (specifier: string) => Source | undefined;
 /** One file, and what has been worked out about it so far. */
 export interface Source {
   readonly code: string;
+  /** Its path, which says what in `code` is code: a page is mostly text. */
+  readonly file: string | undefined;
   /**
    * The modules a name standing where a map can was imported from, opened or not. What
    * tells `collect` that a file has to be read together with another one.
@@ -171,12 +174,13 @@ interface Brackets {
  */
 const maxInlined = 1_000_000;
 
-/** `code`, to be read as {@link readCalls} does. `open` gives it the rest of the project. */
-export function sourceOf(code: string, open?: Open): Source {
+/** `code` of `file`, to be read as {@link readCalls} does. `open` gives it the rest of the project. */
+export function sourceOf(code: string, file?: string, open?: Open): Source {
   return {
     // A byte order mark survives `readFile(…, "utf8")`, and an import on the first line
     // starts after it.
     code: code.startsWith("\uFEFF") ? code.slice(1) : code,
+    file,
     imports: new Set(),
     open,
     memo: {
@@ -378,7 +382,7 @@ const keyOf = ({ at, blank }: Piece): string => `${at}+${blank.length}`;
 
 /** The file with strings and comments masked, and with the code in a template's `${…}`. */
 export function blankOf(source: Source): string {
-  source.memo.blank ??= maskLiterals(source.code, true, 8);
+  source.memo.blank ??= maskFile(source.code, source.file, true, true);
   return source.memo.blank;
 }
 
