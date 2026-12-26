@@ -129,6 +129,9 @@ describe("a map held in a variable", () => {
         // biome-ignore lint/suspicious/noTemplateCurlyInString: the placeholder is the fixture
         'const box = { md: "p-8" }; const html = `<div class="${ss(box)}">`;',
         `const box = { md: "p-8" }; const a = <p className={ss(box)}>it's (</p>;`,
+        // Beside a call whose types have a comma in them: `Set<Tone>>(` looked like a method.
+        `const box = { md: "p-8" }; ss({ base: pick<Tone, Set<Tone>>(tone, "p-1"), ...box });`,
+        `const box = { md: "p-8" }; ss(open ? pick<Tone, Set<Tone>>(tone, "p-1") : box);`,
       ],
     );
     // A spread written in the call was never read either, map in a variable or not.
@@ -626,6 +629,13 @@ describe("a file nobody wrote by hand", () => {
     expect(
       classes(`const b0 = {};\n${chain.join("\n")}\nss(b${deep});\nss({ md: "p-8" });`),
     ).toEqual(["md:p-8"]);
+  });
+
+  it("still has its names followed in every call but the one that goes too deep", () => {
+    const deep = `${"[".repeat(10_000)}size${"]".repeat(10_000)}`;
+    expect(classes(`const box = { md: "p-8" };\nss({ lg: ${deep} });\nss(box);`)).toEqual([
+      "md:p-8",
+    ]);
   });
 
   it("is read in a time that follows its size", () => {

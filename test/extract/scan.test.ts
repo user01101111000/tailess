@@ -7,6 +7,7 @@ import {
   parseObject,
   scanCalls,
   splitArgs,
+  summands,
   yesOrNo,
 } from "../../src/extract/scan.js";
 
@@ -83,6 +84,37 @@ describe("splitArgs", () => {
 
   it("ignores commas inside strings", () => {
     expect(splitArgs(`"a,b", 'c,d'`)).toEqual(['"a,b"', "'c,d'"]);
+  });
+
+  it("ignores commas between type arguments", () => {
+    // Each was two arguments, the second of them `string>` or `B>`: a class nobody can
+    // read, and a breakpoint's classes one place further on than they were looked for.
+    for (const typed of [
+      `{ a: "p-1" } satisfies Record<Tone, string>`,
+      `{ a: "p-1" } as const satisfies Partial<Record<Tone, string>>`,
+      `x as Map<"a" | "b", () => void>[]`,
+      `x as Pair<\n  A,\n  Pair<B, C>\n> satisfies D`,
+      `open ? (x as Pair<A, B>) : y as Pair<A, B>`,
+      `pick<A, B>("a", "b")`,
+      `pick?.<{ a: A, b: B }, Map<A, (b: B) => A>>("a", "b")`,
+      `pick<"a>", /* , */ B>("a", "b")`,
+    ]) {
+      expect(splitArgs(`${typed}, "p-2"`), typed).toEqual([typed, '"p-2"']);
+    }
+  });
+
+  it("still splits at the comma between two comparisons", () => {
+    for (const [left, right] of [
+      ["a < b", "c > d"],
+      ["a<b", "c>d"],
+      ["a<b", "c>=d"],
+      ["a<b", '"p-1"'],
+      ['a<b&&"p-1"', 'c>(d)&&"p-2"'],
+      ['a<b?"p-1":"p-3"', 'c>(d)?"p-2":"p-4"'],
+      ["a<b", "(c)=>d"],
+    ]) {
+      expect(splitArgs(`${left},${right}`)).toEqual([left, right]);
+    }
   });
 
   it("returns an empty array for empty input", () => {
@@ -202,6 +234,46 @@ describe("operands", () => {
     expect(operands(`"a ? b : c"`)).toEqual(['"a ? b : c"']);
     expect(operands(`pick(a ? "x" : "y")`)).toEqual(['pick(a ? "x" : "y")']);
     expect(operands(`a?.b ?? "x"`)).toEqual(["a?.b", '"x"']);
+  });
+});
+
+describe("summands", () => {
+  it("takes apart what + puts together", () => {
+    expect(summands(`"text-" + size`)).toEqual(['"text-"', "size"]);
+    expect(summands(`"p-"+(open ? "4" : "2")+" flex"`)).toEqual([
+      '"p-"',
+      '(open ? "4" : "2")',
+      '" flex"',
+    ]);
+    expect(summands(`sizes[tone]! + " p-1"`)).toEqual(["sizes[tone]!", '" p-1"']);
+    expect(summands(`i++ + n`)).toEqual(["i++", "n"]);
+    expect(summands(`"a" + +n`)).toEqual(['"a"', "+n"]);
+  });
+
+  it("leaves a sign, a number's exponent, an answer and what is in brackets alone", () => {
+    for (const alone of [
+      "+n",
+      "- +n",
+      "typeof +n",
+      "i++",
+      "1e+3",
+      "1.5E+3",
+      "size + tone === key",
+      "n + 1 > 1",
+      'pick("a" + b)',
+      '["a" + b, c]',
+      '"a + b"',
+      "`a + b`",
+      "/a+b/.source",
+    ]) {
+      expect(summands(alone), alone).toEqual([alone]);
+    }
+    // Only a digit has an exponent.
+    expect(summands("size1e + tone")).toEqual(["size1e", "tone"]);
+  });
+
+  it("is no list, whatever it starts with", () => {
+    expect(operands(`["p-1", x].join(" ") + size`)).toEqual([`["p-1", x].join(" ") + size`]);
   });
 });
 

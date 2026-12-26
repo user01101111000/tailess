@@ -1485,6 +1485,110 @@ describe("shapes the gate used to pass over", () => {
     expect(code).toBe(1);
   });
 
+  it("fails --strict on what a call inside a bucket hands on, and lists the rest", async () => {
+    // The first four passed, each with a class on the page and no rule for it. The last
+    // had one as well, and its class was not even in the count.
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { cn, match, on, ss } from "tailess";
+export const f = (tone, size, className) => [
+  ss({ md: cn("p-1", className) }),
+  ss({ md: match(tone, { a: "p-1", b: size }) }),
+  on("hover", ss({ base: size })),
+  ss({ lg: { a: "p-1", b: size }[tone] }),
+];
+export const g = (tone, open) => ss({ md: match(tone, { a: "p-1", b: { underline: open } }) });
+`,
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check({ strict: true });
+    expect(output).toContain('is set to `cn("p-1", className)`, and `className` in it');
+    expect(output).toContain("and `size` in it");
+    expect(output).toContain("on() is given `ss({ base: size })` for its classes");
+    expect(output).toContain('the "lg" bucket is set to');
+    // md:p-1, md:underline and lg:p-1.
+    expect(output).toContain("3 runtime-built classes checked");
+    expect(code).toBe(1);
+  });
+
+  it("tells a key of the project's own from an option, in what a typed call is given", async () => {
+    // Going by tailess's own keys alone, the scan lost `3xl:p-1`: no CSS, and nothing said.
+    await writeFile(
+      join(dir, "setup.ts"),
+      `import { configure } from "tailess";\nconfigure({ keys: ["3xl"] });\n`,
+    );
+    await writeFile(
+      join(dir, "a.ts"),
+      `import { ss } from "tailess";\nss(define<Box>({ "3xl": "p-1" }));\n` +
+        `ss({ md: pick<Tone>(tone, { danger: "p-2" }) });\n`,
+    );
+    await writeFile(join(dir, "a.css"), `${stylesheet}\n@theme { --breakpoint-3xl: 120rem; }`);
+    const styled = await check({ strict: true });
+    expect(styled.output).toContain("2 runtime-built classes checked");
+    expect(styled.code).toBe(0);
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const lost = await check();
+    expect(lost.output).toContain("3xl:p-1");
+    expect(lost.output).not.toContain("danger");
+    expect(lost.code).toBe(1);
+  });
+
+  it("passes a typed lookup, and fails --strict on what one hands on", async () => {
+    // `md:a:p-1` was listed for the first two, and `check` failed without `--strict` too.
+    const lines = [
+      `ss({ md: match<Tone, Record<Tone, string>>(tone, { a: "p-1", b: "p-2" }) })`,
+      `ss({ md: pick<Tone>(tone, { a: "p-1", b: "p-2" }) })`,
+      `on("hover", match<Tone, Record<Tone, string>>(tone, { a: "p-1", b: size }))`,
+      `ss({ lg: names.join(" ") })`,
+    ];
+    const write = (of: string[]) =>
+      writeFile(
+        join(dir, "a.tsx"),
+        `import { match, on, ss } from "tailess";\nexport const f = (tone, size, names) => [\n${of.join(",\n")},\n];\n`,
+      );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    await write(lines.slice(0, 2));
+    const passed = await check({ strict: true });
+    expect(passed.output).toContain("2 runtime-built classes checked");
+    expect(passed.code).toBe(0);
+    await write(lines);
+    const failed = await check({ strict: true });
+    expect(failed.output).toContain("and `size` in it");
+    expect(failed.output).toContain('the "lg" bucket is set to `names.join(" ")`');
+    expect(failed.output).toContain("3 runtime-built classes checked");
+    expect(failed.code).toBe(1);
+  });
+
+  it("fails --strict on what + puts together, and passes whole classes joined with it", async () => {
+    // Each of the first three left a class on the page with no rule, and the gate passed.
+    const broken = [
+      `ss({ md: "p-1 text-" + size })`,
+      `ss({ lg: "p-" + (open ? "4" : "2") })`,
+      `data("state", "op" + tone, "p-1")`,
+    ];
+    const whole = [
+      `ss({ md: "p-1 " + "p-2" })`,
+      `ss({ lg: "p-1" + (open ? " p-2" : "") })`,
+      `data("state", n + 1 > 1 ? "open" : "closed", "p-1")`,
+    ];
+    const write = (of: string[]) =>
+      writeFile(
+        join(dir, "a.tsx"),
+        `import { data, ss } from "tailess";\nexport const f = (size, open, tone, n) => [\n${of.join(",\n")},\n];\n`,
+      );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    await write(whole);
+    const passed = await check({ strict: true });
+    expect(passed.output).toContain("6 runtime-built classes checked");
+    expect(passed.code).toBe(0);
+    await write([...broken, ...whole]);
+    const failed = await check({ strict: true });
+    expect(failed.output).toContain('is set to `"p-1 text-" + size`, and `size` in it');
+    expect(failed.output).toContain('The `+` makes "p-4"');
+    expect(failed.output).toContain('data() is given `"op" + tone` for its value');
+    expect(failed.code).toBe(1);
+  });
+
   it("prints them without failing a gate that is not strict", async () => {
     await writeFile(
       join(dir, "a.tsx"),

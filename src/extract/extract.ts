@@ -1,3 +1,4 @@
+import { rankOf } from "../constants.js";
 import { escapeCondition } from "../internal/condition.js";
 import { readCalls, type Source, sourceOf } from "./names.js";
 import { recipeValues } from "./recipe.js";
@@ -251,17 +252,27 @@ const nthVariants: Record<string, string> = {
  *
  * So does `nested`: the call stands in another one's classes, whose prefix goes in front of
  * all that is recorded here. An empty prefix is then no reason to pass anything over.
+ *
+ * And `isKey`, for the entries of an object that may be a map or a lookup's options; see
+ * {@link mapEntries}.
  */
 interface Add {
   (prefix: string, tokens: string[]): void;
   counts: Counts;
   nested: boolean;
+  isKey: IsKey;
 }
 
 /** Whether to read a call, for a caller that wants only some of a file's. */
 export type Counts = (call: RawCall) => boolean;
 
 const everyCall: Counts = () => true;
+
+/** Whether a name is one of the keys an `ss` map can have. */
+export type IsKey = (name: string) => boolean;
+
+/** One of tailess's own. A project can declare more, in another file. */
+export const isOwnKey: IsKey = (name) => rankOf(name) !== undefined;
 
 /**
  * True if every bracket and quote in `candidate` closes.
@@ -389,7 +400,11 @@ export function extractClasses(code: string): string[] {
  * reading only the calls `counts` accepts: what those alone build, so a class stacked by a
  * nested call takes both of them.
  */
-export function classesIn(source: Source, counts: Counts = everyCall): string[] {
+export function classesIn(
+  source: Source,
+  counts: Counts = everyCall,
+  isKey: IsKey = () => true,
+): string[] {
   const found = new Set<string>();
 
   const add: Add = Object.assign(
@@ -400,7 +415,7 @@ export function classesIn(source: Source, counts: Counts = everyCall): string[] 
         if (isSafeCandidate(candidate)) found.add(candidate);
       }
     },
-    { counts, nested: false },
+    { counts, nested: false, isKey },
   );
 
   for (const call of readCalls(source)) enumerate(call, add);
@@ -440,7 +455,7 @@ export function uncarriedClasses(source: Source, counts: Counts): string[] {
         if (/[{}\\]/.test(cls) || (bothQuotes(cls) && !/\s/.test(cls))) found.add(cls);
       }
     },
-    { counts, nested: false },
+    { counts, nested: false, isKey: isOwnKey },
   );
   for (const call of readCalls(source)) enumerate(call, add);
   return [...found].sort();
@@ -455,12 +470,20 @@ function bothQuotes(cls: string): boolean {
 const under = (outer: string, inner: string): string =>
   outer === "" || inner === "" ? outer + inner : `${outer}:${inner}`;
 
-/** Walk one `ss` bucket map; every class it produces carries `prefix`. */
-function enumerateMap(text: string, prefix: string, depth: number, add: Add, follow: number): void {
-  for (const { key, value } of parseObject(text)) {
-    // `base` contributes no segment of its own, exactly as at runtime.
-    enumerateValue(value, under(prefix, key === "base" ? "" : key), depth, add, follow);
-  }
+/**
+ * The entries of every bucket map `text` can be.
+ *
+ * An object that a call like `define<Box>({ md: "p-4" })` is given is one only by its keys:
+ * `pick<Tone>(tone, { danger: "p-4" })` picks from its own. No file tells a `danger` from a
+ * `3xl` that another one declares, so every entry is on the list for Tailwind, which costs
+ * the CSS nothing. `check` knows the declared keys, and goes by `isKey`: failing over
+ * `danger:p-4`, which has no rule, it would fail over code that works.
+ */
+function mapEntries(text: string, isKey: IsKey): Array<{ key: string; value: string }> {
+  const given: string[] = [];
+  const maps = objectLiterals(text, given);
+  const known = given.flatMap(parseObject).filter(({ key }) => isKey(key));
+  return [...maps.flatMap(parseObject), ...known];
 }
 
 /**
@@ -490,7 +513,7 @@ function followCalls(
 ): void {
   const stacked: Add = Object.assign(
     (inner: string, tokens: string[]) => add(under(prefix, inner), tokens),
-    { counts: add.counts, nested: true },
+    { counts: add.counts, nested: true, isKey: add.isKey },
   );
   for (const call of calls) enumerate(call, stacked, depth, follow - 1);
 }
@@ -513,18 +536,20 @@ function emitValue(text: string, prefixes: string[], add: Add, follow: number): 
 }
 
 /**
- * Whether the scanner finds a class in `text`, a class value under a prefix. The report of
- * values it cannot read asks this, so that it names none a class of which is listed.
+ * Whether the scanner finds a class in `text`, which stands under a prefix. The report of
+ * values it cannot read asks this, so that it names none a class of which is listed. In a
+ * bucket that can be one of a map: `ss({ md: useMemo<Box>(() => ({ hover: [{ flex }] })) })`.
  */
-export function findsClass(text: string): boolean {
+export function findsClass(text: string, inBucket: boolean): boolean {
   let found = false;
   const add: Add = Object.assign(
     (_prefix: string, tokens: string[]) => {
       if (tokens.length > 0) found = true;
     },
-    { counts: everyCall, nested: true },
+    { counts: everyCall, nested: true, isKey: isOwnKey },
   );
   emitValue(text, ["md"], add, maxFollow);
+  if (inBucket && !found) enumerateValue(text, "md", 0, add, maxFollow);
   return found;
 }
 
@@ -545,16 +570,20 @@ function enumerateValue(
   add: Add,
   follow: number,
 ): void {
-  const nested = depth < maxNesting ? objectLiterals(text) : [];
+  const nested = depth < maxNesting ? mapEntries(text, add.isKey) : [];
 
-  for (const inner of nested) enumerateMap(inner, scope, depth + 1, add, follow);
+  // Every class in a map carries its key. `base` contributes no segment of its own, exactly
+  // as at runtime.
+  for (const { key, value } of nested) {
+    enumerateValue(value, under(scope, key === "base" ? "" : key), depth + 1, add, follow);
+  }
 
   // A value that is *only* a map carries no classes of its own, so stopping here
   // keeps us from emitting `md:p-8` alongside the `md:hover:p-8` that was meant —
   // a candidate that resolves, and would ship a rule nothing uses. Anything else
   // (`cond && {…}`, a ternary, an array holding a clsx dictionary) may still carry
   // classes at this level, and missing one of those is the failure that matters.
-  const onlyMap = nested.length > 0 && isObjectLiteral(text);
+  const onlyMap = depth < maxNesting && isObjectLiteral(text);
 
   // With nothing in front, a call is what the top-level sweep already emitted, unless this
   // one stands in another. Then it is followed, but not out of a map: its key was just read.
@@ -589,8 +618,8 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
     // Values here are plain class values; `responsive` has no nesting.
     case "responsive": {
       emitValue(args[0] ?? "", [""], add, follow);
-      for (const literal of objectLiterals(args[1] ?? "")) {
-        for (const { key, value } of parseObject(literal)) emitValue(value, [key], add, follow);
+      for (const { key, value } of mapEntries(args[1] ?? "", add.isKey)) {
+        emitValue(value, [key], add, follow);
       }
       return;
     }

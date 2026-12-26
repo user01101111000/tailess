@@ -334,6 +334,18 @@ const cases: Array<{ src: string; env?: Record<string, unknown> }> = [
   ]),
   // An inline lookup picks one of its values; under a prefix, each value is a class.
   ...["a", "b"].map((k) => ({ src: `ss({ md: { a: "p-2", b: "p-4" }[k] })`, env: { k } })),
+  // What a lookup picks is a class value, so an object among its options is a dictionary:
+  // `md:underline` was on the page and in no list, and nothing said so.
+  ...["a", "b", "c", "d", "other"].flatMap((tone) => {
+    const options = `a: { underline: open, hidden: !open }, b: ["p-1", { italic: open }], ...{ c: cn({ flex: open }) }`;
+    const env = { tone, open: true };
+    return [
+      { src: `ss({ md: match(tone, { ${options}, d: "p-2" }, { grid: open }) })`, env },
+      { src: `on("hover", { ${options}, d: { grid: open }, other: "p-2" }[tone])`, env },
+      { src: `on("hover", ({ ${options}, d: "p-2" })?.[tone] ?? { grid: open })`, env },
+    ];
+  }),
+  { src: `ss({ md: match(1, ["p-1", { underline: true }]) })` },
   // Through a namespace import, a method call is still ours.
   { src: `t.on("hover", "underline")`, env: { t: { on } } },
   { src: `t.on(["dark", "hover"], "underline")`, env: { t: { on } } },
@@ -395,6 +407,12 @@ const cases: Array<{ src: string; env?: Record<string, unknown> }> = [
   // ended early, taking the next argument's classes with it.
   { src: `ss({ md: "p-4 \\\r\ntext-lg" }, { lg: "p-6" })` },
   { src: `ss({ md: "p-4 \\\ntext-lg" }, { lg: "p-6" })` },
+
+  // Whole classes joined with `+`: each piece is read on its own, and a space parts them.
+  ...[true, false].flatMap((open) => [
+    { src: `ss({ md: "p-4" + (open ? " m-2" : "") })`, env: { open } },
+    { src: `on("hover", (open ? "p-4 " : "") + "m-2 " + "flex")`, env: { open } },
+  ]),
 
   // A negative number in a branch. The sweep read `-1` as `1`, so the class the runtime
   // built for that branch was never enumerated, and `check` passed on the other one.
@@ -714,6 +732,11 @@ const typescriptCases: string[] = [
   // Type arguments on the call, and an angle-bracket assertion on a state list.
   `variants<any>({ variants: { s: { a: { md: "p-4" } } } })({ s: "a" })`,
   `on(<const>["dark", "hover"], "underline")`,
+  // Types on a call inside a bucket, and a map that a function in such a call returns.
+  `ss({ md: match<Tone, Record<Tone, string>>("a", { a: "p-1", b: "p-2" }) })`,
+  `on("hover", match<Tone, Options<Tone>>("b", { a: "p-1", b: { underline: true } }))`,
+  `ss({ md: ((pick) => pick<Tone, Set<Tone>>("p-1"))((cls) => cls) })`,
+  `ss(((make) => make<Box>(() => ({ md: "p-1", dark: "p-2" })))((box) => box()))`,
   // A map in a variable, with what TypeScript writes around one.
   `(() => { const box = { md: "p-8" } as const; return ss(box); })()`,
   `(() => { const box = { md: "p-8" } as const satisfies { md: string }; return ss(box); })()`,
@@ -809,8 +832,7 @@ describe("what the runtime builds from helpers in one another, the scanner finds
 
   it("and reports none of them when the class is a key", () => {
     // Listed, and reported all the same as a value nobody can read, since only a class in
-    // quotes counted: `check --strict` failed over an element with its rule. `match` is left
-    // out, because under a prefix a key without quotes in one of its options is not read.
+    // quotes counted: `check --strict` failed over an element with its rule.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const imports = `import { ${Object.keys(helpers).join(", ")} } from "tailess";\n`;
     const wrong: string[] = [];
@@ -820,7 +842,6 @@ describe("what the runtime builds from helpers in one another, the scanner finds
     ]) {
       for (const middle of places) {
         const src = outer(middle("cn({ underline: true })"));
-        if (src.includes("match(")) continue;
         const candidates = new Set(extractClasses(src));
         const emitted = evaluate(src, {}).split(/\s+/);
         const lost = emitted.filter((cls) => cls.includes(":") && !candidates.has(cls));
@@ -830,6 +851,28 @@ describe("what the runtime builds from helpers in one another, the scanner finds
       }
     }
     warn.mockRestore();
+    expect(wrong).toEqual([]);
+  });
+
+  it("and what it cannot find is reported, once, wherever it stands", () => {
+    const imports = `import { ${Object.keys(helpers).join(", ")} } from "tailess";\n`;
+    // Two are left out. `withPrefix("", …)` is reported for its prefix, whatever is under it,
+    // and a part taken out of a recipe where it is built is no call the check can follow.
+    const followed = places.filter((place) => !/^withPrefix\("",|\.root$/.test(place("")));
+    const wrong: string[] = [];
+    for (const outer of followed) {
+      for (const middle of followed) {
+        // A name nobody can follow, alone and spread beside a class that is there to read.
+        for (const inner of ["size", 'match("b", { a: "p-1", ...more })']) {
+          const src = outer(middle(inner));
+          const candidates = new Set(extractClasses(src));
+          const emitted = evaluate(src, { size: "p-9", more: { b: "p-9" } }).split(/\s+/);
+          const lost = emitted.filter((cls) => cls.includes(":") && !candidates.has(cls));
+          const said = diagnose(imports + src);
+          if (said.length !== (lost.length > 0 ? 1 : 0)) wrong.push(`${src} ×${said.length}`);
+        }
+      }
+    }
     expect(wrong).toEqual([]);
   });
 });

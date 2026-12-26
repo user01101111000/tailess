@@ -18,7 +18,7 @@ import {
   linksOf,
   runningCode,
 } from "./diagnose.js";
-import { type Counts, classesIn } from "./extract.js";
+import { type Counts, classesIn, type IsKey, isOwnKey } from "./extract.js";
 import { type Source, sourceOf } from "./names.js";
 import { helperNames } from "./scan.js";
 
@@ -993,11 +993,13 @@ async function builtWhere(
   const found = new Map<string, string[]>();
   const lead = leadWith(scan.prefixes);
   const open = opener(modulesOf(scan.files));
+  const declared = new Set(scan.keys);
+  const isKey: IsKey = (name) => isOwnKey(name) || declared.has(name);
   const suspects = new Set([...wanted].flatMap((cls) => scan.sources?.get(cls) ?? []));
   for (const file of [...suspects].sort()) {
     // The import patterns start at the beginning of a line, and a byte order mark is not it.
     const code = (await readFile(file, "utf8").catch(() => "")).replace(/^\uFEFF/, "");
-    for (const cls of new Set(classesIn(open(file), countsIn(code, file)).map(lead))) {
+    for (const cls of new Set(classesIn(open(file), countsIn(code, file), isKey).map(lead))) {
       if (wanted.has(cls)) found.set(cls, [...(found.get(cls) ?? []), file]);
     }
     if (found.size >= enough) break;

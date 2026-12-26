@@ -7,10 +7,13 @@ import {
   maskLiterals,
   normalizeKey,
   operandRanges,
+  outOfStack,
   type RawCall,
   scanCalls,
+  skipTypes,
   specifiers,
   splitArgs,
+  tooDeep,
 } from "./scan.js";
 
 /**
@@ -205,7 +208,7 @@ export function readCalls(source: Source): RawCall[] {
   } catch (error) {
     // This follows whatever is in a file as deep as it goes, and a generated one can go
     // deeper than the stack. It must not fail the build: the calls stay as written.
-    if (!(error instanceof RangeError)) throw error;
+    if (!outOfStack(error)) throw error;
     memo.calls = writtenCalls(source);
   }
   return memo.calls;
@@ -297,7 +300,7 @@ function editsOf(source: Source, call: RawCall): Edit[] {
   // with no other call is not masked, and none of its declarations is looked for.
   const given = call.args.join("\n,");
   if (!valueName.test(given) && !takenApart.test(given)) return edits;
-  if (!mayBeOurs(source, call)) return edits;
+  if (!mayBeOurs(source, call) || call.args.some(tooDeep)) return edits;
   const blank = maskLiterals(argumentText(code, call.name, at), true);
   editItems(split({ source, at: at + 1, blank }).map(entryOf), edits);
   return edits;
@@ -443,8 +446,11 @@ function values(piece: Piece): Piece[] {
 function pastType(blank: string, i: number): number {
   if (blank[i] !== "<") return -1;
   const lead = blank.slice(Math.max(0, i - 80), i).trimEnd();
-  // After a value it compares: `a < b`.
-  if (endsValue.test(lead) && !/\b(?:as|satisfies|new)\s+[\w$.]+$/.test(lead)) return -1;
+  // After a value it compares, `a < b`, unless that is called: `match<Tone, Map<Tone>>(…)`.
+  if (endsValue.test(lead) && !/\b(?:as|satisfies|new)\s+[\w$.]+$/.test(lead)) {
+    const end = skipTypes(blank, i);
+    return end === i ? -1 : end;
+  }
   let nested = 0;
   let angles = 0;
   // Bounded, since a `<` with no partner would take the walk to the end of the file.

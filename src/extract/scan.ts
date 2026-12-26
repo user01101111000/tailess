@@ -61,11 +61,13 @@ export const helperNames = [
 // right after the name left every prefixed class it built unenumerated and unstyled.
 // The comment and the type arguments are bounded, so prose like "turn on <b>" in a
 // Markdown file cannot send each match on a walk to the end of the file.
-const callPattern = new RegExp(
-  `(?<![\\w$])(${helperNames.join("|")})(?:\\s|\\/\\*[\\s\\S]{0,200}?\\*\\/)*` +
-    "(?:\\?\\.\\s*)?(?:<(?:[^<>()]|<[^<>()]{0,100}>){0,200}>\\s*)?\\(",
-  "g",
-);
+const callOf = (names: string): RegExp =>
+  new RegExp(
+    `(?<![\\w$])(${names})(?:\\s|\\/\\*[\\s\\S]{0,200}?\\*\\/)*` +
+      "(?:\\?\\.\\s*)?(?:<(?:[^<>()]|<[^<>()]{0,100}>){0,200}>\\s*)?\\(",
+    "g",
+  );
+const callPattern = callOf(helperNames.join("|"));
 
 /**
  * A second instance of {@link callPattern} for {@link outerCalls}.
@@ -74,7 +76,7 @@ const callPattern = new RegExp(
  * re-enters the search while an outer one is still walking. Sharing one regex
  * would let the inner scan rewind the outer one.
  */
-const outerCallPattern = new RegExp(callPattern.source, "g");
+const outerCallPattern = callOf(helperNames.join("|"));
 
 /**
  * How far an argument list may run before we stop reading it.
@@ -98,6 +100,12 @@ const maxCodeArgsLength = 1_000_000;
 
 /** How deep a template may nest inside its own interpolations. See {@link skipTemplate}. */
 const maxTemplateNesting = 64;
+
+/** How many class values deep a dictionary is still read, for the same reason. */
+const maxValueNesting = 64;
+
+/** How far type arguments may run, since a `<` with no partner would be walked to the end. */
+const maxTypesLength = 2000;
 
 /**
  * Skip a `'...'` or `"..."` string starting at `i`.
@@ -506,9 +514,50 @@ function readParen(code: string, open: number, recipe = false): string {
   return i >= capped ? "" : code.slice(start, i);
 }
 
+/** What stands in no type arguments, so that a `<` before it compares: `a<b && c>d`. */
+const notInTypes = /^(?:&&|\|\||=(?!>)|[!%*+\-/:;?^~])/;
+
+/** What follows type arguments and no `>` that compares: `Record<Tone, string>)`, `<A, B>(`. */
+const afterTypes = /^(?:$|[()[\]},:;?|&>`]|(?:as|satisfies)\s)/;
+
+/**
+ * Skip the type arguments that open at `i`, as in `match<Tone, Record<Tone, string>>(…)` and
+ * `as Record<Tone, { md: string }>`; returns the index past them, or `i` if the `<` there
+ * compares. They hold no value, so no comma in them ends an argument and no `{` opens a map.
+ */
+export function skipTypes(text: string, i: number): number {
+  // Right behind a name, or behind the `?.` of `pick?.<Tone>(…)`.
+  if (text[i] !== "<" || !(text[i - 1] === "." || nameChar.test(text[i - 1] ?? ""))) return i;
+  const limit = Math.min(text.length, i + maxTypesLength);
+  let nested = 0;
+  let angles = 0;
+  for (let j = i; j < limit; j += 1) {
+    const c = text[j] as string;
+    const quoted = c === "'" || c === '"' ? skipString(text, j, c) : -1;
+    const past = quoted !== -1 ? quoted : c === "`" ? skipTemplate(text, j) : skipComment(text, j);
+    if (past !== j) j = past - 1;
+    else if (c === "(" || c === "[" || c === "{") nested += 1;
+    else if (c === ")" || c === "]" || c === "}") {
+      nested -= 1;
+      if (nested < 0) return i;
+    } else if (nested > 0) continue;
+    else if (c === "<") angles += 1;
+    else if (c === ">" && text[j - 1] !== "=") {
+      angles -= 1;
+      if (angles > 0) continue;
+      const next = skipTrivia(text, j + 1);
+      return afterTypes.test(text.slice(next, next + 10)) ? j + 1 : i;
+    } else if (notInTypes.test(text.slice(j, j + 2))) return i;
+  }
+  return i;
+}
+
 /**
  * Split a comma-separated argument list at the top level, ignoring commas inside
  * strings, templates, comments, and nested `()`/`[]`/`{}`.
+ *
+ * So is one between type arguments: `{ a: "p-1" } satisfies Record<Tone, string>` is one
+ * argument, not one and a `string>` that is nobody's.
  */
 export function splitArgs(text: string): string[] {
   const args: string[] = [];
@@ -534,7 +583,7 @@ export function splitArgs(text: string): string[] {
       sawContent = true;
       continue;
     } else {
-      const j = skipComment(text, i);
+      const j = skipTypes(text, skipComment(text, i));
       if (j !== i) {
         i = j;
         continue;
@@ -836,12 +885,18 @@ function matchBrace(text: string, open: number): number {
  * — which nothing generates a rule for, so `tailess check` fails a healthy build. A
  * call this module *does* know is found by `scanCalls` on its own, and reaches here as
  * its own argument text, so nothing is lost by not descending into calls here.
+ *
+ * One of a function nobody here knows was long taken for a group when it had types on it, and
+ * `ss(useMemo<Box>(() => ({ md: "p-4" }), []))` has its CSS that way. So an object that a
+ * function in such a call returns is found all the same. One that the call is given may as
+ * well be the options of a lookup: it goes to `given`, for a caller that can tell.
  */
-export function objectLiterals(text: string): string[] {
-  const out: string[] = [];
-  // One entry per open paren, true when it opens a call; a grouping paren is
+export function objectLiterals(text: string, given: string[] = []): string[] {
+  const found: Array<{ object: string; isGiven: boolean }> = [];
+  // One entry per open paren: `null` when it opens a call, and how much was found before it
+  // when it only groups, or opens a call that was taken for a group. A grouping paren is
   // transparent, so `ss((cond ? { md: "p-6" } : { md: "p-2" }))` still reads both.
-  const frames: boolean[] = [];
+  const frames: Array<{ before: number; isGiven: boolean } | null> = [];
   let calls = 0;
   let brackets = 0;
   let i = 0;
@@ -861,7 +916,7 @@ export function objectLiterals(text: string): string[] {
       last = i - 1;
       continue;
     } else {
-      const j = skipComment(text, i);
+      const j = skipTypes(text, skipComment(text, i));
       if (j !== i) {
         i = j;
         continue;
@@ -877,18 +932,26 @@ export function objectLiterals(text: string): string[] {
     else if (c === "]") {
       if (brackets > 0) brackets -= 1;
     } else if (c === "(") {
-      const isCall = calleeBefore(text, i) !== "";
-      frames.push(isCall);
+      const { callee, gives } = callAt(text, last, i);
+      const isCall = callee !== "" && !gives;
+      // A paren in such a call only groups what the call is given, unless a `=>` is before it.
+      const isBody = text[last] === ">" && text[last - 1] === "=";
+      const isGiven = gives || (!isBody && !!frames.at(-1)?.isGiven);
+      frames.push(isCall ? null : { before: found.length, isGiven });
       if (isCall) calls += 1;
     } else if (c === ")") {
-      if (frames.pop() === true) calls -= 1;
+      const frame = frames.pop();
+      if (frame === null) calls -= 1;
+      // `({ … } as const)[tone]` is as much of a lookup as the one below.
+      else if (frame !== undefined && lookupFollows(text, i + 1)) found.length = frame.before;
     } else if (c === "{" && brackets === 0 && calls === 0) {
       const end = matchBrace(text, i);
       // `{ primary: "bg-blue-600", danger: "bg-red-600" }[tone]` is a lookup that picks
       // one value, not a map: its keys are discriminants, and reading them as variants
       // put `primary:bg-blue-600` in the candidate list for `check` to fail. The values
       // are string literals, which the sweep over this text already reads.
-      if (!lookupFollows(text, end)) out.push(text.slice(i, end));
+      const isGiven = !!frames.at(-1)?.isGiven;
+      if (!lookupFollows(text, end)) found.push({ object: text.slice(i, end), isGiven });
       last = end - 1;
       i = end;
       continue;
@@ -896,27 +959,59 @@ export function objectLiterals(text: string): string[] {
     if (!isSpace(c)) last = i;
     i += 1;
   }
+  const out: string[] = [];
+  for (const { object, isGiven } of found) (isGiven ? given : out).push(object);
   return out;
 }
 
-/** True when the object literal ending at `end` is indexed straight away: `{…}[key]`. */
+/** True when what ends at `end` is indexed straight away: `{…}[key]`, `({…})?.[key]`. */
 function lookupFollows(text: string, end: number): boolean {
   let j = end;
   while (j < text.length && /\s/.test(text[j] as string)) j += 1;
   return text[j] === "[" || (text[j] === "?" && text[j + 1] === "." && text[j + 2] === "[");
 }
 
-/** The identifier immediately before the `(` at `i`, or `""` for a grouping paren. */
-function calleeBefore(text: string, i: number): string {
-  let j = i - 1;
-  while (j >= 0) {
-    const c = text[j] as string;
-    if (c !== " " && c !== "\t" && c !== "\n" && c !== "\r") break;
-    j -= 1;
-  }
-  const end = j + 1;
-  while (j >= 0 && /[\w$]/.test(text[j] as string)) j -= 1;
-  return text.slice(j + 1, end);
+/**
+ * The name a `(` behind `last` calls, or `""` where that only groups. `last` is the last
+ * code character before it, so a comment and type arguments in between have been stepped
+ * over; `pick?.(…)` and `pick!(…)` call `pick` as well.
+ */
+function calleeBefore(text: string, last: number): string {
+  let end = last;
+  if (text[end] === "." && text[end - 1] === "?") end = skipSpaceBack(text, end - 2);
+  if (text[end] === "!") end = skipSpaceBack(text, end - 1);
+  let start = end;
+  while (start >= 0 && nameChar.test(text[start] as string)) start -= 1;
+  return text.slice(start + 1, end + 1);
+}
+
+/**
+ * What the `(` at `i` calls, if anything, given the last code character before it. `gives`
+ * is for a call that was long taken for a group, since it is written `pick<Tone>(…)`,
+ * `pick?.(…)` or `pick!(…)`. See {@link objectLiterals}.
+ */
+function callAt(text: string, last: number, i: number): { callee: string; gives: boolean } {
+  const callee = calleeBefore(text, last);
+  const plain = /[\w$]/.test(text[last] ?? "") && text.slice(last + 1, i).trim() === "";
+  return { callee, gives: !plain && !/^(?:|match|cn|clsx)$/.test(callee) };
+}
+
+/** The last character at `i` or before it that is no whitespace, or -1. */
+function skipSpaceBack(text: string, i: number): number {
+  while (i >= 0 && isSpace(text[i] as string)) i -= 1;
+  return i;
+}
+
+/**
+ * {@link calleeBefore} the other way round: where the `(` is that calls the name ending
+ * before `i`, or -1 when nothing does.
+ */
+export function callOpens(text: string, i: number): number {
+  let j = skipTrivia(text, i);
+  if (text[j] === "!") j = skipTrivia(text, j + 1);
+  if (text.startsWith("?.", j)) j += 2;
+  j = skipTrivia(text, skipTypes(text, j));
+  return text[j] === "(" ? j : -1;
 }
 
 /**
@@ -933,24 +1028,33 @@ function calleeBefore(text: string, i: number): string {
  *
  * - inside an array, or inside `cn(…)` / `clsx(…)`, an object is always a
  *   dictionary — that is the documented way to write one;
- * - inside any *other* call it is not. `match(size, { sm: "p-1" })` is a lookup
- *   whose keys are discriminant values, and reading them as classes would safelist
- *   a rule for every variant name in the project;
+ * - the options of `match(size, { sm: "p-1" })` are a lookup, whose keys are discriminant
+ *   values, and reading them as classes would safelist a rule for every variant name in
+ *   the project. What it picks is a class value, so an object *in* an option is a
+ *   dictionary, and so is one for the fallback. `{ sm: "p-1" }[size]` picks the same way;
+ * - inside any *other* call it is not;
  * - standing on its own it depends on the caller, which is what `bare` says. For
  *   `on`/`until`/`data`/… the argument is a class value, so it is a dictionary;
  *   in an `ss` bucket the same object is a nested bucket map, and
  *   {@link parseObject} reads those keys as variants instead.
+ *
+ * `listing` is false for the check that asks what an object was *meant* as. It takes no
+ * shorthand for an answer (see {@link collectKeys}), and leaves the options of a `match`
+ * out: that call is checked by itself. `depth` is how many others this value stands in.
  */
-export function dictionaryKeys(text: string, bare: boolean, shorthand = true): string[] {
+export function dictionaryKeys(text: string, bare: boolean, listing = true, depth = 0): string[] {
   const out: string[] = [];
-  // `regions` counts enclosing class-value scopes, `foreign` enclosing calls that
-  // are neither; a plain grouping paren is transparent to both.
+  if (depth > maxValueNesting) return out;
+  // `regions` counts enclosing class-value scopes, `foreign` enclosing calls that are
+  // neither. A group is read by itself, and is transparent to both.
   const frames: string[] = [];
   let regions = 0;
   let foreign = 0;
   let i = 0;
-  // The last code character, for telling a regular expression from a division.
+  // The last code character, for telling a regular expression from a division, and the one
+  // the last call ended in: a `(` right after that calls what came of it.
   let last = -1;
+  let called = -1;
   while (i < text.length) {
     const c = text[i] as string;
     if (c === "'" || c === '"') {
@@ -965,7 +1069,7 @@ export function dictionaryKeys(text: string, bare: boolean, shorthand = true): s
       last = i - 1;
       continue;
     } else {
-      const j = skipComment(text, i);
+      const j = skipTypes(text, skipComment(text, i));
       if (j !== i) {
         i = j;
         continue;
@@ -978,13 +1082,24 @@ export function dictionaryKeys(text: string, bare: boolean, shorthand = true): s
       }
     }
 
-    if (c === "{") {
+    const { callee, gives } = c === "(" ? callAt(text, last, i) : { callee: "", gives: false };
+    const isMatch = callee === "match" && listing;
+    if (c === "{" || (c === "(" && (callee === "" || isMatch || gives))) {
       const end = matchBrace(text, i);
-      // `{ sm: "underline" }[size]` is a lookup whose result is one of its values, not a
-      // dictionary whose keys become classes.
-      const dictionary = foreign === 0 && (regions > 0 || bare) && !lookupFollows(text, end);
-      if (dictionary) collectKeys(text.slice(i, end), out, shorthand);
+      // An object in such a call is no dictionary: `variants(…)({ tone })` hands on no `tone`.
+      const isCall = called !== -1 && called === last;
+      if (foreign === 0) {
+        const group = gives ? butObjects(text.slice(i, end)) : text.slice(i, end);
+        const inValue = (regions > 0 || bare) && !isCall;
+        const keys = isMatch
+          ? matchKeys(group, listing, depth + 1)
+          : lookupFollows(text, end) && !isCall
+            ? optionKeys(group, inValue, listing, depth + 1)
+            : groupKeys(group, inValue, listing, depth + 1);
+        for (const key of keys) out.push(key);
+      }
       last = end - 1;
+      if (isCall || isMatch || gives) called = last;
       i = end;
       continue;
     }
@@ -993,20 +1108,15 @@ export function dictionaryKeys(text: string, bare: boolean, shorthand = true): s
       frames.push("region");
       regions += 1;
     } else if (c === "(") {
-      const callee = calleeBefore(text, i);
-      if (callee === "cn" || callee === "clsx") {
-        frames.push("region");
-        regions += 1;
-      } else if (callee === "") {
-        frames.push("plain");
-      } else {
-        frames.push("foreign");
-        foreign += 1;
-      }
+      const region = callee === "cn" || callee === "clsx";
+      frames.push(region ? "region" : "foreign");
+      if (region) regions += 1;
+      else foreign += 1;
     } else if (c === "]" || c === ")") {
       const frame = frames.pop();
       if (frame === "region") regions -= 1;
       else if (frame === "foreign") foreign -= 1;
+      if (c === ")") called = i;
     }
     if (!isSpace(c)) last = i;
     i += 1;
@@ -1014,32 +1124,89 @@ export function dictionaryKeys(text: string, bare: boolean, shorthand = true): s
   return out;
 }
 
+/** What stands in `(…)`, which a file being typed may end without closing. */
+const inParens = (group: string): string => group.slice(1, group.endsWith(")") ? -1 : undefined);
+
+/** The `(…)` of a call without the objects it is given, which may be a lookup's options. */
+const butObjects = (args: string): string =>
+  `(${splitArgs(inParens(args))
+    .flatMap((arg) => (functionValue.test(arg) ? arg : operands(arg, true)))
+    .filter((part) => !part.startsWith("{"))
+    .join()})`;
+
+/** {@link dictionaryKeys} of a group: `(…)`, or an object, which is a dictionary if `bare`. */
+function groupKeys(group: string, bare: boolean, listing: boolean, depth: number): string[] {
+  if (group.startsWith("(")) return dictionaryKeys(inParens(group), bare, listing, depth);
+  return bare ? collectKeys(group, listing, depth) : [];
+}
+
 /**
- * Push the statically-known keys of one `{ … }` group onto `out`.
+ * {@link dictionaryKeys} of what `match(size, options, fallback)` may hand on, given its
+ * arguments. Wherever it stands they are class values, and never a map.
+ */
+function matchKeys(args: string, listing: boolean, depth: number): string[] {
+  const [, options = "", fallback = ""] = splitArgs(inParens(args));
+  return [
+    ...optionKeys(options, true, listing, depth),
+    ...dictionaryKeys(fallback, true, listing, depth),
+  ];
+}
+
+/**
+ * {@link dictionaryKeys} of what is picked from: the options of a `match`, or the object in
+ * `{ … }[size]`. An option's own key is what is asked for, so it is its value that is read.
+ */
+function optionKeys(text: string, bare: boolean, listing: boolean, depth: number): string[] {
+  // A list is picked from by number, and what stands in one is read wherever it stands.
+  const out = dictionaryKeys(text, false, listing, depth);
+  if (depth > maxValueNesting) return out;
+  for (const entry of objectLiterals(text).flatMap(entriesOf)) {
+    const keys = entry.startsWith("...")
+      ? optionKeys(entry.slice(3), bare, listing, depth + 1)
+      : dictionaryKeys(entryValue(entry) ?? "", bare, listing, depth);
+    for (const key of keys) out.push(key);
+  }
+  return out;
+}
+
+/** The entries of an object literal, each without the comments in front of it. */
+export function entriesOf(object: string): string[] {
+  return splitArgs(object.trim().replace(/^\{|\}$/g, "")).map((entry) =>
+    entry.slice(skipTrivia(entry, 0)).trim(),
+  );
+}
+
+/** What an entry of an object gives its key, whatever that is; not one with none: `{ md }`. */
+export function entryValue(entry: string): string | undefined {
+  const colon = topLevelColon(entry);
+  return colon === -1 ? undefined : entry.slice(colon + 1).trim();
+}
+
+/**
+ * The statically-known keys of one `{ … }` group.
  *
- * `shorthand` says whether `{ hidden }` counts. For enumeration it does — its key is also
+ * `listing` says whether `{ hidden }` counts. For enumeration it does — its key is also
  * its value, so `hidden` really is a class the runtime can build. For deciding whether an
  * object was *meant* as something else it does not: a destructuring parameter is written
  * `({ open, dark }) =>` and is the commonest object literal in a React file, while the
  * mistake being looked for always spells its entries out.
  */
-function collectKeys(group: string, out: string[], shorthand = true): void {
-  const close = group.lastIndexOf("}");
-  const inner = close > 0 ? group.slice(1, close) : group.slice(1);
-  for (const raw of splitArgs(inner)) {
-    const entry = raw.slice(skipTrivia(raw, 0));
+function collectKeys(group: string, listing: boolean, depth: number): string[] {
+  const out: string[] = [];
+  for (const entry of entriesOf(group)) {
     if (entry === "") continue;
     if (entry.startsWith("...")) {
       // `...(dense && { hidden: true })` adds the keys of an object written right there.
-      for (const spread of objectLiterals(entry.slice(3))) collectKeys(spread, out, shorthand);
+      for (const key of dictionaryKeys(entry.slice(3), true, listing, depth)) out.push(key);
       continue;
     }
     const colon = topLevelColon(entry);
     // No colon is shorthand — `{ hidden }` — whose key is also its value.
-    if (colon === -1 && !shorthand) continue;
+    if (colon === -1 && !listing) continue;
     const key = normalizeKey(colon === -1 ? entry : entry.slice(0, colon).trim());
     if (key !== null) out.push(key);
   }
+  return out;
 }
 
 /** Leading whitespace and comments before a property's key. */
@@ -1177,13 +1344,46 @@ function topLevel(blank: string, op: RegExp): number[] {
     const c = blank[i];
     if (c === "(" || c === "[" || c === "{") depth += 1;
     else if (c === ")" || c === "]" || c === "}") depth -= 1;
-    else if (depth === 0 && op.test(blank.slice(i, i + 2))) {
+    else if (depth === 0) {
+      // The longest one looked for is ` instanceof `.
+      const [match = ""] = op.exec(blank.slice(i, i + 12)) ?? [];
+      if (match === "") continue;
       found.push(i);
-      i += 1;
+      i += match.length - 1;
     }
   }
   return found;
 }
+
+/**
+ * How many brackets deep a value may go and still be followed to its parts. What follows one
+ * calls itself for every level, and a generated value can go deeper than the stack. That must
+ * not fail the build, and a `catch` alone cannot see to it: a pattern is compiled where it is
+ * first used, and with no stack left for that, Node 22 ends the whole process. Code written by
+ * a person nests ten deep.
+ */
+const maxBracketDepth = 200;
+
+/** Whether `text` nests too deep to be followed: see {@link maxBracketDepth}. */
+export function tooDeep(text: string): boolean {
+  // Too short to hold that many, as nearly every value is.
+  if (text.length <= 2 * maxBracketDepth) return false;
+  let depth = 0;
+  for (const [bracket] of maskLiterals(text, true).matchAll(/[([{}\])]/g)) {
+    depth += "([{".includes(bracket) ? 1 : -1;
+    if (depth > maxBracketDepth) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether `error` is the stack running out, for what goes deep with no bracket to count: a
+ * ternary with thousands of branches, a name that stands for a name. Node 26 throws a
+ * `SyntaxError` where it had a pattern to compile there.
+ */
+export const outOfStack = (error: unknown): boolean =>
+  error instanceof RangeError ||
+  (error instanceof SyntaxError && /stack overflow/i.test(error.message));
 
 /** Where the bracket opening `blank` closes, or -1. */
 export function closing(blank: string): number {
@@ -1258,13 +1458,39 @@ export function operandRanges(blank: string, from = 0, to = blank.length): [numb
  * `["sm", "md"].includes(size) ? "p-2" : "p-4"` is a condition in front of a ternary, and
  * reading it as a list kept the condition's strings and lost both branches. `keepLists`
  * hands a list back whole, for `on`, where a list is one stack of states.
+ *
+ * What `+` puts together stays one part, whatever it starts with: {@link summands} takes it
+ * apart. So does a value that is {@link tooDeep}.
  */
 export function operands(value: string, keepLists = false): string[] {
+  if (tooDeep(value)) return [value];
   return operandRanges(maskLiterals(value, true)).flatMap(([from, to]) => {
     const part = value.slice(from, to);
-    if (keepLists || !isArrayLiteral(part)) return [part];
+    if (keepLists || !isArrayLiteral(part) || summands(part).length > 1) return [part];
     return splitArgs(arrayBody(part)).flatMap((element) => operands(element));
   });
+}
+
+/** A numeric literal up to the sign of its exponent: the `1e` of `1e+3`. */
+const beforeExponent = /(?<![\w$.])\.?\d[\d_.]*[eE]$/;
+
+/**
+ * The pieces `+` puts a part of {@link operands} together from, `"text-"` and `size` of
+ * `"text-" + size`, or the part alone. A sign puts nothing together, nor does `i++` or
+ * `1e+3`, and `size + tone === "ab"` is an answer: a comparison binds looser than a `+`.
+ */
+export function summands(part: string): string[] {
+  const blank = maskLiterals(part, true);
+  if (topLevel(blank, comparison).length > 0) return [part];
+  const seams = topLevel(blank, /^\+[+=]?/).filter((at) => {
+    if (blank[at + 1] === "+" || blank[at + 1] === "=") return false;
+    let last = skipSpaceBack(blank, at - 1);
+    // `sizes[tone]! + " p-1"`
+    while (blank[last] === "!") last = skipSpaceBack(blank, last - 1);
+    // A value ends right where a `/` would divide it.
+    return !regexAfter(blank, last) && !beforeExponent.test(blank.slice(Math.max(0, at - 40), at));
+  });
+  return [-1, ...seams].map((at, i) => part.slice(at + 1, seams[i]).trim());
 }
 
 /**
@@ -1304,17 +1530,10 @@ const predicateName =
  */
 export function yesOrNo(part: string): boolean {
   const blank = maskLiterals(part.trim(), true);
-  if (/^!(?!=)/.test(blank)) return true;
-  let depth = 0;
-  for (let i = 0; i < blank.length; i += 1) {
-    const c = blank[i];
-    if (c === "(" || c === "[" || c === "{") depth += 1;
-    else if (c === ")" || c === "]" || c === "}") depth -= 1;
-    else if (depth === 0 && comparison.test(blank.slice(i, i + 12))) return true;
-  }
+  if (/^!(?!=)/.test(blank) || topLevel(blank, comparison).length > 0) return true;
   if (!blank.endsWith(")")) return false;
   // The parenthesis the last one closes, and the name in front of it.
-  depth = 0;
+  let depth = 0;
   for (let i = blank.length - 1; i >= 0; i -= 1) {
     const c = blank[i];
     if (c === ")" || c === "]" || c === "}") depth += 1;
@@ -1371,7 +1590,7 @@ export function argumentText(code: string, name: string, at: number): string {
  * reads itself, so there is nothing to enumerate, and a renamed `match` loses nothing.
  * Only the diagnostics read it, for an `ss` map written where a class value goes.
  */
-const matchPattern = /(?<![\w$])(match)\s*\(/g;
+const matchPattern = callOf("match");
 
 /** Every `match(…)` call, for the diagnostics. See {@link matchPattern}. */
 export function scanMatchCalls(code: string): RawCall[] {
