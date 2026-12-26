@@ -2589,8 +2589,8 @@ through imports, by documents of its own:
 Anywhere else every stylesheet has every class. Two on one page need the same ones:
 `hidden md:flex` in the first loses to the `hidden` of the second, unless that one has
 `md:flex` too. So nothing is left out in an app with one HTML file, for layouts inside each
-other, in SvelteKit, Nuxt or React Router's framework mode, with Turbo, under Vite's
-`cssCodeSplit: false`, or when Storybook or a config loads one of the stylesheets.
+other, in SvelteKit, Nuxt or React Router's framework mode, with Hotwire's Turbo, under
+Vite's `cssCodeSplit: false`, or when Storybook or a config loads one of the stylesheets.
 
 A component that gets onto a page without an import, as an auto-imported one does, cannot be
 seen there. Name its folder in that page's stylesheet: Tailwind needs the line for the classes
