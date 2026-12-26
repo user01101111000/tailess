@@ -1355,6 +1355,36 @@ function topLevel(blank: string, op: RegExp): number[] {
   return found;
 }
 
+/**
+ * How many brackets deep a value may go and still be followed to its parts. What follows one
+ * calls itself for every level, and a generated value can go deeper than the stack. That must
+ * not fail the build, and a `catch` alone cannot see to it: a pattern is compiled where it is
+ * first used, and with no stack left for that, Node 22 ends the whole process. Code written by
+ * a person nests ten deep.
+ */
+const maxBracketDepth = 200;
+
+/** Whether `text` nests too deep to be followed: see {@link maxBracketDepth}. */
+export function tooDeep(text: string): boolean {
+  // Too short to hold that many, as nearly every value is.
+  if (text.length <= 2 * maxBracketDepth) return false;
+  let depth = 0;
+  for (const [bracket] of maskLiterals(text, true).matchAll(/[([{}\])]/g)) {
+    depth += "([{".includes(bracket) ? 1 : -1;
+    if (depth > maxBracketDepth) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether `error` is the stack running out, for what goes deep with no bracket to count: a
+ * ternary with thousands of branches, a name that stands for a name. Node 26 throws a
+ * `SyntaxError` where it had a pattern to compile there.
+ */
+export const outOfStack = (error: unknown): boolean =>
+  error instanceof RangeError ||
+  (error instanceof SyntaxError && /stack overflow/i.test(error.message));
+
 /** Where the bracket opening `blank` closes, or -1. */
 export function closing(blank: string): number {
   let depth = 0;
@@ -1429,9 +1459,11 @@ export function operandRanges(blank: string, from = 0, to = blank.length): [numb
  * reading it as a list kept the condition's strings and lost both branches. `keepLists`
  * hands a list back whole, for `on`, where a list is one stack of states.
  *
- * What `+` puts together stays one part, whatever it starts with: {@link summands} takes it apart.
+ * What `+` puts together stays one part, whatever it starts with: {@link summands} takes it
+ * apart. So does a value that is {@link tooDeep}.
  */
 export function operands(value: string, keepLists = false): string[] {
+  if (tooDeep(value)) return [value];
   return operandRanges(maskLiterals(value, true)).flatMap(([from, to]) => {
     const part = value.slice(from, to);
     if (keepLists || !isArrayLiteral(part) || summands(part).length > 1) return [part];

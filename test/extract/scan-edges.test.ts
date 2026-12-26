@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { extractClasses } from "../../src/extract/extract.js";
-import { parseObject, scanCalls, splitArgs } from "../../src/extract/scan.js";
+import { outOfStack, parseObject, scanCalls, splitArgs } from "../../src/extract/scan.js";
 
 /**
  * The paths a normal fixture never reaches: escapes, template interpolation,
@@ -325,16 +325,34 @@ describe("pathological input never throws", () => {
     expect(() => extractClasses(`ss({ md: ${"[".repeat(50_000)}`)).not.toThrow();
   });
 
-  it("survives deeply nested lookups", () => {
-    // What a lookup picks from is read for its keys, one level at a time.
+  // What a lookup picks from is read for its keys, one level at a time.
+  it.each([
+    ["match(a,{b:", "})"],
+    ["({a:", "})[b]"],
+    ["{...", "}"],
+  ])("survives deeply nested lookups: %s", (open, close) => {
+    const nested = `${open.repeat(2500)}"p-1"${close.repeat(2500)}`;
+    expect(extractClasses(`on("hover", ${nested})`)).toEqual(["hover:p-1"]);
+  });
+
+  it("survives a value nested deeper than the stack, as a class and as a state", () => {
     for (const [open, close] of [
-      ["match(a,{b:", "})"],
-      ["({a:", "})[b]"],
-      ["{...", "}"],
+      ["[", "]"],
+      ["(on && ", ")"],
     ] as const) {
-      const nested = `${open.repeat(2500)}"p-1"${close.repeat(2500)}`;
-      expect(extractClasses(`on("hover", ${nested})`), open).toEqual(["hover:p-1"]);
+      const nested = `${open.repeat(5_000)}size${close.repeat(5_000)}`;
+      expect(() => extractClasses(`ss({ md: ${nested} })`), open).not.toThrow();
+      expect(() => extractClasses(`on(${nested}, "p-1")`), open).not.toThrow();
     }
+  });
+
+  it("knows the stack running out by both its names, and takes nothing else for it", () => {
+    expect(outOfStack(new RangeError("Maximum call stack size exceeded"))).toBe(true);
+    // What Node 26 throws where it was about to compile a pattern.
+    const pattern = "Invalid regular expression: /^&&/";
+    expect(outOfStack(new SyntaxError(`${pattern}: Stack overflow`))).toBe(true);
+    expect(outOfStack(new SyntaxError(`${pattern}: Unterminated group`))).toBe(false);
+    expect(outOfStack(new TypeError("Cannot read properties of undefined"))).toBe(false);
   });
 
   it("still finds real calls in a file that also contains junk", () => {

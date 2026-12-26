@@ -29,12 +29,14 @@ import {
   objectLiterals,
   operandRanges,
   operands,
+  outOfStack,
   parseObject,
   type RawCall,
   scanMatchCalls,
   specifiers,
   splitArgs,
   summands,
+  tooDeep,
   yesOrNo,
 } from "./scan.js";
 
@@ -505,7 +507,7 @@ function touching(texts: readonly Texts[], edge: (text: string, here: string) =>
 
 /**
  * How far down {@link textsOf} goes. A sum in a sum is judged on its own as well, with all it
- * holds, so without an end to it a value nested a thousand deep would take a minute.
+ * holds, so with no end to it the time would grow with the cube of the depth.
  */
 const deepest = 4;
 
@@ -1011,13 +1013,13 @@ const squash = (text: string): string => text.replace(/[\s_]/g, "");
  * comes last, since a call can be wrong in a way that matters more than that.
  */
 function check(call: RawCall, report: Report, own: Counts): void {
+  if (call.args.some(tooDeep)) return;
   try {
     checkArguments(call, report, own);
     dynamicArguments(call, report, own);
   } catch (error) {
-    // A value is followed as deep as it goes, and a generated one can go deeper than the
-    // stack. It must not fail the build: what was found on the way down is still reported.
-    if (!(error instanceof RangeError)) throw error;
+    // What was found on the way down is still reported.
+    if (!outOfStack(error)) throw error;
   }
 }
 

@@ -631,6 +631,13 @@ describe("a file nobody wrote by hand", () => {
     ).toEqual(["md:p-8"]);
   });
 
+  it("still has its names followed in every call but the one that goes too deep", () => {
+    const deep = `${"[".repeat(10_000)}size${"]".repeat(10_000)}`;
+    expect(classes(`const box = { md: "p-8" };\nss({ lg: ${deep} });\nss(box);`)).toEqual([
+      "md:p-8",
+    ]);
+  });
+
   it("is read in a time that follows its size", () => {
     // Each body used to be written out again for every name that led to it.
     const file = Array.from(

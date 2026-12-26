@@ -265,19 +265,22 @@ describe("this repository's own scripts", () => {
     return out;
   }
 
-  it("have the comments TypeScript says they have", () => {
-    const root = join(import.meta.dirname, "../..");
-    const files = ["src", "test", "scripts"].flatMap((folder) =>
-      readdirSync(join(root, folder), { recursive: true, encoding: "utf8" })
-        .filter((name) => /\.(?:m?ts|tsx|mjs)$/.test(name))
-        .map((name) => join(root, folder, name)),
-    );
+  const root = join(import.meta.dirname, "../..");
+  const files = ["src", "test", "scripts"].flatMap((folder) =>
+    readdirSync(join(root, folder), { recursive: true, encoding: "utf8" })
+      .filter((name) => /\.(?:m?ts|tsx|mjs)$/.test(name))
+      .map((name) => `${folder}/${name.replaceAll("\\", "/")}`),
+  );
+
+  it("are there to read", () => {
     expect(files.length).toBeGreaterThan(50);
-    for (const file of files) {
-      const code = readFileSync(file, "utf8");
-      const theirs = commentsOf(code, file);
-      const at = inertCode(code, file).findIndex((flag, i) => flag !== theirs[i]);
-      expect(at === -1 ? "" : `${file}: ${code.slice(at, at + 60)}`).toBe("");
-    }
+  });
+
+  // A test for each: a slow machine takes a quarter of a minute over all of them.
+  it.each(files)("have the comments TypeScript says they have: %s", (file) => {
+    const code = readFileSync(join(root, file), "utf8");
+    const theirs = commentsOf(code, file);
+    const at = inertCode(code, file).findIndex((flag, i) => flag !== theirs[i]);
+    expect(at === -1 ? "" : code.slice(at, at + 60)).toBe("");
   });
 });

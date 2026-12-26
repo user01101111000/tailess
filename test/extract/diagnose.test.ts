@@ -1388,9 +1388,22 @@ describe("what a call under a prefix hands on", () => {
     }
   });
 
-  it("does not fail the build on a value nested deeper than the stack", () => {
-    const deep = `${"[".repeat(1600)}size${"]".repeat(1600)}`;
-    expect(() => diag(`ss({ md: ${deep} })`)).not.toThrow();
+  it("does not follow a value nested deeper than anyone writes, which could end the stack", () => {
+    for (const [open, close] of [
+      ["[", "]"],
+      ["cn(", ")"],
+      ['"" + (', ")"],
+      ['(open ? "p-1" : ', ")"],
+    ] as const) {
+      const nested = (depth: number) => `${open.repeat(depth)}size${close.repeat(depth)}`;
+      expect(kinds(`ss({ md: ${nested(60)} })`), open).toEqual(["dynamic-value"]);
+      expect(kinds(`ss({ md: ${nested(3000)} })`), open).toEqual([]);
+    }
+  });
+
+  it("does not fail the build on a ternary with more branches than the stack has room for", () => {
+    const branches = 'open ? "p-1" : '.repeat(9000);
+    expect(() => diag(`ss({ md: ${branches}size })`)).not.toThrow();
   });
 });
 
@@ -1552,9 +1565,11 @@ describe("a class or a variant put together with +", () => {
     );
   });
 
-  it("does not take a minute over a value nested a thousand deep", () => {
-    const deep = `${'("p-1 " + '.repeat(1000)}"m-2"${")".repeat(1000)}`;
-    expect(kinds(`ss({ md: ${deep} })`)).toEqual([]);
+  it("looks four sums down for what stands next to a +, and no further", () => {
+    // Further down it is the time that counts: see `deepest`. Nobody nests five.
+    const sums = (depth: number) => `${'("" + '.repeat(depth)}"m-2"${")".repeat(depth)}`;
+    expect(kinds(`ss({ md: "p-1" + ${sums(4)} })`)).toEqual(["dynamic-value"]);
+    expect(kinds(`ss({ md: "p-1" + ${sums(5)} })`)).toEqual([]);
   });
 });
 

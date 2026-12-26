@@ -10,7 +10,8 @@ So `check --strict` can fail where it passed, on classes that had no CSS all alo
 
 A class written as a key in an option of `match` gets its CSS. `ss({ md: match(tone, { a: "p-4", b: { underline: open } }) })` built `md:underline`, and the build did not list it. The names of the options are never taken for classes, and neither are those of `({ a: "p-4", b: "p-8" } as const)[tone]`, which were.
 
-Two kinds of working code no longer trip the build:
+Three kinds of working code no longer trip the build:
 
 - A value that is a class or just an answer, `ss({ md: !open || "p-4" })`, is not reported any more.
 - Types on a call are read as types. `ss({ md: pick<Tone>(tone, { a: "p-4" }) })` was taken for a map, and `check` failed on `md:a:p-4`, which nothing builds. A comma in a type split the argument, so `until("md" as Extract<Screen, "md">, "p-4")` and a `match<Tone, Options<Tone>>(…)` under a prefix had no CSS.
+- A value nested thousands of brackets deep, as only generated code is, ended the build in `Maximum call stack size exceeded`. What goes more than 200 deep is not looked into any more.
