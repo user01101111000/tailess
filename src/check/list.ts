@@ -8,8 +8,9 @@ import {
   remote,
   resolveWithNode,
 } from "../integration/entry.js";
+import { packageOf } from "../integration/stylesheet.js";
 import { markerProperty } from "../internal/marker.js";
-import { packageOf, readPackage, readText, repositoryOf } from "./read.js";
+import { readPackage, readText, repositoryOf } from "./read.js";
 
 /**
  * The list `tailess emit` writes to a file, for a build that runs no plugin: Tailwind's own

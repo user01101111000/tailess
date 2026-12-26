@@ -117,6 +117,7 @@ so wrap one in an array: `ss([{ "font-bold": isActive }])`.
 - [`tailess/build` — the scanner, as a library](#tailessbuild--the-scanner-as-a-library)
 - [`tailess emit` — the stylesheet, as a file](#tailess-emit--the-stylesheet-as-a-file)
 - [Plugin options](#plugin-options)
+  - [Several stylesheets](#several-stylesheets)
 - [Performance](#performance)
 - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
@@ -1891,14 +1892,15 @@ that is on the page with no CSS rule behind it is named in the console:
 [tailess] No CSS rule for "md:space-y-7", which the page uses. Either Tailwind does not
 know the class, or the build never read it: it reads only classes written as literals, not
 ones from a variable, a template or a computed key, or in a map from a prop, a function or
-a package.
+a package. Where a project has several stylesheets, the rule may be in one this page does
+not load.
 ```
 
 That covers what [`tailess check`](#checking-your-build) cannot see — a computed key, and
 [a map it cannot follow](#a-map-in-a-variable) — and a typo in a hand-written `md:` class
-too.
-It speaks once a class has gone five seconds without a rule, because a save that adds one
-re-renders before the rebuilt stylesheet arrives, and it names each class once, through
+too. Its last sentence is about [several stylesheets](#several-stylesheets), each for pages of
+its own. It speaks once a class has gone five seconds without a rule, because a save that adds
+one re-renders before the rebuilt stylesheet arrives, and it names each class once, through
 [`configure({ onWarn })`](#configure--the-two-things-that-depend-on-your-project) like
 every other warning.
 
@@ -2253,7 +2255,9 @@ the plugin removed, both with a build to read and without one.
 > directions, and silently.
 
 A class passes when **any** Tailwind entry stylesheet the check finds has a rule for it,
-since a component is styled by whichever one its page loads. A stale or unrelated entry
+since a component is styled by whichever one its page loads. Where [no page loads
+two](#several-stylesheets), it has to be one that the class is for, and the finding names it:
+in the text, and as `stylesheet` in the JSON. A stale or unrelated entry
 under `--content` — a storybook, an email template, `legacy/` — can therefore vouch for a
 class the app's own stylesheet cannot build: leave it out with `--ignore`, or name the
 app's entry with `--css`.
@@ -2512,8 +2516,9 @@ never share a list file under it, even when they share the directory. Vite gives
 root under one `package.json` the same `node_modules/.vite`, and a monorepo can point
 every app at one `cacheDir`. So each app writes to a folder of its own there, keyed on
 what it scans (`content`, `extensions`, `ignore`), and builds run in parallel cannot
-swap lists. An app that scans its own directory with the defaults, in its own cache,
-writes to the plain `tailess/tailess.css`.
+swap lists. So does each stylesheet that [names its files](#several-stylesheets). An app that
+scans its own directory with the defaults, in its own cache, writes to the plain
+`tailess/tailess.css`.
 
 ```js
 // postcss.config.mjs
@@ -2559,6 +2564,38 @@ so `.storybook/preview.tsx` is still found. `dist`, `build`, `out` and `coverage
 skipped only where a build writes them — at the top of a scanned directory or beside a
 `package.json` — so a route at `app/build/page.tsx` is read like any other source. Name
 one in `ignore` to skip it everywhere.
+
+### Several stylesheets
+
+A project can have a stylesheet for its site and one for its admin area, each naming the
+files its Tailwind reads:
+
+```css
+/* src/admin/admin.css */
+@import "tailwindcss" source(none);
+@source "./";
+@source "../shared";
+```
+
+tailess goes by those lines too, as long as no page loads both stylesheets. A class built only
+in files that the admin's reads then stays out of the site's, unless a page of the site
+imports such a file. It can tell that no page loads both when each is loaded, directly or
+through imports, by documents of its own:
+
+- HTML files, as in a Vite app with several pages
+- root layouts in Next.js, each with its own `<html>`
+- layouts in Astro, each with its own `<html>`
+
+Anywhere else every stylesheet has every class. Two on one page need the same ones:
+`hidden md:flex` in the first loses to the `hidden` of the second, unless that one has
+`md:flex` too. So nothing is left out in an app with one HTML file, for layouts inside each
+other, in SvelteKit, Nuxt or React Router's framework mode, with Hotwire's Turbo, under
+Vite's `cssCodeSplit: false`, or when Storybook or a config loads one of the stylesheets.
+
+A component that gets onto a page without an import, as an auto-imported one does, cannot be
+seen there. Name its folder in that page's stylesheet: Tailwind needs the line for the classes
+that are written out in it anyway. `tailess emit` writes one list of all it scans, so give it
+the `--content` of one area for a list of that area's.
 
 ---
 
@@ -2610,6 +2647,10 @@ If the build says "Tailwind compiled this stylesheet before PostCSS ran", your
 It's almost certainly not a literal the build can read — see
 [what the scanner can and cannot see](#what-the-scanner-can-and-cannot-see). In
 development the browser console names it: `[tailess] No CSS rule for "md:p-6"`.
+
+With a stylesheet for each area of the project, the class can be in another one's list alone.
+Name the folder of the component in the `@source` of the one that lacks it — see
+[Several stylesheets](#several-stylesheets).
 
 With a Tailwind prefix, a class like `md:tw:p-6` has a variant in front of the prefix. It
 was built before `configure({ prefix })` ran, and the console says that instead — see

@@ -241,7 +241,8 @@ export function watch(
         `[tailess] No CSS rule for ${missing.join(", ")}, which the page uses. Either ` +
           "Tailwind does not know the class, or the build never read it: it reads only " +
           "classes written as literals, not ones from a variable, a template or a computed " +
-          "key, or in a map from a prop, a function or a package. " +
+          "key, or in a map from a prop, a function or a package. Where a project has " +
+          "several stylesheets, the rule may be in one this page does not load. " +
           `${readme}what-the-scanner-can-and-cannot-see`,
       );
     }

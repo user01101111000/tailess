@@ -11,7 +11,6 @@ import {
   skippedEverywhere,
 } from "../extract/collect.js";
 import { maskLiterals } from "../extract/scan.js";
-import { isTailwindEntry, resolveWithNode } from "../integration/entry.js";
 import { buildPrelude } from "../integration/inject.js";
 import {
   explainMisreads,
@@ -19,15 +18,18 @@ import {
   mergeDiagnostics,
   misreadClasses,
 } from "../integration/merge.js";
+import { atRulesIn, readSheet } from "../integration/reach.js";
 import { reportDiagnostics } from "../integration/report.js";
+import { entriesIn, shareOf } from "../integration/share.js";
 import { writeAtomically } from "../integration/sidecar.js";
+import { packageOf, stylesheetPath } from "../integration/stylesheet.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 import { hasRule } from "../internal/selector.js";
 import { type Built, readBuilt } from "./dist.js";
 import { buildsAny, type Compiled, ownBroken } from "./foreign.js";
 import { type DroppedList, droppedLists } from "./imports.js";
 import { type AsWritten, asWritten, emittedList, scriptFolders } from "./list.js";
-import { packageOf, projectOf, readPackage, readText } from "./read.js";
+import { projectOf, readPackage, readText } from "./read.js";
 import { type Command, commands, jsonResult } from "./result.js";
 import {
   findHost,
@@ -312,98 +314,9 @@ export async function version(): Promise<string> {
   return "unknown";
 }
 
-/** An `exports` entry: a path, a map of conditions, or a list of fallbacks. */
-type ExportTarget = string | null | ExportTarget[] | { [condition: string]: ExportTarget };
-
-/**
- * The file an `exports` entry names for a stylesheet: the `style` condition, which is
- * what Tailwind's own resolver asks for, else `default` — whichever comes first, since
- * conditions match in the order the package wrote them.
- */
-function styleTarget(target: ExportTarget | undefined): string | undefined {
-  if (typeof target === "string") return target;
-  if (Array.isArray(target)) {
-    for (const option of target) {
-      const found = styleTarget(option);
-      if (found) return found;
-    }
-    return undefined;
-  }
-  if (!target) return undefined;
-  for (const [condition, value] of Object.entries(target)) {
-    if (condition === "style" || condition === "default") {
-      const found = styleTarget(value);
-      if (found) return found;
-    }
-  }
-  return undefined;
-}
-
-/**
- * The directory of an installed package, found on disk rather than through Node's
- * resolver.
- *
- * `require.resolve("<pkg>/package.json")` goes through the package's `exports` map, and
- * a style-only package — tw-animate-css, which shadcn/ui's stylesheet imports, or a
- * scoped design-token package — has no reason to export its manifest. Tailwind's own
- * resolver does not need it to, so the gate cannot either.
- */
-async function packageDir(name: string, base: string): Promise<string | undefined> {
-  for (let dir = base; ; dir = dirname(dir)) {
-    const candidate = join(dir, "node_modules", name);
-    if (await stat(join(candidate, "package.json")).catch(() => undefined)) return candidate;
-    if (dirname(dir) === dir) return undefined;
-  }
-}
-
-/**
- * Resolve an `@import` the way Tailwind's Node host does.
- *
- * A bare package root resolves to JavaScript, not CSS — `require.resolve("tailwindcss")`
- * hands back `dist/lib.js` — so the package's `style` condition is what to follow, on the
- * root or on a subpath (`@import "@acme/ui/theme"`). A subpath that names the file
- * (`tailwindcss/theme.css`) resolves directly.
- */
+/** Resolve and read an `@import` the way Tailwind's Node host does: see {@link stylesheetPath}. */
 async function loadStylesheet(id: string, base: string) {
-  let path: string | undefined;
-  if (id.startsWith(".") || isAbsolute(id)) {
-    path = resolve(base, id);
-  } else {
-    try {
-      const resolved = createRequire(join(base, "_")).resolve(id);
-      if (resolved.endsWith(".css")) path = resolved;
-    } catch {
-      // A style-only export has no `require` condition; the manifest is read below.
-    }
-    if (path === undefined) {
-      const segments = id.split("/");
-      const nameLength = id.startsWith("@") ? 2 : 1;
-      const name = segments.slice(0, nameLength).join("/");
-      const subpath = segments.slice(nameLength).join("/");
-      const dir = await packageDir(name, base);
-      if (dir === undefined) throw new Error(`could not resolve "${id}" from ${base}`);
-      const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as {
-        exports?: ExportTarget;
-        style?: string;
-      };
-      const key = subpath ? `./${subpath}` : ".";
-      const { exports } = pkg;
-      // `exports` is either a map of subpaths or, for a single-entry package, the
-      // conditions for "." directly.
-      const isSubpathMap =
-        exports !== null &&
-        typeof exports === "object" &&
-        !Array.isArray(exports) &&
-        Object.keys(exports).some((k) => k.startsWith("."));
-      const entry = isSubpathMap
-        ? (exports as Record<string, ExportTarget>)[key]
-        : key === "."
-          ? exports
-          : undefined;
-      const target = styleTarget(entry);
-      path = target ? resolve(dir, target) : resolve(dir, subpath || (pkg.style ?? "index.css"));
-    }
-  }
+  const path = await stylesheetPath(id, base);
   return { base: dirname(path), path, content: await readFile(path, "utf8") };
 }
 
@@ -809,28 +722,6 @@ async function tailwindFirstNear(
   return undefined;
 }
 
-/**
- * Every Tailwind entry stylesheet under `roots`, skipping what `ignore` names.
- *
- * `--ignore` did not reach this search, so a stale `legacy/old-admin.css` anywhere under
- * `--content` stayed an entry — and since a class only has to work in one entry, it
- * vouched for the app's broken ones, with no way to leave it out short of `--css`.
- */
-async function findEntries(roots: string[], ignore: readonly string[] = []): Promise<string[]> {
-  const { files } = await collect({
-    roots,
-    extensions: ["css"],
-    ...(ignore.length ? { ignore: [...ignore] } : {}),
-  });
-  const entries: string[] = [];
-  for (const file of files) {
-    const css = await readFile(file, "utf8").catch(() => undefined);
-    if (css === undefined) continue;
-    if (await isTailwindEntry(css, file, undefined, undefined, resolveWithNode)) entries.push(file);
-  }
-  return entries;
-}
-
 /** Absolute paths, relative to the project, sorted — what a report should print. */
 function shown(paths: readonly string[] | undefined, cwd: string): string[] {
   return (paths ?? []).map((path) => posix(relative(cwd, path) || path));
@@ -1114,7 +1005,7 @@ async function runCheck(options: Options): Promise<number> {
 
   const entries = options.css
     ? [isAbsolute(options.css) ? options.css : resolve(options.cwd, options.css)]
-    : await findEntries(roots, options.ignore);
+    : await entriesIn({ roots, ignore: options.ignore });
 
   if (entries.length === 0) {
     complain(
@@ -1321,6 +1212,14 @@ async function runCheck(options: Options): Promise<number> {
   // A class only has to work in *one* stylesheet — a project can have several, and a
   // component is styled by whichever one its page loads. So a class is broken only if
   // no entry has its rule — and only an entry that generates utilities at all has a say.
+  // One whose pages are told from the others' has that say on the classes of its own: a rule
+  // in the CSS of the admin area does nothing for a page of the site.
+  const classesFor = async (entry: string, source: string): Promise<Set<string> | undefined> => {
+    const sheet = await readSheet(entry, atRulesIn(source));
+    const project = scanOptions(options, [options.cwd, ...roots]);
+    const share = await shareOf(sheet, scanned, project);
+    return share.classes.length === classes.length ? undefined : new Set(share.classes);
+  };
   const sheets: Sheet[] = [];
   const silent: string[] = [];
   // Compiling runs the project's `@plugin`s in this process, and some print — daisyUI's
@@ -1330,6 +1229,7 @@ async function runCheck(options: Options): Promise<number> {
   await guarded(async () => {
     for (const entry of entries) {
       const source = await readFile(entry, "utf8");
+      const own = await classesFor(entry, source);
       const compiler = await compile(source, { base: dirname(entry), loadModule, loadStylesheet });
       // In this order: `build` only ever adds, so each call returns everything offered
       // so far — what the stylesheet writes itself, then the bare utilities on top, then
@@ -1339,7 +1239,7 @@ async function runCheck(options: Options): Promise<number> {
       const css = compiler.build([...probe, ...sentinels]);
       const prefix = ["", ...prefixes].find((p) => hasRule(css, sentinel(p)));
       if (prefix === undefined) silent.push(entry);
-      else sheets.push({ entry, css, utilities: bare, baseline, prefix, compiler });
+      else sheets.push({ entry, css, utilities: bare, baseline, prefix, compiler, own });
     }
   });
   if (sheets.length === 0) {
@@ -1352,7 +1252,9 @@ async function runCheck(options: Options): Promise<number> {
     );
     return finish(2, { error: "no-utilities", stylesheets: shown(silent, options.cwd) });
   }
-  const { broken: unstyled, styled } = judgeAcross(classes, sheets);
+  // With `--css` that can be fewer than there are.
+  const asked = classes.filter((cls) => sheets.some(({ own }) => own?.has(cls) ?? true));
+  const { broken: unstyled, styled } = judgeAcross(asked, sheets);
   const { broken, sources } = await guarded(() => ownBroken(unstyled, scanned, prefixes, sheets));
   // Every class that compiles here, and has no rule in what the build wrote. It had no
   // reason to write one that only a README or a comment mentions.
@@ -1376,15 +1278,17 @@ async function runCheck(options: Options): Promise<number> {
   const at = stale && nearest(written, late.sources.get(stale.candidate)?.[0] ?? "");
   // Neither those nor what another library's call only seemed to build have been checked.
   const checked =
-    classes.length - (unstyled.length - broken.length) - (unwritten.length - missing.length);
+    asked.length - (unstyled.length - broken.length) - (unwritten.length - missing.length);
   if (checked === 0) return nothingToCheck();
   const distShown = dist === undefined ? "" : posix(relative(options.cwd, dist) || dist);
 
+  const sheetAt = (at: number): string => sheets[at]?.entry ?? "";
   const brokenJson = broken.map((b) => ({
     class: b.candidate,
     utility: b.utility,
     files: shown(sources.get(b.candidate), options.cwd),
     ...(b.prefix ? { prefix: b.prefix } : {}),
+    ...(b.sheet === undefined ? {} : { stylesheet: shown([sheetAt(b.sheet)], options.cwd)[0] }),
   }));
   const summary = {
     checked,
@@ -1437,7 +1341,7 @@ async function runCheck(options: Options): Promise<number> {
     return finish(0, summary);
   }
 
-  if (broken.length > 0) reportBroken(broken, checked, options, sources, complain);
+  if (broken.length > 0) reportBroken(broken, checked, options, sources, sheetAt, complain);
   if (missing.length > 0) {
     if (broken.length > 0) complain("");
     complain(
@@ -1527,6 +1431,7 @@ function reportBroken(
   total: number,
   options: Options,
   sources: ReadonlyMap<string, string[]>,
+  sheetAt: (at: number) => string,
   complain: (message: string) => void,
 ): void {
   complain(
@@ -1536,8 +1441,10 @@ function reportBroken(
   // `--max 0` means all of them: on a `@theme` that moved a breakpoint the list is the
   // whole project, and truncating it is what sends the reader to grep instead.
   const listed = options.max > 0 ? broken.slice(0, options.max) : broken;
-  for (const { candidate, utility, prefix } of listed) {
+  for (const { candidate, utility, prefix, sheet } of listed) {
     const where = shown(sources.get(candidate), options.cwd);
+    // Another stylesheet can have a rule for the class, and not be on the pages it is on.
+    const by = sheet === undefined ? "on its own" : `in ${shown([sheetAt(sheet)], options.cwd)}`;
     complain(
       `  ${candidate}\n` +
         (where.length ? `    ${where.join(", ")}\n` : "") +
@@ -1545,7 +1452,7 @@ function reportBroken(
           ? `    "${utility}" resolves, but this class does not start with the "${prefix}:" ` +
             `your CSS imports Tailwind with. Put "${prefix}:" in front of the class where ` +
             "the source writes it."
-          : `    "${utility}" resolves on its own, so the variant is what fails.`),
+          : `    "${utility}" resolves ${by}, so the variant is what fails.`),
     );
   }
   if (listed.length < broken.length) {

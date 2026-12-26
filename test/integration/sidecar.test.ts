@@ -1,6 +1,7 @@
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Reach } from "../../src/integration/reach.js";
 import {
   carriesList,
   createSidecar,
@@ -162,7 +163,7 @@ describe("importSpecifier", () => {
 
 describe("sidecarScope", () => {
   // Two instances may share a file only when they scan the same thing: the list depends on
-  // the roots, the extensions and the ignore list, and on nothing else.
+  // the roots, the extensions and the ignore list, and on the files that a stylesheet names.
   const app = (name: string) => join(dir, "apps", name);
   const scoped = /^[0-9a-f]{10}$/;
 
@@ -227,6 +228,42 @@ describe("sidecarScope", () => {
     expect(sidecarScope(join(dir, "cache"), ".cache", { roots: ["src"] })).toBe(
       sidecarScope(join(dir, "cache"), ".cache", { roots: [join(process.cwd(), "src")] }),
     );
+  });
+});
+
+describe("sidecarScope, for a stylesheet", () => {
+  const cache = () => join(dir, "node_modules", ".vite");
+  const scope = (name: string, reach: Partial<Reach> | undefined) =>
+    sidecarScope(
+      cache(),
+      ".vite",
+      { roots: [dir] },
+      {
+        file: join(dir, name),
+        reach: reach && { all: false, in: [], out: [], ...reach },
+        imports: [],
+      },
+    );
+
+  it("gives one that names its files a file of its own", () => {
+    const site = scope("site.css", { in: [join(dir, "site")] });
+    const admin = scope("admin.css", { in: [join(dir, "admin")] });
+    expect(site).toMatch(/^[0-9a-f]{10}$/);
+    expect(admin).toMatch(/^[0-9a-f]{10}$/);
+    expect(site).not.toBe(admin);
+    // Two that name the same don't need the same, being on pages of their own.
+    expect(scope("other.css", { in: [join(dir, "site")] })).not.toBe(site);
+    expect(scope("site.css", { in: [join(dir, "site")] })).toBe(site);
+    expect(scope("site.css", { all: true, out: [join(dir, "admin")] })).toMatch(/^[0-9a-f]{10}$/);
+    // A component can have a `<style>` block for each.
+    expect(scope("App.vue", { in: [join(dir, "site")] })).not.toBe(
+      scope("App.vue", { in: [join(dir, "admin")] }),
+    );
+  });
+
+  it("keeps the plain path for one that needs every class", () => {
+    expect(scope("app.css", { all: true })).toBeUndefined();
+    expect(scope("app.css", undefined)).toBeUndefined();
   });
 });
 
