@@ -135,8 +135,10 @@ fails on each. It does **not** report a computed key, or a map from a prop, a pa
 function or a package: for those the scanner enumerates nothing, so there is no candidate
 for `check` to compile and it exits 0. They look like code that works, such as
 `ss({ md: "p-4" }, className)`. A green `tailess check` does not prove them styled. Do not
-write them. Only under a prefix are they reported: `ss({ md: props.box })`. Even there, what a
-`cn`, `match` or `ss` call hands on can pass: `ss({ md: cn("p-4", className) })`.
+write them. Only under a prefix are they reported: `ss({ md: props.box })`. So is what a
+`cn`, `match` or `ss` call hands on there: `ss({ md: cn("p-4", className) })` has to be
+`ss({ md: "p-4" }, className)`. A call it does not know still passes when it has a class in
+it: `ss({ md: twMerge("p-4", className) })`.
 
 In development the browser names any variant class on the page with no CSS rule —
 `[tailess] No CSS rule for "md:p-6"` in the console, a few seconds after it renders —

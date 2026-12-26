@@ -1,3 +1,4 @@
+import { rankOf } from "../constants.js";
 import { escapeCondition } from "../internal/condition.js";
 import { readCalls, type Source, sourceOf } from "./names.js";
 import { recipeValues } from "./recipe.js";
@@ -455,12 +456,18 @@ function bothQuotes(cls: string): boolean {
 const under = (outer: string, inner: string): string =>
   outer === "" || inner === "" ? outer + inner : `${outer}:${inner}`;
 
-/** Walk one `ss` bucket map; every class it produces carries `prefix`. */
-function enumerateMap(text: string, prefix: string, depth: number, add: Add, follow: number): void {
-  for (const { key, value } of parseObject(text)) {
-    // `base` contributes no segment of its own, exactly as at runtime.
-    enumerateValue(value, under(prefix, key === "base" ? "" : key), depth, add, follow);
-  }
+/**
+ * The entries of every bucket map `text` can be.
+ *
+ * An object that a call like `define<Box>({ md: "p-4" })` is given is one only by its keys.
+ * `pick<Tone>(tone, { danger: "p-4" })` picks from its own, and `danger:p-4` has no rule, so
+ * listing that failed `check` on code that works.
+ */
+function mapEntries(text: string): Array<{ key: string; value: string }> {
+  const given: string[] = [];
+  const maps = objectLiterals(text, given);
+  const known = given.flatMap(parseObject).filter(({ key }) => rankOf(key) !== undefined);
+  return [...maps.flatMap(parseObject), ...known];
 }
 
 /**
@@ -513,10 +520,11 @@ function emitValue(text: string, prefixes: string[], add: Add, follow: number): 
 }
 
 /**
- * Whether the scanner finds a class in `text`, a class value under a prefix. The report of
- * values it cannot read asks this, so that it names none a class of which is listed.
+ * Whether the scanner finds a class in `text`, which stands under a prefix. The report of
+ * values it cannot read asks this, so that it names none a class of which is listed. In a
+ * bucket that can be one of a map: `ss({ md: useMemo<Box>(() => ({ hover: [{ flex }] })) })`.
  */
-export function findsClass(text: string): boolean {
+export function findsClass(text: string, inBucket: boolean): boolean {
   let found = false;
   const add: Add = Object.assign(
     (_prefix: string, tokens: string[]) => {
@@ -525,6 +533,7 @@ export function findsClass(text: string): boolean {
     { counts: everyCall, nested: true },
   );
   emitValue(text, ["md"], add, maxFollow);
+  if (inBucket && !found) enumerateValue(text, "md", 0, add, maxFollow);
   return found;
 }
 
@@ -545,16 +554,20 @@ function enumerateValue(
   add: Add,
   follow: number,
 ): void {
-  const nested = depth < maxNesting ? objectLiterals(text) : [];
+  const nested = depth < maxNesting ? mapEntries(text) : [];
 
-  for (const inner of nested) enumerateMap(inner, scope, depth + 1, add, follow);
+  // Every class in a map carries its key. `base` contributes no segment of its own, exactly
+  // as at runtime.
+  for (const { key, value } of nested) {
+    enumerateValue(value, under(scope, key === "base" ? "" : key), depth + 1, add, follow);
+  }
 
   // A value that is *only* a map carries no classes of its own, so stopping here
   // keeps us from emitting `md:p-8` alongside the `md:hover:p-8` that was meant —
   // a candidate that resolves, and would ship a rule nothing uses. Anything else
   // (`cond && {…}`, a ternary, an array holding a clsx dictionary) may still carry
   // classes at this level, and missing one of those is the failure that matters.
-  const onlyMap = nested.length > 0 && isObjectLiteral(text);
+  const onlyMap = depth < maxNesting && isObjectLiteral(text);
 
   // With nothing in front, a call is what the top-level sweep already emitted, unless this
   // one stands in another. Then it is followed, but not out of a map: its key was just read.
@@ -589,9 +602,7 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
     // Values here are plain class values; `responsive` has no nesting.
     case "responsive": {
       emitValue(args[0] ?? "", [""], add, follow);
-      for (const literal of objectLiterals(args[1] ?? "")) {
-        for (const { key, value } of parseObject(literal)) emitValue(value, [key], add, follow);
-      }
+      for (const { key, value } of mapEntries(args[1] ?? "")) emitValue(value, [key], add, follow);
       return;
     }
 

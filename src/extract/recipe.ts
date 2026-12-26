@@ -8,12 +8,18 @@ import {
   parseObject,
 } from "./scan.js";
 
+/** {@link objectLiterals}, and those that a call like `define<Config>({ … })` is given. */
+const objects = (text: string): string[] => {
+  const given: string[] = [];
+  return [...objectLiterals(text, given), ...given];
+};
+
 /**
  * The objects an argument can be: both of `dense ? { … } : { … }`. One from each part, since
  * the `{ … }` in `{ … } satisfies Config<{ size: "sm" | "lg" }>` after it is a type.
  */
 const objectsIn = (text = ""): string[] =>
-  operands(text, true).flatMap((part) => objectLiterals(part).slice(0, 1));
+  operands(text, true).flatMap((part) => objects(part).slice(0, 1));
 
 /** Whether an object has one of the keys only a recipe's config can have. */
 const isConfig = (object: string): boolean => configKeys.some((key) => declaresKey(object, key));
@@ -91,7 +97,7 @@ function configValues(config: string): string[] {
     // Every key, not only those a readable `slots:` named. A key that is not a slot
     // yields a candidate the runtime never builds, which `@source inline(…)` ignores; a
     // slot whose name could not be read would otherwise lose its classes outright.
-    for (const group of objectLiterals(text)) {
+    for (const group of objects(text)) {
       for (const slot of parseObject(group)) out.push(slot.value);
     }
   };
@@ -100,13 +106,13 @@ function configValues(config: string): string[] {
     if (key === "base") {
       out.push(value);
     } else if (key === "slots") {
-      for (const group of objectLiterals(value)) {
+      for (const group of objects(value)) {
         for (const slot of parseObject(group)) out.push(slot.value);
       }
     } else if (key === "variants") {
-      for (const group of objectLiterals(value)) {
+      for (const group of objects(value)) {
         for (const option of parseObject(group)) {
-          for (const choices of objectLiterals(option.value)) {
+          for (const choices of objects(option.value)) {
             for (const leaf of parseObject(choices)) part(leaf.value);
           }
         }
@@ -118,7 +124,7 @@ function configValues(config: string): string[] {
       // rules themselves are visible to it.
       const lists = arrayLiterals(value);
       const rules = lists.length > 0 ? lists.map(arrayBody) : [value];
-      for (const rule of rules.flatMap(objectLiterals)) {
+      for (const rule of rules.flatMap(objects)) {
         for (const field of parseObject(rule)) {
           // `className` is the `cva`/`tv` spelling, accepted so a ported recipe does
           // not lose its compound classes without a word.

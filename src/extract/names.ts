@@ -9,6 +9,7 @@ import {
   operandRanges,
   type RawCall,
   scanCalls,
+  skipTypes,
   specifiers,
   splitArgs,
 } from "./scan.js";
@@ -443,8 +444,11 @@ function values(piece: Piece): Piece[] {
 function pastType(blank: string, i: number): number {
   if (blank[i] !== "<") return -1;
   const lead = blank.slice(Math.max(0, i - 80), i).trimEnd();
-  // After a value it compares: `a < b`.
-  if (endsValue.test(lead) && !/\b(?:as|satisfies|new)\s+[\w$.]+$/.test(lead)) return -1;
+  // After a value it compares, `a < b`, unless that is called: `match<Tone, Map<Tone>>(…)`.
+  if (endsValue.test(lead) && !/\b(?:as|satisfies|new)\s+[\w$.]+$/.test(lead)) {
+    const end = skipTypes(blank, i);
+    return end === i ? -1 : end;
+  }
   let nested = 0;
   let angles = 0;
   // Bounded, since a `<` with no partner would take the walk to the end of the file.

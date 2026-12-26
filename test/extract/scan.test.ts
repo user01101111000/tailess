@@ -85,6 +85,37 @@ describe("splitArgs", () => {
     expect(splitArgs(`"a,b", 'c,d'`)).toEqual(['"a,b"', "'c,d'"]);
   });
 
+  it("ignores commas between type arguments", () => {
+    // Each was two arguments, the second of them `string>` or `B>`: a class nobody can
+    // read, and a breakpoint's classes one place further on than they were looked for.
+    for (const typed of [
+      `{ a: "p-1" } satisfies Record<Tone, string>`,
+      `{ a: "p-1" } as const satisfies Partial<Record<Tone, string>>`,
+      `x as Map<"a" | "b", () => void>[]`,
+      `x as Pair<\n  A,\n  Pair<B, C>\n> satisfies D`,
+      `open ? (x as Pair<A, B>) : y as Pair<A, B>`,
+      `pick<A, B>("a", "b")`,
+      `pick?.<{ a: A, b: B }, Map<A, (b: B) => A>>("a", "b")`,
+      `pick<"a>", /* , */ B>("a", "b")`,
+    ]) {
+      expect(splitArgs(`${typed}, "p-2"`), typed).toEqual([typed, '"p-2"']);
+    }
+  });
+
+  it("still splits at the comma between two comparisons", () => {
+    for (const [left, right] of [
+      ["a < b", "c > d"],
+      ["a<b", "c>d"],
+      ["a<b", "c>=d"],
+      ["a<b", '"p-1"'],
+      ['a<b&&"p-1"', 'c>(d)&&"p-2"'],
+      ['a<b?"p-1":"p-3"', 'c>(d)?"p-2":"p-4"'],
+      ["a<b", "(c)=>d"],
+    ]) {
+      expect(splitArgs(`${left},${right}`)).toEqual([left, right]);
+    }
+  });
+
   it("returns an empty array for empty input", () => {
     expect(splitArgs("")).toEqual([]);
   });

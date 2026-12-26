@@ -325,6 +325,18 @@ describe("pathological input never throws", () => {
     expect(() => extractClasses(`ss({ md: ${"[".repeat(50_000)}`)).not.toThrow();
   });
 
+  it("survives deeply nested lookups", () => {
+    // What a lookup picks from is read for its keys, one level at a time.
+    for (const [open, close] of [
+      ["match(a,{b:", "})"],
+      ["({a:", "})[b]"],
+      ["{...", "}"],
+    ] as const) {
+      const nested = `${open.repeat(2500)}"p-1"${close.repeat(2500)}`;
+      expect(extractClasses(`on("hover", ${nested})`), open).toEqual(["hover:p-1"]);
+    }
+  });
+
   it("still finds real calls in a file that also contains junk", () => {
     const junk = "`${".repeat(5_000);
     expect(extractClasses(`const x = ${junk};\nss({ lg: "grid" })`)).toContain("lg:grid");

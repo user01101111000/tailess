@@ -140,6 +140,43 @@ describe("extractClasses", () => {
       "hover:a",
       "hover:b",
     ]);
+    // Nor in brackets, where the bucket used to be read as a map: `md:block:a`.
+    const picked = `({ block: "a", flex: "b" } as const)[tone]`;
+    expect(extractClasses(`on("hover", ${picked})`)).toEqual(["hover:a", "hover:b"]);
+    expect(extractClasses(`ss({ md: ${picked} })`)).toEqual(["md:a", "md:b"]);
+  });
+
+  it("reads a dictionary that a lookup picks", () => {
+    // What it picks is a class value, and the object in one is a dictionary: the element had
+    // `md:underline`, and no list did.
+    for (const lookup of [
+      "match(tone, { block: { underline: open }, flex: [{ italic: !open }] })",
+      "match(tone, { block: cn({ underline: open }) }, { italic: !open })",
+      "match(tone, wide ? { block: { underline: open } } : { flex: { italic } })",
+      "match(tone, { block: { underline: open }, ...{ flex: { italic } } })",
+    ]) {
+      expect(extractClasses(`ss({ md: ${lookup} })`), lookup).toEqual([
+        "md:italic",
+        "md:underline",
+      ]);
+    }
+    const picked = "{ block: { underline: open }, flex: { italic } }[tone]";
+    expect(extractClasses(`on("hover", ${picked})`)).toEqual(["hover:italic", "hover:underline"]);
+    // Picked for a bucket it is a map like any other: this is `ss({ md: { hover: "a" } })`.
+    expect(extractClasses(`ss({ md: { block: { hover: "a" } }[tone] })`)).toEqual(["md:hover:a"]);
+  });
+
+  it("does not read what a recipe is called with as classes", () => {
+    const recipe = `variants({ base: "a" })`;
+    expect(extractClasses(`on("hover", ${recipe}({ block }))`)).toEqual(["hover:a"]);
+    expect(extractClasses(`on("hover", [${recipe}({ block }), { flex: open }])`)).toEqual([
+      "hover:a",
+      "hover:flex",
+    ]);
+    // Brackets around a name are no call yet, so this is one of `cn` or `clsx`.
+    expect(extractClasses(`on("hover", (open ? cn : clsx)({ block: open }))`)).toEqual([
+      "hover:block",
+    ]);
   });
 
   it("stacks one helper's prefix onto another called inside it", () => {
@@ -654,6 +691,55 @@ describe("extractClasses, nested ss() buckets", () => {
       "md:p-1",
       "md:p-8",
     ]);
+  });
+
+  it("reads a call with types on it as the same call without them", () => {
+    // Its paren was taken for one that only groups, and the options for a map: `md:a:p-1`
+    // was listed, has no rule, and `check` failed code that works.
+    const options = `{ a: "p-1", b: "p-2" }`;
+    for (const call of [
+      `match<Tone, Record<Tone, string>>(tone, ${options})`,
+      `match<Tone, Options<Tone>>(tone, ${options})`,
+      `match<Tone, { a: string; b: string }>(tone, ${options})`,
+      `match?.(tone, ${options})`,
+      `match /* by tone */ (tone, ${options})`,
+      `pick<Tone>(tone, ${options})`,
+      `styles.pick<Record<Tone, Array<() => Tone>>>(tone, ${options})`,
+      `styles.pick?.<Tone>(tone, ${options})`,
+      `pick!(tone, ${options})`,
+      `pick<Tone>(tone, (${options} as const))`,
+      `pick<Tone>(tone, (open ? ${options} : { a: "p-2" }))`,
+    ]) {
+      expect(extractClasses(`ss({ md: ${call} })`), call).toEqual(["md:p-1", "md:p-2"]);
+      expect(extractClasses(`on("hover", ${call})`), call).toEqual(["hover:p-1", "hover:p-2"]);
+    }
+    // What a recipe is called with is no map either, and `outline` alone is a class.
+    expect(extractClasses(`ss({ md: button?.({ variant: "outline" }) })`)).toEqual(["md:outline"]);
+  });
+
+  it("still reads a map that a call with types may hand on", () => {
+    // Read by that same accident, these had their CSS. Their keys tell them from options.
+    for (const code of [
+      `ss(useMemo<Box>(() => ({ md: "p-1" }), []))`,
+      `ss({ base: useMemo<Box>(() => (open ? { md: "p-1" } : {}), [open]) })`,
+      `ss(useMemo<Box>(() => (({ md: "p-1" }) as Box), []))`,
+      `ss(props.box?.({ md: "p-1" }))`,
+      // A prop can have the name of a helper.
+      `ss(props.container?.({ md: "p-1" }))`,
+      `responsive("p-2", define<Steps>({ md: "p-1" }))`,
+      `variants(define<Config>({ base: { md: "p-1" } }))`,
+      `variants({ slots: define<Slots>({ root: { md: "p-1" } }) })`,
+      `variants({ variants: define<Tones>({ tone: { a: { md: "p-1" } } }) })`,
+    ]) {
+      expect(extractClasses(code), code).toEqual(["md:p-1"]);
+    }
+    // One a function returns can have any key, and be a dictionary where a class goes.
+    expect(extractClasses(`ss(useMemo<Box>(() => ({ "3xl": "p-1" }), []))`)).toEqual(["3xl:p-1"]);
+    for (const made of ["{ underline: open }", "cn({ underline: open })", "[{ underline }]"]) {
+      expect(extractClasses(`on("hover", useMemo<Cls>(() => (${made}), []))`), made).toEqual([
+        "hover:underline",
+      ]);
+    }
   });
 
   it("does not read a lookup's keys as buckets when it stands beside a map", () => {

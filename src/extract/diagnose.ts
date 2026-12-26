@@ -14,7 +14,11 @@ import {
   anyTailessImport,
   argCount,
   arrayLiterals,
+  callOpens,
+  closing,
   dictionaryKeys,
+  entriesOf,
+  entryValue,
   extractStrings,
   functionValue,
   helperNames,
@@ -26,7 +30,6 @@ import {
   parseObject,
   type RawCall,
   scanMatchCalls,
-  skipTrivia,
   specifiers,
   splitArgs,
   valueStrings,
@@ -220,12 +223,15 @@ function classValued(text: string, key: string): boolean {
   );
 }
 
-/** A part of a value that is one string literal with a class in it — not `""`. */
-function classList(part: string): boolean {
+/** What a part of a value says when it is one string literal, or `undefined`. */
+function stringIn(part: string): string | undefined {
   const value = withoutTypes(part);
-  const strings = extractStrings(value);
-  return strings.length === 1 && /^["'`][\s\S]*["'`]$/.test(value) && /\S/.test(strings[0] ?? "");
+  // A template with `${…}` in it looks the same masked, but is no string to extract.
+  return /^(["'`])\s*\1$/.test(maskLiterals(value, true)) ? extractStrings(value)[0] : undefined;
 }
+
+/** A part of a value that is one string literal with a class in it — not `""`. */
+const classList = (part: string): boolean => /\S/.test(stringIn(part) ?? "");
 
 /**
  * Report an `ss` map handed to a helper that takes a flat class value.
@@ -332,6 +338,7 @@ const identifier = /^[A-Za-z_$][\w$]*$/;
 function dynamicBuckets(
   text: string | undefined,
   report: (d: Diagnostic) => void,
+  own: Counts,
   nested = true,
   prefix?: string,
 ): void {
@@ -346,7 +353,7 @@ function dynamicBuckets(
           : `the "${key}" bucket is set to \`${trimmed}\`` +
             (part === trimmed ? "" : `, and \`${part}\` in it`)) +
         ", which the scanner cannot read — so nothing enumerates the class it builds and it " +
-        `reaches the element with no rule. ${readable(part)}`,
+        `reaches the element with no rule. ${readable(part, own)}`,
     });
   for (const map of objectLiterals(text)) {
     // `{ … } as { md: string }` and `(x: { md: string }) => …`: a type, whose `string` is
@@ -357,11 +364,11 @@ function dynamicBuckets(
     for (const { key, value } of parseObject(map)) {
       const under = key === "base" ? prefix : key;
       const trimmed = value.trim();
-      if (nested && !isArrayLiteral(trimmed)) dynamicBuckets(value, report, nested, under);
+      if (nested && !isArrayLiteral(trimmed)) dynamicBuckets(value, report, own, nested, under);
       if (under === undefined) continue;
       // A map is looked at above, bucket by bucket; in a list it is a clsx dictionary.
-      const classes = operands(trimmed, true).filter((part) => !nested || !part.startsWith("{"));
-      const part = firstUnreadable(classes);
+      const classes = operands(trimmed, true).filter((part) => !nested || !objectIn(part));
+      const part = firstIn(classes, (value) => unreadableClass(value, own, nested));
       if (part !== undefined) unreadable(key, trimmed, part);
     }
     // `parseObject` skips shorthand, and `{ base: "p-1", md }` is `md: md` — a variable
@@ -374,69 +381,231 @@ function dynamicBuckets(
   }
 }
 
-/** A call to a helper the scanner reads, which it enumerates where it stands. */
-const helperCall = new RegExp(`^(?:${helperNames.join("|")})\\s*\\(`);
+/** What `read` finds in the first of `items` that it finds anything in. */
+function firstIn(
+  items: readonly string[],
+  read: (item: string) => string | undefined,
+): string | undefined {
+  for (const item of items) {
+    const found = read(item);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
 
-/** A call of `cn` or `clsx`, and the arguments it hands on. */
-const joinCall = /^(?:[\w$]+\s*\.\s*)*(?:cn|clsx)\s*\(([\s\S]*)\)$/;
+/** The object literal `part` is, unless something is looked up in it: `{ … }[key]`. */
+const objectIn = (part: string): string | undefined =>
+  part.startsWith("{") ? objectLiterals(part)[0] : undefined;
 
 /**
  * The first part of a class value that the scanner cannot read, or `undefined`.
  *
  * Each part that becomes a class has to be readable on its own — a literal in the other
- * branch builds a different class, and says nothing about this one. A known helper's call
- * is its own call, read where it stands. An object is a clsx dictionary, whose keys are
- * the classes, so each of them has to be there to read: `on("hover", { ...rest })` is as
- * certain a miss as `on("hover", rest)`.
+ * branch builds a different class, and says nothing about this one. An object is a clsx
+ * dictionary, whose keys are the classes, so each of them has to be there to read:
+ * `on("hover", { ...rest })` is as certain a miss as `on("hover", rest)`.
  *
- * A key is a class without quotes, so a part with no string in it can still hold one:
- * `cn({ hidden: !open })`. The scanner is asked whether it finds any, and then only what
- * `cn` joins to it is left to ask. Reported for having no string, that call failed
- * `check --strict` over a class with its rule.
+ * What a call hands on is such a part too, wherever the call puts no prefix of its own in
+ * front: every argument of `cn`, the `base` of an `ss` map, the options of `match`, the
+ * first argument of `responsive`. It takes the prefix this value is under and is judged as
+ * if it stood here. A string beside it used to vouch for it, so `cn("p-1", className)` and
+ * `match(tone, { a: "p-1", b: size })` passed, and any call of a helper passed on its name,
+ * so `on("hover", ss(size))` did — each with a class that has no rule. What a call does put
+ * a prefix on is that call's own to report, which keeps one mistake at one report.
+ *
+ * `own` tells those calls from another library's. Of a call nobody here knows, a class in it
+ * is all there is to go by: it may be what the call returns, and is listed. The `" "` of
+ * `names.join(" ")` is none, and used to vouch for the names.
  */
-function unreadableClass(value: string): string | undefined {
-  for (const part of operands(value)) {
-    if (part === "" || contributesNothing.has(part)) continue;
-    const [dictionary] = part.startsWith("{") ? objectLiterals(part) : [];
+function unreadableClass(value: string, own: Counts, inBucket = false): string | undefined {
+  return firstIn(operands(value), (part) => {
+    if (part === "" || contributesNothing.has(part)) return undefined;
+    const dictionary = objectIn(part);
     if (dictionary !== undefined) {
-      const entry = entriesOf(dictionary).find(unreadableKey);
-      if (entry !== undefined) return entry;
-    } else if (extractStrings(part).length === 0) {
-      if (part.startsWith("{") || helperCall.test(part) || functionValue.test(part)) continue;
-      if (!findsClass(part)) return part;
-      const unread = firstUnreadable(splitArgs(joinCall.exec(part)?.[1] ?? ""));
-      if (unread !== undefined) return unread;
+      return entriesOf(dictionary).find((entry) => unreadableKey(entry, own));
     }
-  }
-  return undefined;
+    if (part.startsWith("...")) return unreadableSpread(part, own, unreadableClass);
+    const held = /^[({]/.test(part) ? heldIn(part) : undefined;
+    if (held !== undefined) {
+      return held.lookedUp ? unreadableOption(held.text, own) : unreadableClass(held.text, own);
+    }
+    const call = callIn(part);
+    if (call !== undefined && (call.name === "cn" || call.name === "clsx" || own(call))) {
+      const handed = handedOn(call, own);
+      if (handed !== null) return handed;
+    }
+    // The scanner is asked whether it finds a class, since one can stand in a call without
+    // quotes, as a key: `useMemo<Classes>(() => [{ hidden: !open }], [open])`.
+    return stringIn(part) !== undefined ||
+      functionValue.test(part) ||
+      yesOrNo(part) ||
+      findsClass(part, inBucket)
+      ? undefined
+      : part;
+  });
 }
 
-const firstUnreadable = (values: string[]): string | undefined =>
-  values.map(unreadableClass).find((part) => part !== undefined);
+/**
+ * The first part the scanner cannot read of what a call hands on with no prefix of its own,
+ * `undefined` when there is none, or `null` for a call that is not one of these.
+ */
+function handedOn(call: ValueCall, own: Counts): string | null | undefined {
+  const { name, args, calledWith } = call;
+  switch (name) {
+    case "cn":
+    case "clsx":
+      return firstIn(args, (arg) => unreadableClass(arg, own));
+    case "ss":
+      return firstIn(args, (arg) => unreadableArgument(arg, own));
+    case "responsive":
+      return (
+        unreadableClass(args[0] ?? "", own) ??
+        firstIn(args.slice(1), (map) => unreadableArgument(map, own))
+      );
+    case "match": {
+      if (args.length < 2) return null;
+      const [, options = "", fallback = ""] = args;
+      const unread = unreadableOption(options, own);
+      // Options kept somewhere else are out of sight whole, and so is all this call can be.
+      return unread === options ? call.text : (unread ?? unreadableClass(fallback, own));
+    }
+    // A recipe called where it is built: its classes, and what the call adds to them. A map
+    // there is a mistake of its own, since no recipe's call is read for one.
+    case "variants": {
+      if (calledWith === undefined) return undefined;
+      const values = fieldsInView(args) ? recipeValues(args) : [];
+      const extras = calledWith
+        .slice(1)
+        .flatMap((extra) => operands(extra, true))
+        .filter((part) => objectIn(part) === undefined);
+      return (
+        firstIn(values, (value) => unreadableArgument(value, own)) ??
+        firstIn(extras, (part) => unreadableClass(part, own))
+      );
+    }
+    default:
+      return variantArguments[name] === undefined ? null : undefined;
+  }
+}
+
+/**
+ * {@link unreadableClass} for an argument of `ss`, where an object is a map. Its `base` is
+ * handed on, and so is what has no key to read: `{ ...rest }` may bring in anything.
+ */
+function unreadableArgument(text: string, own: Counts): string | undefined {
+  return firstIn(operands(text, true), (part) => {
+    const map = objectIn(part);
+    if (map === undefined) return unreadableClass(part, own, true);
+    const entry = entriesOf(map).find((entry) => entry === "base" || unnamed.test(entry));
+    if (entry !== undefined) return entry;
+    const bases = parseObject(map).filter(({ key }) => key === "base");
+    return firstIn(
+      bases.map(({ value }) => value),
+      (value) => unreadableArgument(value, own),
+    );
+  });
+}
+
+/**
+ * {@link unreadableClass} for what a lookup picks from: the options of `match`, the object
+ * in `{ … }[key]`. Its keys are what is asked for and never a class, so `[key]: "p-1"` is as
+ * good as any other entry.
+ */
+function unreadableOption(text: string, own: Counts): string | undefined {
+  return firstIn(operands(text, true), (part) => {
+    const options = objectIn(part);
+    if (options === undefined) return unreadableClass(part, own);
+    return firstIn(entriesOf(options), (entry) => {
+      if (entry.startsWith("...")) return unreadableSpread(entry, own, unreadableOption);
+      if (identifier.test(entry)) return entry;
+      return unreadableClass(entryValue(entry) ?? "", own);
+    });
+  });
+}
+
+/** What `read` finds in `...held`: the spread itself, when `held` is out of sight whole. */
+function unreadableSpread(
+  spread: string,
+  own: Counts,
+  read: (text: string, own: Counts) => string | undefined,
+): string | undefined {
+  const held = spread.slice(3).trim();
+  const unread = read(held, own);
+  return unread === held ? spread : unread;
+}
 
 /** Whether a dictionary's entry brings in classes the scanner cannot read. */
-function unreadableKey(entry: string): boolean {
-  if (entry.startsWith("...")) return unreadableClass(entry.slice(3)) !== undefined;
+function unreadableKey(entry: string, own: Counts): boolean {
+  if (entry.startsWith("...")) return unreadableClass(entry.slice(3), own) !== undefined;
   // `["font-bold"]: true` and `[on ? "underline" : "italic"]: true` hold theirs.
   const [key] = entry.startsWith("[") ? arrayLiterals(entry) : [];
-  return key !== undefined && extractStrings(key).length === 0;
+  return key !== undefined && unreadableClass(key, own) !== undefined;
 }
 
 /** An entry of an object without a key to read: `...rest`, `[key]: "p-8"`. */
 const unnamed = /^(?:\.\.\.|\[)/;
 
-/** The entries of an object literal, each without the comments in front of it. */
-const entriesOf = (object: string): string[] =>
-  splitArgs(object.trim().replace(/^\{|\}$/g, "")).map((entry) =>
-    entry.slice(skipTrivia(entry, 0)).trim(),
-  );
+/** What can follow a value and leaves it what it was: `!`, `as const`, `satisfies T`. */
+const typesOnly = /^[\s!]*(?:(?:as|satisfies)\s[\s\S]*)?$/;
+
+/** `text` cut where the bracket it opens with closes: `(size)` and ` as T`. */
+function cutAtClose(text: string): [bracketed: string, rest: string] | undefined {
+  const end = closing(maskLiterals(text, true)) + 1;
+  return end === 0 ? undefined : [text.slice(0, end), text.slice(end)];
+}
+
+/**
+ * What stands in the brackets a part opens with, where the part is nothing else but a type
+ * for it, `(open ? size : "p-1") as string`, or a lookup in it: `({ … } as const)[key]`.
+ */
+function heldIn(part: string): { text: string; lookedUp: boolean } | undefined {
+  const [text, rest] = cutAtClose(part) ?? ["", part];
+  const index = /^\s*(?:\?\.\s*)?(?=\[)/.exec(rest)?.[0].length;
+  const after = index === undefined ? rest : cutAtClose(rest.slice(index))?.[1];
+  if (after === undefined || !typesOnly.test(after)) return undefined;
+  return { text, lookedUp: index !== undefined };
+}
+
+/** A call that is all of a part. */
+interface ValueCall extends RawCall {
+  text: string;
+  /** What the function it returns is called with, right there: `variants(…)(props)`. */
+  calledWith?: string[] | undefined;
+}
+
+/** A name and what it is reached through: `ss`, `t.ss`, `props.t?.ss`. */
+const namePath = /^(?:[\w$]+\s*\??\.\s*)*[\w$]+/;
+
+function callIn(part: string): ValueCall | undefined {
+  const [path] = namePath.exec(part) ?? [];
+  const open = path === undefined ? -1 : callOpens(part, path.length);
+  const made = open === -1 ? undefined : cutAtClose(part.slice(open));
+  if (!path || !made) return undefined;
+  const [name = "", receiver = ""] = path.split(/\s*\??\.\s*/).reverse();
+  const given = (list: string) => splitArgs(list.slice(1, -1));
+  const again = name === "variants" && made[1].startsWith("(") ? cutAtClose(made[1]) : undefined;
+  if (!typesOnly.test((again ?? made)[1])) return undefined;
+  return { name, receiver, args: given(made[0]), text: part, calledWith: again && given(again[0]) };
+}
+
+/** The name a component has for the classes its caller passes: `className`, `props.class`. */
+const callersClass = /(?:^|\.)class(?:Name)?$/;
 
 /** What to write in place of `part`, which the scanner cannot read. */
-function readable(part: string): string {
-  return unnamed.test(part)
-    ? "Write its entries out, each under a key that is a literal."
-    : `Keep the class literal at the call site: match(${part}, { … }) for a lookup, or ` +
-        "vars() when the value is a number.";
+function readable(part: string, own: Counts): string {
+  if (unnamed.test(part)) return "Write its entries out, each under a key that is a literal.";
+  // Whoever uses the component picks it, in any file, so no list can hold it.
+  if (callersClass.test(withoutTypes(part))) {
+    return `Take a caller's class where nothing prefixes it: ss({ … }, ${part}).`;
+  }
+  const call = callIn(part);
+  if (call?.name === "match" && own(call) && call.args.length > 1) {
+    return `Write its options out where it is called: match(${call.args[0]}, { … }).`;
+  }
+  return (
+    `Keep the class literal at the call site: match(${part}, { … }) for a lookup, or ` +
+    "vars() when the value is a number."
+  );
 }
 
 /** `x as const`, `x satisfies T` and `x!` all hold the value `x`. */
@@ -520,7 +689,7 @@ const emptyArgument = /^(?:""|''|``|\[\s*\])$/;
  * classes contribute nothing builds nothing, and one whose variants are all empty
  * prefixes nothing, so Tailwind finds its literals wherever they live.
  */
-function dynamicArguments(call: RawCall, report: Report): void {
+function dynamicArguments(call: RawCall, report: Report, own: Counts): void {
   const { name, args } = call;
   const variant = variantArguments[name];
   if (variant === undefined) return;
@@ -533,8 +702,11 @@ function dynamicArguments(call: RawCall, report: Report): void {
     report({
       kind: "dynamic-value",
       message:
-        `${name}() is given \`${text}\` for its ${role}` +
-        (part === text ? "" : `, and \`${part}\` in it`) +
+        // A call in it can run over any number of lines.
+        (part !== text && text.length > 80
+          ? `${name}() is given \`${part}\` in its ${role}`
+          : `${name}() is given \`${text}\` for its ${role}` +
+            (part === text ? "" : `, and \`${part}\` in it`)) +
         `, which the scanner cannot read — so nothing enumerates the ${builds} with no ` +
         `rule. ${fix}`,
     });
@@ -554,14 +726,14 @@ function dynamicArguments(call: RawCall, report: Report): void {
     return;
   }
   if (given.every((text) => emptyArgument.test(text))) return;
-  const part = unreadableClass(classes);
+  const part = unreadableClass(classes, own);
   if (part === undefined) return;
   unreadable(
     "classes",
     classes,
     part,
     "class it builds, and it reaches the element",
-    readable(part),
+    readable(part, own),
   );
 }
 
@@ -687,13 +859,31 @@ const squash = (text: string): string => text.replace(/[\s_]/g, "");
  * Inspect one call: what it was given, then what of it the scanner cannot read — which
  * comes last, since a call can be wrong in a way that matters more than that.
  */
-function check(call: RawCall, report: Report): void {
-  checkArguments(call, report);
-  dynamicArguments(call, report);
+function check(call: RawCall, report: Report, own: Counts): void {
+  try {
+    checkArguments(call, report, own);
+    dynamicArguments(call, report, own);
+  } catch (error) {
+    // A value is followed as deep as it goes, and a generated one can go deeper than the
+    // stack. It must not fail the build: what was found on the way down is still reported.
+    if (!(error instanceof RangeError)) throw error;
+  }
 }
 
+/**
+ * Whether a recipe's config has every field in view. A spread among them can bring in
+ * `slots`, which makes `root` further down a part's name rather than a bucket. One inside a
+ * field cannot: `hover: match(tone, { a: "p-1", ...sizes })` is a bucket all the same.
+ */
+const fieldsInView = (args: readonly string[]): boolean =>
+  !args.some((arg) =>
+    operands(arg, true)
+      .flatMap((part) => [part, ...entriesOf(objectIn(part) ?? "")])
+      .some((text) => text.startsWith("...")),
+  );
+
 /** What one call was given, helper by helper. */
-function checkArguments(call: RawCall, report: Report): void {
+function checkArguments(call: RawCall, report: Report, own: Counts): void {
   const { name, args } = call;
 
   switch (name) {
@@ -826,7 +1016,7 @@ function checkArguments(call: RawCall, report: Report): void {
       // the scanner cannot read is worth reporting.
       for (const arg of args) {
         deadClasses(arg, report);
-        dynamicBuckets(arg, report);
+        dynamicBuckets(arg, report, own);
       }
       return;
     }
@@ -843,7 +1033,7 @@ function checkArguments(call: RawCall, report: Report): void {
         (key) => `Write it as a map for ss(): ss({ ${key}: "…" }).`,
         false,
       );
-      dynamicBuckets(args[1], report, false);
+      dynamicBuckets(args[1], report, own, false);
       // A breakpoint's value is a flat class value, not another map:
       // `responsive("p-2", { md: { hover: "p-4" } })` builds `md:hover`, which no
       // utility matches, so `check` skips it as junk and nothing else says a word.
@@ -893,11 +1083,11 @@ function checkArguments(call: RawCall, report: Report): void {
       // part's name: `{ ...card, variants: { size: { lg: { root: rootLarge } } } }` was
       // reported for a `root` bucket that is no bucket, on code that works. A conflict
       // inside one string is dead whatever the shape turns out to be, but "this bucket
-      // cannot be read" is only provable for a recipe that is all in view.
-      const inView = !args.some((arg) => maskLiterals(arg, true).includes("..."));
+      // cannot be read" is only provable for a recipe with every field in view.
+      const inView = fieldsInView(args);
       for (const value of recipeValues(args)) {
         deadClasses(value, report);
-        if (inView) dynamicBuckets(value, report);
+        if (inView) dynamicBuckets(value, report, own);
       }
       return;
     }
@@ -1655,7 +1845,7 @@ export function diagnosticsIn(
     const inert = inertCode(code, file);
     const counts: Counts = (call) => (call.at === undefined || inert[call.at] !== 1) && own(call);
     for (const call of [...readCalls(source), ...scanMatchCalls(code)]) {
-      if (counts(call)) check(call, report);
+      if (counts(call)) check(call, report, own);
     }
     for (const cls of uncarriedClasses(source, counts)) {
       // `nth("3n{1}", …)` is already named, by the helper that took the value — which the

@@ -1772,6 +1772,7 @@ data("state", open ? "open" : "closed", "p-2")      // both values
 data("level", 2, "p-2")                             // numbers and booleans
 data("dir", next ? 1 : -1, "p-2")                   // a negative number too
 data("active", tab === "home", "font-bold")         // an answer: =true and =false
+on("dark", match(tone, { a: { flex: isOpen } }))    // an option's class, never its name
 on(mode === "touch" ? "active" : "hover", "p-2")    // the branches — never "touch"
 aria("current", "page", "font-bold")                // aria-[current=page]:font-bold
 supports("display: grid", "grid")                   // the space is escaped for you
@@ -1987,15 +1988,18 @@ on the way in from a barrel too, and on the way out of one: `export { ss as tw }
 **A bucket the scanner cannot read** is the package's most common support case, and the
 type system cannot express any of it — `ss({ md: size })` is perfectly well typed and
 completely unstyled. Every part of a value under a *prefixed* key that becomes a class —
-both branches of a ternary, both sides of `||` and `??`, each array element — has to be
-one the [scanner can see](#what-the-scanner-can-and-cannot-see), and the one that is not
-is reported by name:
+both branches of a ternary, both sides of `||` and `??`, each array element, whatever a
+`cn` or a `match` in it hands on — has to be one the
+[scanner can see](#what-the-scanner-can-and-cannot-see), and the one that is not is
+reported by name:
 
 ```ts
 ss({ md: size })                 // ❌ reported
 ss({ md: `text-${scale}` })      // ❌ reported
 ss({ md: cond ? size : "p-2" })  // ❌ reported — "p-2" says nothing about `size`
 ss({ md: [size, "flex"] })       // ❌ reported
+ss({ md: cn("p-4", className) }) // ❌ reported — write ss({ md: "p-4" }, className)
+ss({ md: names.join(" ") })      // ❌ reported — a blank string is no class
 ss({ md: { ...props.box } })     // ❌ reported — a key it cannot see is no better
 ss({ base: size })               // ✅ no prefix, so Tailwind finds the literal itself
 ss({ md: cond && "p-4" })        // ✅ the sweep reads both halves
@@ -2014,6 +2018,7 @@ scanner can see:
 ```ts
 on("hover", size)                                  // ❌ reported — the classes
 on("hover", { ...flags })                          // ❌ reported — a dictionary's keys
+on("hover", ss({ base: size }))                    // ❌ reported — `base` takes the prefix here
 on(state, "p-4")                                   // ❌ reported — the state
 until(bp, "p-2")                                   // ❌ reported — the breakpoint
 withPrefix(prefix, "grid")                         // ❌ reported — the prefix
@@ -2024,9 +2029,16 @@ data("dir", next ? 1 : -1, "-translate-x-full")    // ✅ numbers too, and their
 aria("pressed", a === b, "bg-blue-50")             // ✅ an answer — =true or =false
 ```
 
-What another call in there hands on can still go unreported, with no CSS all the same: the
-`className` in `ss({ md: cn("p-4", className) })`, and the `size` in `on("hover", ss(size))`
-or in `ss({ md: match(tone, { a: "p-4", b: size }) })`.
+What a call in there hands on with no prefix of its own takes the prefix it stands under, so
+it is read as if it stood there itself: every argument of `cn`, the `base` of an `ss` map
+and what else `ss` is given, the first argument of `responsive`, the options and the
+fallback of `match`.
+
+A call the scanner does not know can still go unreported: a function of your own, `twMerge`,
+a recipe, `cn` under another name. A string in it may be the class it returns, so that is
+listed and taken for all there is. What else the call hands on has no CSS all the same: the
+`className` in `ss({ md: twMerge("p-4", className) })`, and every class of the recipe in
+`ss({ md: button({ tone: "primary" }) })`.
 
 `data` was the quietest of these. For a value it cannot read, the scanner enumerates the
 presence form, `data-[state]:`, which the call builds only for `null` or `undefined` — so
@@ -2046,10 +2058,11 @@ variants({ base: "p-4 p-2" })                           // ❌ reported — "p-4
 variants({ variants: { tone: { primary: brand } } })    // ✅ `primary` is a name, not a prefix
 ```
 
-A recipe with a spread the scanner cannot follow is not all in view — it can bring in
-`slots`, which turns what reads as a bucket key into a part's name — so there only the
-conflict inside a single string is reported, which is dead whatever the shape turns out to
-be.
+A spread among the config's own fields that the scanner cannot follow,
+`variants({ ...shared, variants })`, can bring in `slots`, which turns what reads as a bucket
+key into a part's name — so in such a recipe only the conflict inside a single string is
+reported, which is dead whatever the shape turns out to be. A spread further in changes
+nothing for what stands beside it.
 
 **An `ss` map in the wrong place.** Composition runs one way — a helper nests *inside*
 an `ss` bucket, never the reverse. Every helper's class argument is a `ClassValue`, where
