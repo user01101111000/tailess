@@ -19,6 +19,7 @@ import {
   runningCode,
 } from "./diagnose.js";
 import { type Counts, classesIn, type IsKey, isOwnKey } from "./extract.js";
+import { type Named, namedIn } from "./modules.js";
 import { type Source, sourceOf } from "./names.js";
 import { helperNames } from "./scan.js";
 
@@ -125,10 +126,11 @@ export interface CollectOptions {
   /**
    * Also record which files each class came from.
    *
-   * Off by default because the plugins never ask: they hand Tailwind a flat list, and
-   * a dev server rescans on every keystroke. `tailess check` does ask, because a
-   * report that names a broken class without naming a file leaves the reader grepping
-   * escaped selectors by hand.
+   * Off by default because the plugins seldom ask: they hand Tailwind a flat list, and
+   * a dev server rescans on every keystroke. Only a stylesheet that names the files its
+   * Tailwind reads needs to know. `tailess check` always asks, because a report that names
+   * a broken class without naming a file leaves the reader grepping escaped selectors by
+   * hand.
    */
   provenance?: boolean | undefined;
 }
@@ -183,6 +185,11 @@ export interface CollectResult {
    * `provenance` was asked for. Sorted, so a report reads the same on every run.
    */
   sources?: Map<string, string[]> | undefined;
+  /**
+   * The files of {@link files} found through a link, present with {@link sources}. A folder
+   * is walked through the first link that leads to it, so others may lead to them as well.
+   */
+  linked?: Set<string> | undefined;
 }
 
 /** A {@link Diagnostic} together with the file it was found in. */
@@ -218,6 +225,8 @@ interface CacheEntry {
   through?: { names: string; diagnostics: Diagnostic[] };
   /** The modules a name standing where a class map can comes from; see `Source.imports`. */
   imports: string[];
+  /** What it says of the page it is part of, once {@link namesIn} was asked. */
+  named?: Named;
   /** The file read together with those modules; see {@link readTogether}. */
   together?: Together;
 }
@@ -262,7 +271,7 @@ const mtimeTick = 2000;
  * this module, so a module-level map left `clearCache()` from `tailess/build` unable to
  * reach the plugin's. The key names this entry shape.
  */
-const cache = shared("tailess.scan-cache.7", () => new Map<string, CacheEntry>());
+const cache = shared("tailess.scan-cache.8", () => new Map<string, CacheEntry>());
 
 /**
  * Scans already running, keyed by their options. A build with many stylesheets asks
@@ -302,15 +311,22 @@ export function isScannable(
   return extensions.has(extname(file).slice(1).toLowerCase());
 }
 
+/** What a scan came to through links. */
+interface Followed {
+  /** The folders they lead to, by their real paths, so that each is walked once. */
+  folders: Set<string>;
+  files: Set<string>;
+}
+
 /** Recursively collect scannable files under `root`. */
 async function walk(
   root: string,
   extensions: Set<string>,
   ignore: Set<string>,
   found: string[],
-  outputs: ReadonlySet<string> = outputDirs,
-  top = true,
-  links: Set<string> = new Set(),
+  outputs: ReadonlySet<string>,
+  top: boolean,
+  links: Followed,
 ): Promise<void> {
   let entries: Dirent[];
   try {
@@ -416,21 +432,25 @@ async function follow(
   ignore: Set<string>,
   found: string[],
   outputs: ReadonlySet<string>,
-  links: Set<string>,
+  links: Followed,
 ): Promise<void> {
   const info = await stat(link).catch(() => undefined);
+  const reached: string[] = [];
   if (info?.isFile()) {
-    if (isScannable(link, extensions)) found.push(link);
-    return;
+    if (isScannable(link, extensions)) reached.push(link);
+  } else if (info?.isDirectory()) {
+    const target = await realpath(link).catch(() => undefined);
+    if (target === undefined || links.folders.has(target)) return;
+    // Claimed before the next await: two links to one folder are followed concurrently.
+    links.folders.add(target);
+    const here = await realpath(parent).catch(() => parent);
+    if (here === target || here.startsWith(target + sep)) return;
+    await walk(link, extensions, ignore, reached, outputs, false, links);
   }
-  if (!info?.isDirectory()) return;
-  const target = await realpath(link).catch(() => undefined);
-  if (target === undefined || links.has(target)) return;
-  // Claimed before the next await: two links to one folder are followed concurrently.
-  links.add(target);
-  const here = await realpath(parent).catch(() => parent);
-  if (here === target || here.startsWith(target + sep)) return;
-  await walk(link, extensions, ignore, found, outputs, false, links);
+  for (const file of reached) {
+    found.push(file);
+    links.files.add(file);
+  }
 }
 
 /** Read one file, reusing the cached extraction when it hasn't changed. */
@@ -798,6 +818,8 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
     [...options.roots].sort(),
     [...(options.extensions ?? [])].sort(),
     [...(options.ignore ?? [])].sort(),
+    // Or a caller that asks for it is handed a scan already running without it.
+    options.provenance === true,
   ]);
 
   const running = inFlight.get(key);
@@ -817,7 +839,16 @@ function leadWith(prefixes: Iterable<string>): (cls: string) => string {
   };
 }
 
-async function run(options: CollectOptions): Promise<CollectResult> {
+/** The files a scan reads, and how it came to them. */
+interface Listing {
+  files: string[];
+  roots: string[];
+  extensions: Set<string>;
+  links: Followed;
+}
+
+/** Walk the roots, and read none of what is there. */
+async function list(options: CollectOptions): Promise<Listing> {
   const extensions = normalizeExtensions(options.extensions);
   // The output names are position-sensitive, unless the project names one itself — then
   // it is skipped wherever it is, like every other entry it lists.
@@ -825,15 +856,23 @@ async function run(options: CollectOptions): Promise<CollectResult> {
 
   const roots = [...new Set(options.roots.map((p) => resolve(p)))];
   const walked: string[] = [];
-  const links = new Set<string>();
+  const links: Followed = { folders: new Set(), files: new Set() };
   await Promise.all(
     roots.map((root) => walk(root, extensions, ignore, walked, outputDirs, true, links)),
   );
   // Overlapping roots — `src` and `src/components`, the whole project and one of its
   // folders — reach the same file twice. Read twice, it counted twice and reported every
   // diagnostic in it twice, which is what `check --json` then handed CI.
-  const files = [...new Set(walked)].sort();
+  return { files: [...new Set(walked)].sort(), roots, extensions, links };
+}
 
+/** The files a scan with these options reads. */
+export async function listFiles(options: CollectOptions): Promise<string[]> {
+  return (await list(options)).files;
+}
+
+async function run(options: CollectOptions): Promise<CollectResult> {
+  const { files, roots, extensions, links } = await list(options);
   const classes = new Set<string>();
   const keys = new Set<string>();
   const diagnostics: FileDiagnostic[] = [];
@@ -914,8 +953,29 @@ async function run(options: CollectOptions): Promise<CollectResult> {
     ),
     prefixes: [...prefixes].sort(),
     ownMerge,
-    ...(sources ? { sources } : {}),
+    ...(sources ? { sources, linked: links.files } : {}),
   };
+}
+
+/**
+ * What each file of `scan`, and each of `more`, says of the page it is part of. A file is read
+ * for it once, until it changes, and none is for a project that has one stylesheet.
+ */
+export async function namesIn(
+  scan: CollectResult,
+  more: readonly string[],
+): Promise<Map<string, Named>> {
+  const read = async (file: string, entry: CacheEntry): Promise<[string, Named]> => {
+    entry.named ??= namedIn(await readFile(file, "utf8").catch(() => ""), file);
+    return [file, entry.named];
+  };
+  return new Map(
+    await Promise.all([
+      // The scan has just seen to it that these are up to date.
+      ...scan.files.map(async (file) => read(file, cache.get(file) ?? (await scanFile(file)))),
+      ...more.map(async (file) => read(file, await scanFile(file))),
+    ]),
+  );
 }
 
 /** Opens what runs of a file of the scan's, with the modules it imports a class map from. */

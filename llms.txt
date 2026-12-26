@@ -133,6 +133,10 @@ Tailwind's CLI and Bun cannot run the plugin. For them, run
 of Tailwind, and `@import` that file in the entry.
 `check --strict` fails on a class the file lacks when no script writes it again.
 
+Where each area of a project has a stylesheet of its own that names its files, with
+`source(none)` and `@source`, name a component's folder in every one whose pages use it. Both
+Tailwind and tailess go by those lines.
+
 The build plugin reports twelve things it can prove wrong from the source. Of the shapes
 above it reports the renamed import, and the variable, the interpolated template, the `+`
 and the computed prefix wherever they build a class — in an `ss` bucket or in any helper's

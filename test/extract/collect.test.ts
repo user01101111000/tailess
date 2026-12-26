@@ -7,6 +7,8 @@ import {
   collect,
   defaultExtensions,
   isScannable,
+  listFiles,
+  namesIn,
   normalizeExtensions,
   scanReads,
   skippedEverywhere,
@@ -199,6 +201,16 @@ describe("collect", () => {
     expect(narrow.classes).toEqual([]);
   });
 
+  it("does not answer one that asks where a class is built from one that did not", async () => {
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "flex" })`);
+    const [bare, placed] = await Promise.all([
+      collect({ roots: [dir] }),
+      collect({ roots: [dir], provenance: true }),
+    ]);
+    expect(bare.sources).toBeUndefined();
+    expect(placed.sources).toEqual(new Map([["md:flex", [join(dir, "a.tsx")]]]));
+  });
+
   it("scans again after an in-flight scan settles", async () => {
     await writeFile(join(dir, "a.tsx"), `ss({ md: "flex" })`);
     await collect({ roots: [dir] });
@@ -321,6 +333,19 @@ describe("linked folders and files", () => {
     expect(result.classes).toEqual(["lg:gap-8", "md:p-4"]);
   });
 
+  it("tells the files it found through one, along with where a class is built", async () => {
+    await mkdir(join(dir, "src"));
+    await mkdir(join(dir, "shared", "deep"), { recursive: true });
+    await writeFile(join(dir, "src", "a.tsx"), "");
+    await writeFile(join(dir, "shared", "deep", "b.tsx"), "");
+    await linkDir(join(dir, "shared"), join(dir, "src", "shared"));
+    const roots = [join(dir, "src")];
+    expect((await collect({ roots, provenance: true })).linked).toEqual(
+      new Set([join(dir, "src", "shared", "deep", "b.tsx")]),
+    );
+    expect((await collect({ roots })).linked).toBeUndefined();
+  });
+
   it("ends on a link back up the tree, and walks a target reached twice once", async () => {
     await mkdir(join(dir, "src", "deep"), { recursive: true });
     await mkdir(join(dir, "shared"));
@@ -352,6 +377,53 @@ describe("linked folders and files", () => {
       context.skip();
     }
     expect((await collect({ roots: [join(dir, "src")] })).classes).toEqual(["md:p-4"]);
+  });
+});
+
+describe("listFiles", () => {
+  it("lists what a scan reads, and nothing it would pass over", async () => {
+    for (const path of ["src/a.tsx", "src/b.css", "src/old/c.tsx", "node_modules/x/d.tsx"]) {
+      await mkdir(dirname(join(dir, path)), { recursive: true });
+      await writeFile(join(dir, path), "");
+    }
+    const options = { roots: [dir, join(dir, "src")], ignore: ["old"] };
+    expect(await listFiles(options)).toEqual([join(dir, "src", "a.tsx")]);
+    expect(await listFiles(options)).toEqual((await collect(options)).files);
+    expect(await listFiles({ ...options, extensions: ["css"] })).toEqual([
+      join(dir, "src", "b.css"),
+    ]);
+  });
+});
+
+describe("namesIn", () => {
+  it("tells what the files of a scan name, and others", async () => {
+    await writeFile(join(dir, "a.tsx"), `import "./b";`);
+    await writeFile(join(dir, "index.html"), `<!doctype html><script src="./a.tsx"></script>`);
+    const [a, page] = [join(dir, "a.tsx"), join(dir, "index.html")];
+    const names = async () => {
+      const scan = await collect({ roots: [dir], extensions: ["tsx"] });
+      return [...(await namesIn(scan, [page]))].map(([file, { modules }]) => [file, modules]);
+    };
+    expect(await names()).toEqual([
+      [a, ["./b"]],
+      [page, ["./a.tsx"]],
+    ]);
+    // Read once for it, and again after a change.
+    await writeFile(a, `import "./another";`);
+    await writeFile(page, "<!doctype html>");
+    expect(await names()).toEqual([
+      [a, ["./another"]],
+      [page, []],
+    ]);
+  });
+
+  it("says nothing of a file that has gone since", async () => {
+    await writeFile(join(dir, "a.tsx"), `import "./b";`);
+    const scan = await collect({ roots: [dir] });
+    await rm(join(dir, "a.tsx"));
+    const gone = join(dir, "gone.html");
+    const found = await namesIn(scan, [gone]);
+    expect([...found.values()].map(({ modules }) => modules)).toEqual([[], []]);
   });
 });
 

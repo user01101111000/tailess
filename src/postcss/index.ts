@@ -1,20 +1,23 @@
 /// <reference types="node" />
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { collect } from "../extract/collect.js";
 import { isTailwindEntry, isTailwindSpecifier, resolveWithNode } from "../integration/entry.js";
 import { sourceLiterals } from "../integration/inject.js";
 import { explainMisreads, mergeDiagnostics, misreadClasses } from "../integration/merge.js";
 import { readOptions } from "../integration/options.js";
+import { namesFiles, readSheet, type Stylesheet } from "../integration/reach.js";
 import {
   type DiagnosticMode,
   reportDiagnostics,
   reportEmptyScan,
   warnOnce,
 } from "../integration/report.js";
+import { shareOf } from "../integration/share.js";
 import {
   carriesList,
   createSidecar,
   importSpecifier,
+  type Sidecar,
   sidecarScope,
 } from "../integration/sidecar.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
@@ -172,6 +175,22 @@ async function isTailwindStylesheet(root: Root, from: string | undefined): Promi
 }
 
 /**
+ * The stylesheet `from` as {@link readSheet} has it. Tailwind takes the paths in it from the
+ * folder of `from`, and so it does for a file that postcss-import has put in its place.
+ */
+async function sheetOf(root: Root, from: string | undefined): Promise<Stylesheet | undefined> {
+  if (from === undefined) return undefined;
+  const rules: AtRule[] = [];
+  root.walkAtRules((rule) => {
+    rules.push(rule);
+    return undefined;
+  });
+  // Under Vite, a component's `<style>` block is named by the component and a query. Turbopack
+  // gives the path as seen from the working directory.
+  return readSheet(resolve(from.replace(/\?.*$/, "")), rules);
+}
+
+/**
  * PostCSS plugin that bridges tailess to Tailwind v4 — the integration to use with
  * **Next.js** and any other PostCSS-based setup. (On Vite, use `tailess/vite`
  * instead, however Tailwind is compiled there: `@tailwindcss/vite` compiles CSS before
@@ -307,18 +326,19 @@ function underViteDev(helpers: Helpers): boolean {
 const tailessPostcss = Object.assign(
   (given: TailessPostcssOptions = {}): TailessPostcssPlugin => {
     const options = readOptions<TailessPostcssOptions>(given, "tailess/postcss");
+    const roots = options.content?.length ? options.content : [process.cwd()];
+    const cacheDir = options.cacheDir ?? join(process.cwd(), "node_modules", ".cache");
+    const sidecars = new Map<string | undefined, Sidecar>();
     // A file of its own unless this is the working directory's own cache and the default
     // scan, so two apps given one `cacheDir`, or two pipelines that scan differently, never
     // compile each other's list: see `sidecarScope`.
-    const cacheDir = options.cacheDir ?? join(process.cwd(), "node_modules", ".cache");
-    const sidecar = createSidecar(
-      cacheDir,
-      sidecarScope(cacheDir, ".cache", {
-        roots: options.content?.length ? options.content : [process.cwd()],
-        extensions: options.extensions,
-        ignore: options.ignore,
-      }),
-    );
+    const sidecarFor = (sheet: Stylesheet | undefined): Sidecar => {
+      const { extensions, ignore } = options;
+      const scope = sidecarScope(cacheDir, ".cache", { roots, extensions, ignore }, sheet);
+      const known = sidecars.get(scope) ?? createSidecar(cacheDir, scope);
+      sidecars.set(scope, known);
+      return known;
+    };
 
     return {
       postcssPlugin: "tailess",
@@ -383,18 +403,17 @@ const tailessPostcss = Object.assign(
         const theme = await collectTheme(themeSource(root), from);
         const misread = misreadClasses(theme.tokens, theme.utilities);
 
-        const {
-          classes,
-          files,
-          roots,
-          extensions,
-          diagnostics,
-          keys,
-          configures,
-          prefixes,
-          ownMerge,
-        } = await collect({
+        const sheet = await sheetOf(root, from);
+        const scanned = await collect({
           roots: options.content?.length ? options.content : [process.cwd()],
+          ignore: options.ignore,
+          extensions: options.extensions,
+          provenance: sheet !== undefined && namesFiles(sheet),
+        });
+        const { files, roots, extensions, diagnostics, keys, configures, prefixes, ownMerge } =
+          scanned;
+        const { classes, others } = await shareOf(sheet, scanned, {
+          roots: [process.cwd(), ...roots],
           ignore: options.ignore,
           extensions: options.extensions,
         });
@@ -426,6 +445,7 @@ const tailessPostcss = Object.assign(
         // working when we can't express the path (no `from`, another drive, an
         // unwritable cache dir) — correct for builds, at the cost of needing a dev
         // restart to see a brand-new class.
+        const sidecar = sidecarFor(sheet);
         const specifier = from === undefined ? null : importSpecifier(from, sidecar.path);
         let inline = specifier === null;
 
@@ -457,7 +477,7 @@ const tailessPostcss = Object.assign(
         // Per-file `dependency` messages are what make the *bundler* rebuild this
         // stylesheet when a source file changes, which is what re-runs this plugin.
         // (Tailwind picking up the new list is the sidecar's job.)
-        for (const file of files) {
+        for (const file of [...files, ...others]) {
           helpers.result.messages.push({ type: "dependency", plugin: "tailess", file, parent });
         }
 

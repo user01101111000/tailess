@@ -272,6 +272,25 @@ describe("judging every candidate, styled ones included", () => {
     const kept = await sheet(`@import "tailwindcss";`, classes);
     expect(judgeAcross(classes, [removed, kept])).toEqual({ broken: [], styled: ["md:p-4"] });
   });
+
+  it("asks a stylesheet with pages of its own about the classes on those alone", async () => {
+    const classes = ["md:p-2", "md:p-4", "md:row"];
+    const site = await sheet(`@import "tailwindcss";\n@utility row { display: flex; }`, classes);
+    const admin = await sheet(
+      `@import "tailwindcss";\n@theme { --breakpoint-md: initial; }`,
+      classes,
+    );
+    // The site has a rule for `md:p-4`, and it isn't on the page the class is on. The admin's
+    // CSS has no `row`, so there the word may be anything.
+    const sheets = [
+      { ...site, own: new Set(["md:p-2"]) },
+      { ...admin, own: new Set(["md:p-4", "md:row"]) },
+    ];
+    expect(judgeAcross(classes, sheets)).toEqual({
+      broken: [{ candidate: "md:p-4", utility: "p-4", sheet: 1 }],
+      styled: ["md:p-2"],
+    });
+  });
 });
 
 describe("reading the class names a build's CSS has rules for", () => {

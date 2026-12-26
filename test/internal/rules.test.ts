@@ -232,6 +232,7 @@ describe("a class on the page with no rule", () => {
     expect(message).toContain('No CSS rule for "md:p-7"');
     expect(message).not.toContain("md:p-4");
     expect(message).toContain("classes written as literals");
+    expect(message).toContain("may be in one this page does not load");
     expect(message).toContain("#what-the-scanner-can-and-cannot-see");
   });
 

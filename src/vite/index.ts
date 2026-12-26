@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { isAbsolute, join, resolve, sep } from "node:path";
 import {
+  type CollectResult,
   collect,
   isScannable,
   normalizeExtensions,
@@ -16,8 +17,15 @@ import {
   misreadClasses,
 } from "../integration/merge.js";
 import { readOptions } from "../integration/options.js";
+import { atRulesIn, namesFiles, readSheet, type Stylesheet } from "../integration/reach.js";
 import { type DiagnosticMode, reportDiagnostics, reportEmptyScan } from "../integration/report.js";
-import { createSidecar, importSpecifier, sidecarScope } from "../integration/sidecar.js";
+import { type Share, shareExtensions, shareOf } from "../integration/share.js";
+import {
+  createSidecar,
+  importSpecifier,
+  type Sidecar,
+  sidecarScope,
+} from "../integration/sidecar.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 
 /**
@@ -69,7 +77,11 @@ interface ViteServer {
 export interface TailessVitePlugin {
   name: string;
   enforce: "pre";
-  configResolved(config: { root?: string; cacheDir?: string }): void;
+  configResolved(config: {
+    root?: string;
+    cacheDir?: string;
+    build?: { cssCodeSplit?: boolean };
+  }): void;
   configureServer(server: ViteServer): void;
   transform: {
     order: "pre";
@@ -163,23 +175,39 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
   const roots = (): string[] => contentRoots ?? [root];
 
   /**
-   * The sidecar under `cacheDir` for what this instance scans. Vite gives every root
-   * under one package.json the same `cacheDir`, so a root that does not own it gets a
-   * file of its own: see `sidecarScope`.
+   * Whether the build puts every stylesheet into one file, which is `cssCodeSplit: false` and
+   * what Vite does for a library. Every page has them all then, so each needs every class.
    */
-  const sidecarIn = (cacheDir: string) =>
-    createSidecar(
-      cacheDir,
-      sidecarScope(cacheDir, ".vite", {
-        roots: roots(),
-        extensions: options.extensions,
-        ignore: options.ignore,
-      }),
-    );
-  let sidecar = sidecarIn(join(root, "node_modules", ".vite"));
+  let oneFile = false;
 
-  /** Tailwind entry stylesheets we've injected into, by absolute path. */
-  const entries = new Set<string>();
+  const share = async (sheet: Stylesheet, scanned: CollectResult): Promise<Share> => {
+    const { extensions, ignore } = options;
+    return oneFile
+      ? { classes: scanned.classes, others: [] }
+      : shareOf(sheet, scanned, { roots: [root, ...roots()], ignore, extensions });
+  };
+
+  let cacheDir = join(root, "node_modules", ".vite");
+  const sidecars = new Map<string | undefined, Sidecar>();
+
+  /**
+   * The sidecar under `cacheDir` for what this instance scans, and for `sheet` where that
+   * needs one of its own. Vite gives every root under one package.json the same `cacheDir`,
+   * so a root that does not own it gets a file of its own as well: see `sidecarScope`.
+   */
+  const sidecarFor = (sheet: Stylesheet): Sidecar => {
+    const scan = { roots: roots(), extensions: options.extensions, ignore: options.ignore };
+    const scope = sidecarScope(cacheDir, ".vite", scan, sheet);
+    const known = sidecars.get(scope) ?? createSidecar(cacheDir, scope);
+    sidecars.set(scope, known);
+    return known;
+  };
+
+  /**
+   * Tailwind entry stylesheets we've injected into, as of their last transform: by path, or
+   * by id for a `<style>` block, since a component can have several.
+   */
+  const entries = new Map<string, Stylesheet>();
 
   /**
    * The classes each entry's CSS adds that the default merge misreads, as of its last
@@ -200,71 +228,70 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
   // Normalized through the same helper the scan itself uses, so the watcher and the
   // scan always agree on what `extensions: [".tsx"]` means.
   const extensions = normalizeExtensions(options.extensions);
+  const shared = normalizeExtensions(shareExtensions(options));
 
   let warnedAboutSidecar = false;
 
-  /**
-   * Re-scan and refresh the sidecar, returning the files that were read and
-   * whether the sidecar is usable.
-   *
-   * A failed write is reported rather than thrown. It means a locked or read-only
-   * cache directory — transient on Windows, permanent in a sandboxed CI — and
-   * failing the whole CSS transform over it would take the build down when
-   * inlining the list would have worked.
-   */
-  async function refresh(): Promise<{
-    files: string[];
-    css: string;
-    changed: boolean;
-    wrote: boolean;
-    keys: string[];
-    prefixes: string[];
-    ownMerge: boolean;
-  }> {
-    const scanned = roots();
-    const { classes, files, diagnostics, keys, configures, prefixes, ownMerge } = await collect({
-      roots: scanned,
+  /** Scan the source for `sheets`, and report what is wrong in it. */
+  async function scan(sheets: Iterable<Stylesheet>): Promise<CollectResult> {
+    const scanned = await collect({
+      roots: roots(),
       ignore: options.ignore,
       extensions: options.extensions,
+      provenance: [...sheets].some(namesFiles),
     });
 
     // What the scanner could prove wrong, said once, while the project builds — the
     // runtime equivalents only fire once the offending line renders in a browser. A class
     // dropped for one the CSS says is of another kind is told so: see `explainMisreads`.
     reportDiagnostics(
-      explainMisreads(diagnostics, [...misreads.values()].flat()),
+      explainMisreads(scanned.diagnostics, [...misreads.values()].flat()),
       root,
       options.diagnostics,
     );
 
     // An explicit `content` or `extensions` that matches nothing is always a mistake;
     // see `reportEmptyScan`, which the PostCSS plugin shares.
-    if (files.length === 0 && (options.content?.length || options.extensions !== undefined)) {
-      reportEmptyScan(scanned, `Vite's root (${root})`, options.extensions);
+    if (
+      scanned.files.length === 0 &&
+      (options.content?.length || options.extensions !== undefined)
+    ) {
+      reportEmptyScan(roots(), `Vite's root (${root})`, options.extensions);
     }
+    return scanned;
+  }
 
+  /**
+   * Refresh the sidecar for `sheet`, returning its list, its path, whether the file is
+   * usable, and the files besides the scanned ones that had a say in the list.
+   *
+   * A failed write is reported rather than thrown. It means a locked or read-only
+   * cache directory — transient on Windows, permanent in a sandboxed CI — and
+   * failing the whole CSS transform over it would take the build down when
+   * inlining the list would have worked.
+   */
+  async function refresh(
+    sheet: Stylesheet,
+    scanned: CollectResult,
+  ): Promise<{ css: string; path: string; wrote: boolean; others: string[] }> {
+    const { configures } = scanned;
+    const { classes, others } = await share(sheet, scanned);
+    const sidecar = sidecarFor(sheet);
+    const { path } = sidecar;
     try {
-      const { css, changed } = await sidecar.refresh(classes, { configures });
-      return { files, css, changed, wrote: true, keys, prefixes, ownMerge };
+      const { css } = await sidecar.refresh(classes, { configures });
+      return { css, path, wrote: true, others };
     } catch (error) {
       if (!warnedAboutSidecar) {
         warnedAboutSidecar = true;
         console.warn(
-          `[tailess] could not write ${sidecar.path}, so the class list is being ` +
+          `[tailess] could not write ${path}, so the class list is being ` +
             "inlined into your stylesheet instead. Builds are unaffected; in dev, a " +
             "brand-new variant may need a restart to pick up.",
           error,
         );
       }
-      return {
-        files,
-        css: buildPrelude(classes, { configures }),
-        changed: false,
-        wrote: false,
-        keys,
-        prefixes,
-        ownMerge,
-      };
+      return { css: buildPrelude(classes, { configures }), path, wrote: false, others };
     }
   }
 
@@ -279,7 +306,9 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
       contentRoots = options.content?.length
         ? options.content.map((path) => (isAbsolute(path) ? path : resolve(root, path)))
         : undefined;
-      sidecar = sidecarIn(config.cacheDir ?? join(root, "node_modules", ".vite"));
+      cacheDir = config.cacheDir ?? join(root, "node_modules", ".vite");
+      sidecars.clear();
+      oneFile = config.build?.cssCodeSplit === false;
     },
 
     configureServer(server) {
@@ -300,15 +329,15 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
       if (outside.length > 0) server.watcher.add?.(outside);
 
       /**
-       * The class list this server's stylesheet was last told to rebuild for — not
-       * whether this refresh is the one that rewrote the sidecar. The file is shared:
-       * Nuxt runs a client and an SSR server off one plugin instance, and the transform
-       * hook refreshes too, so another refresh can write the new list first and leave
-       * this one reporting no change. Then nothing told this server, and its stylesheet
-       * kept the old list: under Nuxt 4, a class in a file nothing imports never reached
-       * the browser. Undefined until the first change, which is always passed on.
+       * The class list this server's stylesheets were last told to rebuild for, by the
+       * sidecar that holds it — not whether this refresh is the one that rewrote it. The
+       * file is shared: Nuxt runs a client and an SSR server off one plugin instance, and
+       * the transform hook refreshes too, so another refresh can write the new list first
+       * and leave this one reporting no change. Then nothing told this server, and its
+       * stylesheet kept the old list: under Nuxt 4, a class in a file nothing imports never
+       * reached the browser. None until the first change, which is always passed on.
        */
-      let told: string | undefined;
+      const told = new Map<string, string>();
 
       /**
        * Whether a file the scan reads appeared since the last rescan began — which re-emits
@@ -324,10 +353,30 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
       let appeared = false;
       const skipped = skippedEverywhere(options.ignore);
 
+      /** Scan again, and say which entries this server has to rebuild. */
+      const rescan = async (arrived: boolean): Promise<Set<string>> => {
+        const scanned = await scan(entries.values());
+        const lists = new Map<string, string>();
+        const stale = new Set<string>();
+        for (const sheet of entries.values()) {
+          const { path } = sidecarFor(sheet);
+          // Entries that share a sidecar have one list between them.
+          if (!lists.has(path)) lists.set(path, (await refresh(sheet, scanned)).css);
+          if (arrived || lists.get(path) !== told.get(path)) stale.add(sheet.file);
+        }
+        for (const [path, css] of lists) told.set(path, css);
+        return stale;
+      };
+
       const onChange = (file: string, added = false): void => {
         const path = resolve(file);
-        if (!isScannable(path, extensions)) return;
-        if (!scanRoots.some((base) => within(path, base))) return;
+        const source =
+          isScannable(path, extensions) && scanRoots.some((base) => within(path, base));
+        // It can still change which classes a stylesheet needs, as another stylesheet can.
+        const other = (): boolean =>
+          scanReads(path, [own, ...scanRoots], shared, skipped) &&
+          [...entries.values()].some(namesFiles);
+        if (!source && !other()) return;
         // From the path: a rescan already running may not list the file yet.
         if (added && scanReads(path, scanRoots, extensions, skipped)) appeared = true;
 
@@ -335,16 +384,14 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         timer = setTimeout(() => {
           const arrived = appeared;
           appeared = false;
-          refresh()
-            .then(({ css }) => {
-              if (css === told && !arrived) return;
-              told = css;
+          rescan(arrived)
+            .then((stale) => {
               // Rewriting the sidecar is what makes Tailwind rebuild; re-emitting the
               // entry is what makes Vite re-run this chain and push the new CSS. Vite
               // does not invalidate a stylesheet just because a scanned file changed
               // (`addWatchFile` only registers a watch, not a module dependency), so
               // we can't leave this to somebody else.
-              for (const entry of entries) server.watcher.emit?.("change", entry);
+              for (const entry of stale) server.watcher.emit?.("change", entry);
             })
             // Never let a failed rescan become an unhandled rejection: that would
             // take down the dev server over a transient file-system error.
@@ -379,7 +426,8 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         };
         if (!(await isTailwindEntry(code, entry, undefined, undefined, resolveImport))) return null;
 
-        entries.add(entry);
+        const sheet = await readSheet(entry, atRulesIn(code), resolveImport);
+        entries.set(cssFile.test(file) ? entry : id, sheet);
 
         // The keys are compiled in, so a `@theme` that moves the breakpoints under
         // them is invisible from the source scan — and three of the four ways it can
@@ -390,7 +438,9 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         const misread = misreadClasses(theme.tokens, theme.utilities);
         misreads.set(entry, misread);
 
-        const { files, css, wrote, keys, prefixes, ownMerge } = await refresh();
+        const scanned = await scan([sheet]);
+        const { files, keys, prefixes, ownMerge } = scanned;
+        const { css, path, wrote, others } = await refresh(sheet, scanned);
 
         reportDiagnostics(
           [
@@ -403,10 +453,10 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
 
         // Watch the sources so `build --watch` retriggers, and so Vite's watcher is
         // listening on them in dev even outside its own module graph.
-        for (const dependency of files) this.addWatchFile(dependency);
-        if (wrote) this.addWatchFile(sidecar.path);
+        for (const dependency of [...files, ...others]) this.addWatchFile(dependency);
+        if (wrote) this.addWatchFile(path);
 
-        const specifier = wrote ? importSpecifier(entry, sidecar.path) : null;
+        const specifier = wrote ? importSpecifier(entry, path) : null;
         // No relative path exists when the two sit on different Windows drives (a
         // `cacheDir` pointed at another volume), and there is nothing to import if
         // the write failed. Inline the list instead: still correct, it just loses

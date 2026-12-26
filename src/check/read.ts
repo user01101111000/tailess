@@ -48,11 +48,3 @@ export async function projectOf(dir: string): Promise<string> {
   }
   return top;
 }
-
-/** The folder of the package `file` is in: the nearest above it with a `package.json`. */
-export async function packageOf(file: string): Promise<string | undefined> {
-  for (let dir = dirname(resolve(file)); ; dir = dirname(dir)) {
-    if ((await stat(join(dir, "package.json")).catch(() => undefined))?.isFile()) return dir;
-    if (dirname(dir) === dir) return undefined;
-  }
-}

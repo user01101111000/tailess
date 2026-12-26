@@ -52,6 +52,8 @@ export interface BrokenClass {
    * where the project writes `tw:p-4` everywhere else.
    */
   prefix?: string | undefined;
+  /** Which of the stylesheets resolves it, for one that is on some of the pages only. */
+  sheet?: number | undefined;
 }
 
 /**
@@ -89,6 +91,11 @@ export interface CompiledSheet {
    * rather than `p-4`, so that is the spelling asked about.
    */
   prefix?: string | undefined;
+  /**
+   * The candidates that are on this stylesheet's pages, and that a plugin hands it, where that
+   * is not all of them: see `shareOf`. What it has for the others is no answer.
+   */
+  own?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -176,18 +183,23 @@ export function judgeAcross(
     const prefix = parts[i]?.prefix;
     return prefix ? `${prefix}:${utility}` : utility;
   };
-  const resolver = (utility: string): number =>
+  const isAsked = (i: number, cls: string): boolean => parts[i]?.own?.has(cls) ?? true;
+  const resolver = (cls: string, utility: string): number =>
     parts.findIndex(
-      (_, i) => has(i, "utilities", asked(i, utility)) && !has(i, "baseline", asked(i, utility)),
+      (_, i) =>
+        isAsked(i, cls) &&
+        has(i, "utilities", asked(i, utility)) &&
+        !has(i, "baseline", asked(i, utility)),
     );
-  const ruled = (cls: string): boolean => parts.some((_, i) => has(i, "css", cls));
+  const ruled = (cls: string): boolean =>
+    parts.some((_, i) => isAsked(i, cls) && has(i, "css", cls));
 
   const broken: BrokenClass[] = [];
   const styled: string[] = [];
   for (const candidate of candidates) {
     const split = splitCandidate(candidate);
     if (split === null) continue;
-    const at = resolver(split.utility);
+    const at = resolver(candidate, split.utility);
     if (at === -1) continue;
     if (ruled(candidate)) {
       styled.push(candidate);
@@ -199,6 +211,7 @@ export function judgeAcross(
       candidate,
       utility: asked(at, split.utility),
       ...(unprefixed ? { prefix } : {}),
+      ...(parts[at]?.own ? { sheet: at } : {}),
     });
   }
 

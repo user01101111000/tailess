@@ -6,6 +6,7 @@ import { normalizeExtensions } from "../extract/collect.js";
 import { markerProperty } from "../internal/marker.js";
 import { shared } from "../internal/shared.js";
 import { afterImports, afterStatements, buildPrelude, type PreludeOptions } from "./inject.js";
+import { namesFiles, type Stylesheet } from "./reach.js";
 
 /**
  * The candidate list lives in a small generated stylesheet that your entry
@@ -164,15 +165,26 @@ export interface Scan {
  * that scans it with the default extensions and ignore list keeps the plain path. Any
  * other instance gets a directory keyed on its roots, extensions and ignore list.
  *
+ * The list for a `sheet` that names the files its Tailwind reads depends on those too: see
+ * `shareOf`. So each like that has a directory of its own, whether or not its list turns out
+ * to be shorter: a list that moved to another file would be one that Tailwind isn't told of.
+ *
  * Without that, two apps shared a file wherever they shared a cache directory: two Vite
  * roots under one package.json, which Vite gives one `<package>/node_modules/.vite`, or
  * apps given one `cacheDir`. Built in parallel, each could compile the other's list. Its
  * own variant classes had no rule, the marker was there, and nothing was printed.
  */
-export function sidecarScope(cacheDir: string, own: string, scan: Scan): string | undefined {
+export function sidecarScope(
+  cacheDir: string,
+  own: string,
+  scan: Scan,
+  sheet?: Stylesheet,
+): string | undefined {
+  const named = sheet !== undefined && namesFiles(sheet) ? [sheet.file, sheet.reach] : [];
   const roots = scan.roots.map((root) => resolve(root));
   const [root, ...more] = roots;
   const plain =
+    named.length === 0 &&
     root !== undefined &&
     more.length === 0 &&
     scan.extensions === undefined &&
@@ -183,6 +195,7 @@ export function sidecarScope(cacheDir: string, own: string, scan: Scan): string 
     roots,
     scan.extensions === undefined ? null : [...normalizeExtensions(scan.extensions)].sort(),
     scan.ignore === undefined ? null : [...scan.ignore].sort(),
+    ...named,
   ]);
   return createHash("sha256").update(key).digest("hex").slice(0, 10);
 }
