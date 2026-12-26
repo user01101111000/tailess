@@ -28,6 +28,9 @@ on:
 permissions:
   contents: read
 
+# GitHub cancels a job after 20 minutes here, three times what the slowest one has taken. Its
+# own limit is six hours, and a release waits for all of these. A job that hangs would hold it
+# back in silence: the release watch only looks at a run that has ended.
 jobs:
   verify:
     # The build integrations touch the file system directly, so they are exercised
@@ -35,6 +38,7 @@ jobs:
     # renames all differ there. Windows runs on both ends of the Node range rather
     # than one, since it is the platform those differences actually live on.
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -76,6 +80,7 @@ jobs:
   package:
     # Lint and the packaging checks are platform-independent, so run them once.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -114,6 +119,7 @@ jobs:
     # which keeps both classes of a Tailwind 4.2 logical-utility conflict. Keep these in
     # step with `peerDependencies` and `dependencies` in package.json.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -142,6 +148,7 @@ jobs:
     # that is what Vite 8 requires and what a Tailwind v4 toolchain therefore already
     # needs — not because the code could not run lower.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -236,6 +243,7 @@ jobs:
     # rather than a pin, for the reason the weekly schedule exists.
     name: typescript (${{ matrix.typescript }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -283,6 +291,7 @@ jobs:
     # plugin's hooks directly — which cannot catch a plugin that is shaped wrong for the
     # host — and the one place the gate is proved to fail when the plugin is missing.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -373,6 +382,7 @@ jobs:
     # had written, and never ran at all when a 15 step failed first. 15 stays because it
     # still gets backport releases, and webpack is what its `next build` uses.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -533,6 +543,7 @@ jobs:
     # `tailess/postcss` there, which the README used to advise, a class in a file nothing
     # imports never reached the dev server's stylesheet; the probe's new-file step is that.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

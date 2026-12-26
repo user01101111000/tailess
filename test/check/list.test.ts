@@ -203,32 +203,23 @@ describe("a list on disk that lacks a class", () => {
     expect((await check({ strict: true })).output).not.toContain("--watch");
   });
 
-  it("knows Tailwind's CLI by every name it is run by, and by its entry", async () => {
-    const answer = async (command: string) => {
-      await project({ ...stale, "src/app.css": bare, "package.json": scripts({ css: command }) });
-      return (await check({ strict: true })).code;
-    };
-    for (const command of [
-      "npx @tailwindcss/cli@latest --input ./src/app.css --output dist/app.css --minify",
-      "tailwindcss --input=src/app.css > dist/app.css",
-      "NODE_ENV=production ./node_modules/.bin/tailwindcss build -i 'src/app.css'",
-      "./tailwindcss-linux-x64 -i src/app.css -o dist/app.css",
-      'run-p "tailwindcss -i src/app.css -o dist/app.css" "esbuild src/page.ts"',
-    ]) {
-      expect(await answer(command), command).toBe(1);
-    }
+  it.each([
+    [1, "npx @tailwindcss/cli@latest --input ./src/app.css --output dist/app.css --minify"],
+    [1, "tailwindcss --input=src/app.css > dist/app.css"],
+    [1, "NODE_ENV=production ./node_modules/.bin/tailwindcss build -i 'src/app.css'"],
+    [1, "./tailwindcss-linux-x64 -i src/app.css -o dist/app.css"],
+    [1, 'run-p "tailwindcss -i src/app.css -o dist/app.css" "esbuild src/page.ts"'],
     // Another entry, one read from stdin, one from a folder the script goes to, a tool
     // whose name starts the same way: nothing here says how src/app.css is built.
-    for (const command of [
-      "tailwindcss -i src/admin.css -o dist/admin.css",
-      "tailwindcss -i - -o dist/app.css",
-      "cd web && tailwindcss -i app.css -o dist/app.css",
-      "tailwindcss --cwd web -i src/app.css",
-      "tailwindcss-language-server -i src/app.css",
-      "postcss src/app.css -o dist/app.css",
-    ]) {
-      expect(await answer(command), command).toBe(0);
-    }
+    [0, "tailwindcss -i src/admin.css -o dist/admin.css"],
+    [0, "tailwindcss -i - -o dist/app.css"],
+    [0, "cd web && tailwindcss -i app.css -o dist/app.css"],
+    [0, "tailwindcss --cwd web -i src/app.css"],
+    [0, "tailwindcss-language-server -i src/app.css"],
+    [0, "postcss src/app.css -o dist/app.css"],
+  ])("knows Tailwind's CLI by its name and its entry, and returns %i: %s", async (code, css) => {
+    await project({ ...stale, "src/app.css": bare, "package.json": scripts({ css }) });
+    expect((await check({ strict: true })).code).toBe(code);
   });
 
   it("answers --json with the list, and each class with its files", async () => {

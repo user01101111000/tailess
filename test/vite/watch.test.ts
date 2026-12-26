@@ -59,10 +59,13 @@ function fakeServer() {
   };
 }
 
-/** Wait for the debounce and the rescan behind it, without pinning a duration. */
+/**
+ * Wait for the debounce and the rescan behind it, without pinning a duration. The limit is for
+ * one that never comes: a rescan is a few milliseconds, and can be seconds on a busy machine.
+ */
 async function settle(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 100; i += 1) {
-    if (check()) return;
+  const deadline = Date.now() + 10_000;
+  while (!check() && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }

@@ -133,7 +133,7 @@ describe.runIf(built)("built plugin entry points", () => {
     try {
       expect(cjs.ss({ md: "tw:p-6" })).toBe("md:tw:p-6");
       esm.configure({ prefix: "tw" });
-      await vi.waitFor(() => expect(seen).toHaveLength(1));
+      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 10_000 });
       expect(seen[0]).toContain('"md:tw:p-6" has no rule, where the prefix makes it "tw:md:p-6"');
     } finally {
       esm.configure({ prefix: "", onWarn: (message: string) => console.warn(message) });

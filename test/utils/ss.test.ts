@@ -253,15 +253,20 @@ describe("ss, nested buckets", () => {
     configure({ onWarn: (message) => seen.push(message) });
     try {
       const a: Record<string, unknown> = { base: "p-4" };
-      a.md = a;
-      a.lg = a;
-      a.xl = a;
-      a.hover = a;
+      let reads = 0;
+      for (const key of ["md", "lg", "xl", "hover"]) {
+        const get = () => {
+          reads += 1;
+          return a;
+        };
+        Object.defineProperty(a, key, { enumerable: true, get });
+      }
       const input = a as unknown as Parameters<typeof ss>[0];
-      const started = performance.now();
       expect(ss(input)).toBe("p-4");
       expect(ss(input)).toBe("p-4");
-      expect(performance.now() - started).toBeLessThan(50);
+      // Each of the four once a call. It was timed, and a busy machine can pause for longer
+      // than the 50 ms it had.
+      expect(reads).toBe(8);
       expect(seen.filter((m) => m.includes("contains itself"))).toHaveLength(1);
     } finally {
       configure({ onWarn: (message) => console.warn(message) });

@@ -639,16 +639,23 @@ describe("a file nobody wrote by hand", () => {
   });
 
   it("is read in a time that follows its size", () => {
-    // Each body used to be written out again for every name that led to it.
-    const file = Array.from(
-      { length: 2_000 },
-      (_, i) =>
-        `function f${i}(size) { const box = { md: "p-${i}" }; return ss(box, styles[size]); }`,
-    );
-    const code = `const styles = { a: { lg: "p-1" }, b: { lg: f1 } };\n${file.join("\n")}`;
-    const started = performance.now();
-    expect(classes(code)).toHaveLength(2_001);
-    expect(performance.now() - started).toBeLessThan(5_000);
+    // The best of three, since a busy machine can stop for a second in any of them.
+    const timed = (body: (i: number) => string): number => {
+      const file = Array.from({ length: 1_000 }, (_, i) => `function f${i}(size) { ${body(i)} }`);
+      const code = `const styles = { a: { lg: "p-1" }, b: { lg: f1 } };\n${file.join("\n")}`;
+      const times = [1, 2, 3].map(() => {
+        const started = performance.now();
+        expect(classes(code)).toHaveLength(1_001);
+        return performance.now() - started;
+      });
+      return Math.min(...times);
+    };
+    // Beside the same calls with each map written in them, since a slow machine misses any
+    // limit in seconds. Following the names takes 3 to 7 times as long, and took over 100
+    // times when every use of a name looked for it in the file again.
+    const written = timed((i) => `return ss({ md: "p-${i}" }, { lg: "p-1" });`);
+    const named = timed((i) => `const box = { md: "p-${i}" }; return ss(box, styles[size]);`);
+    expect(named / written).toBeLessThan(40);
   });
 });
 
