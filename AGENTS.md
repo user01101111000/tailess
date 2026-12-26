@@ -14,7 +14,8 @@ element with no rule behind it — no error anywhere, just an unstyled element.
 Never do these, however natural they look:
 
 - Hoist a class into a `const` and pass the variable: `ss({ md: size })`
-- Build one by interpolation: `` ss({ md: `text-${scale}` }) ``
+- Build one by interpolation, `` ss({ md: `text-${scale}` }) ``, or with `+`:
+  `ss({ md: "text-" + scale })`
 - Use a computed key: `ss({ [bp]: "p-4" })`
 - Take the map itself from a prop, a parameter, a function or a package: `ss(props.box)`,
   `items.map((item) => ss(item.box))`, `ss(makeBox())`, or a spread of one
@@ -54,12 +55,13 @@ or a package.** It verifies the classes the scanner enumerated, and those enumer
 — so there is no candidate to fail and the gate exits 0 while the element is unstyled. It
 cannot report them either: `ss({ md: "p-4" }, className)` is how a component takes its
 caller's class, and looks the same. What it cannot read under a prefix *is* reported, in an
-`ss` bucket and in any helper's argument — a variable, an interpolated template, a computed
-prefix, such a map: `on("hover", size)`, `until(bp, "p-2")`, `ss({ md: props.box })` — and
-fails `check --strict`. So does what a `cn`, `match` or `ss` call hands on there:
-`ss({ md: cn("p-4", className) })` has to be `ss({ md: "p-4" }, className)`. A call it does
-not know still passes when it has a class in it: `ss({ md: twMerge("p-4", className) })`.
-Follow the rules; do not lean on the check to catch you.
+`ss` bucket and in any helper's argument — a variable, an interpolated template, a class put
+together with `+`, a computed prefix, such a map: `on("hover", size)`, `until(bp, "p-2")`,
+`ss({ md: props.box })` — and fails `check --strict`. So does what a `cn`, `match` or `ss`
+call hands on there: `ss({ md: cn("p-4", className) })` has to be
+`ss({ md: "p-4" }, className)`. A call it does not know still passes when it has a class in
+it: `ss({ md: twMerge("p-4", className) })`. Follow the rules; do not lean on the check to
+catch you.
 
 In development the browser covers what the gate cannot: a variant class on the page with
 no CSS rule prints `[tailess] No CSS rule for "…"` to the console a few seconds after it

@@ -1537,6 +1537,36 @@ export const g = (tone, open) => ss({ md: match(tone, { a: "p-1", b: { underline
     expect(failed.code).toBe(1);
   });
 
+  it("fails --strict on what + puts together, and passes whole classes joined with it", async () => {
+    // Each of the first three left a class on the page with no rule, and the gate passed.
+    const broken = [
+      `ss({ md: "p-1 text-" + size })`,
+      `ss({ lg: "p-" + (open ? "4" : "2") })`,
+      `data("state", "op" + tone, "p-1")`,
+    ];
+    const whole = [
+      `ss({ md: "p-1 " + "p-2" })`,
+      `ss({ lg: "p-1" + (open ? " p-2" : "") })`,
+      `data("state", n + 1 > 1 ? "open" : "closed", "p-1")`,
+    ];
+    const write = (of: string[]) =>
+      writeFile(
+        join(dir, "a.tsx"),
+        `import { data, ss } from "tailess";\nexport const f = (size, open, tone, n) => [\n${of.join(",\n")},\n];\n`,
+      );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    await write(whole);
+    const passed = await check({ strict: true });
+    expect(passed.output).toContain("6 runtime-built classes checked");
+    expect(passed.code).toBe(0);
+    await write([...broken, ...whole]);
+    const failed = await check({ strict: true });
+    expect(failed.output).toContain('is set to `"p-1 text-" + size`, and `size` in it');
+    expect(failed.output).toContain('The `+` makes "p-4"');
+    expect(failed.output).toContain('data() is given `"op" + tone` for its value');
+    expect(failed.code).toBe(1);
+  });
+
   it("prints them without failing a gate that is not strict", async () => {
     await writeFile(
       join(dir, "a.tsx"),

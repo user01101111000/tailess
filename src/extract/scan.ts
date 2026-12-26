@@ -1344,9 +1344,12 @@ function topLevel(blank: string, op: RegExp): number[] {
     const c = blank[i];
     if (c === "(" || c === "[" || c === "{") depth += 1;
     else if (c === ")" || c === "]" || c === "}") depth -= 1;
-    else if (depth === 0 && op.test(blank.slice(i, i + 2))) {
+    else if (depth === 0) {
+      // The longest one looked for is ` instanceof `.
+      const [match = ""] = op.exec(blank.slice(i, i + 12)) ?? [];
+      if (match === "") continue;
       found.push(i);
-      i += 1;
+      i += match.length - 1;
     }
   }
   return found;
@@ -1425,13 +1428,37 @@ export function operandRanges(blank: string, from = 0, to = blank.length): [numb
  * `["sm", "md"].includes(size) ? "p-2" : "p-4"` is a condition in front of a ternary, and
  * reading it as a list kept the condition's strings and lost both branches. `keepLists`
  * hands a list back whole, for `on`, where a list is one stack of states.
+ *
+ * What `+` puts together stays one part, whatever it starts with: {@link summands} takes it apart.
  */
 export function operands(value: string, keepLists = false): string[] {
   return operandRanges(maskLiterals(value, true)).flatMap(([from, to]) => {
     const part = value.slice(from, to);
-    if (keepLists || !isArrayLiteral(part)) return [part];
+    if (keepLists || !isArrayLiteral(part) || summands(part).length > 1) return [part];
     return splitArgs(arrayBody(part)).flatMap((element) => operands(element));
   });
+}
+
+/** A numeric literal up to the sign of its exponent: the `1e` of `1e+3`. */
+const beforeExponent = /(?<![\w$.])\.?\d[\d_.]*[eE]$/;
+
+/**
+ * The pieces `+` puts a part of {@link operands} together from, `"text-"` and `size` of
+ * `"text-" + size`, or the part alone. A sign puts nothing together, nor does `i++` or
+ * `1e+3`, and `size + tone === "ab"` is an answer: a comparison binds looser than a `+`.
+ */
+export function summands(part: string): string[] {
+  const blank = maskLiterals(part, true);
+  if (topLevel(blank, comparison).length > 0) return [part];
+  const seams = topLevel(blank, /^\+[+=]?/).filter((at) => {
+    if (blank[at + 1] === "+" || blank[at + 1] === "=") return false;
+    let last = skipSpaceBack(blank, at - 1);
+    // `sizes[tone]! + " p-1"`
+    while (blank[last] === "!") last = skipSpaceBack(blank, last - 1);
+    // A value ends right where a `/` would divide it.
+    return !regexAfter(blank, last) && !beforeExponent.test(blank.slice(Math.max(0, at - 40), at));
+  });
+  return [-1, ...seams].map((at, i) => part.slice(at + 1, seams[i]).trim());
 }
 
 /**
@@ -1471,17 +1498,10 @@ const predicateName =
  */
 export function yesOrNo(part: string): boolean {
   const blank = maskLiterals(part.trim(), true);
-  if (/^!(?!=)/.test(blank)) return true;
-  let depth = 0;
-  for (let i = 0; i < blank.length; i += 1) {
-    const c = blank[i];
-    if (c === "(" || c === "[" || c === "{") depth += 1;
-    else if (c === ")" || c === "]" || c === "}") depth -= 1;
-    else if (depth === 0 && comparison.test(blank.slice(i, i + 12))) return true;
-  }
+  if (/^!(?!=)/.test(blank) || topLevel(blank, comparison).length > 0) return true;
   if (!blank.endsWith(")")) return false;
   // The parenthesis the last one closes, and the name in front of it.
-  depth = 0;
+  let depth = 0;
   for (let i = blank.length - 1; i >= 0; i -= 1) {
     const c = blank[i];
     if (c === ")" || c === "]" || c === "}") depth += 1;

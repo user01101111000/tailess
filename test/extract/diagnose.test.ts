@@ -1395,6 +1395,170 @@ describe("what a call under a prefix hands on", () => {
 });
 
 /**
+ * `"text-" + size` is as far out of sight as the template that says the same, but any string
+ * in it vouched for all of it. Whole classes joined that way work, so what counts is whether
+ * a class runs over a `+`. Only one that always does is reported.
+ */
+describe("a class or a variant put together with +", () => {
+  const message = (code: string) => diag(code)[0]?.message ?? "";
+
+  it("reports a piece nobody can read, and a class that runs from one piece into the next", () => {
+    for (const code of [
+      `ss({ md: "text-" + size })`,
+      `ss({ md: size + "-lg" })`,
+      `ss({ md: size! + " p-1" })`,
+      `ss({ md: "p-1 " + size })`,
+      `ss({ md: "w-[" + n + "px]" })`,
+      `ss({ md: open ? "p-1" : "text-" + size })`,
+      `ss({ md: "p-1 " + ("text-" + size) })`,
+      `ss({ md: "p-1 " + cn("m-2", size) })`,
+      `ss({ md: ["p-1", "m-2"].join(" ") + " text-" + size })`,
+      `ss({ md: cn({ ["text-" + size]: open }) })`,
+      `on("hover", "text-" + size)`,
+      `on("hover", ss({ base: "text-" + size }))`,
+      `variants({ base: { md: "text-" + size } })`,
+      `const box = { md: "text-" + size };\nss(box);`,
+      // Every piece is there to read here, and the class is in none of them.
+      `ss({ md: "p-1" + "m-2" })`,
+      `ss({ md: "grid-cols-" + 3 })`,
+      `ss({ md: "p-" + (open ? "4" : "2") })`,
+      `ss({ md: (open ? "text-" : "bg-") + (dark ? "black" : "white") })`,
+      `ss({ md: "p-1" + (open ? "m-2" : "") })`,
+      `ss({ md: "p-1" + (open ? " m-2" : undefined) })`,
+      `ss({ md: "p-1" + (open ? " m-2 " : "") + "flex" })`,
+      `ss({ md: "p-1 " + (open ? "m-" + 2 : "m-3") })`,
+      `ss({ md: "p-" + match(size, { sm: "2", lg: "4" }) })`,
+      `ss({ md: "p-1" + match(size, { sm: "" }, "m-2") })`,
+      `ss({ md: "p-" + ((open ? "4" : "2") as string) })`,
+      `ss({ md: "p-1" + (open ? "m-2 " + "flex" : " m-3") })`,
+      `ss({ md: "p-" + { sm: "2", lg: "4" }[size] })`,
+      `ss({ md: "p-" + ([1, 2, 4] as const)[step]! })`,
+      `ss({ md: { sm: "p-2", lg: "p-4" }[size] + "m-2" })`,
+      // `match` leaves no space around what it picks.
+      `ss({ md: "p-1" + match(tone, { a: " m-2", b: " m-3" }) })`,
+    ]) {
+      expect(kinds(code), code).toEqual(["dynamic-value"]);
+    }
+  });
+
+  it("names the piece, or else the class", () => {
+    const piece = message(`ss({ md: "text-" + size })`);
+    expect(piece).toContain('is set to `"text-" + size`, and `size` in it');
+    expect(piece).toContain("match(size, { … })");
+    expect(message(`ss({ md: "p-1 " + className })`)).toContain("ss({ … }, className)");
+    for (const [code, made] of [
+      [`ss({ md: "p-" + (open ? "4" : "2") })`, "p-4"],
+      [`ss({ md: "flex p-1" + "m-2 grid" })`, "p-1m-2"],
+      [`ss({ md: "flex w-[" + 10 + "px] grid" })`, "w-[10px]"],
+      [`ss({ md: "p-1 " + 3 + "xl" })`, "3xl"],
+      [`ss({ md: ["text-", "bg-"][kind]! + "black" })`, "text-black"],
+    ] as const) {
+      expect(message(code), code).toContain(`The \`+\` makes "${made}", which none`);
+    }
+    // A long one is shown by its two ends, on one line.
+    const long = message(`ss({ md: "flex ${"p-1 ".repeat(30)}m-2" +\n  "grid text-sm" })`);
+    expect(long).toContain('is set to `"flex p-1 ');
+    expect(long).toContain('m-2" + "grid text-sm"`, which');
+    expect(long).toContain('makes "m-2grid"');
+    expect(long.length).toBeLessThan(400);
+  });
+
+  it("says nothing where a space keeps every class whole", () => {
+    for (const code of [
+      `ss({ md: "p-1 " + "m-2" })`,
+      `ss({ md: "p-1" + " " + "m-2" })`,
+      `ss({ md: "p-1\\n" + "m-2" })`,
+      `ss({ md: "flex items-center " +\n  "p-4 text-sm" +\n  " font-medium" })`,
+      `ss({ md: "p-1 " + (open ? "m-2" : "m-3") + " flex" })`,
+      `ss({ md: "p-1" + (open ? " m-2" : "") })`,
+      `ss({ md: "p-1 " + (open ? "m-2" : undefined) })`,
+      `ss({ md: "p-1" + (open ? " m-2" + (n ? " flex" : "") : "") })`,
+      `ss({ md: ("p-1 " + "m-2") as string })`,
+      `ss({ md: "p-1 " + match(tone, { a: "m-2", b: "m-3" }) + " flex" })`,
+      `ss({ md: "p-1 " + { a: "m-2", b: "m-3" }[tone] })`,
+      `ss({ md: "p-1 " + cn("m-2", open && "m-3") })`,
+      `ss({ md: "p-1 " + on("hover", "m-2") })`,
+      `ss({ md: "p-1 " + pick<Tone>("m-2") + " flex" })`,
+      `ss({ md: ["p-1", "m-2"].join(" ") + " flex" })`,
+      `ss({ md: cn({ ["p-1 " + "m-2"]: open }) })`,
+      // `md:false` is no class anyone waits for.
+      `ss({ md: "p-1 " + (open && "m-2") })`,
+    ]) {
+      expect(kinds(code), code).toEqual([]);
+    }
+  });
+
+  it("says nothing where it cannot tell which pieces come together", () => {
+    for (const code of [
+      `ss({ md: "p-1" + (open ? " " : "") + (open ? "m-2" : "") })`,
+      `ss({ md: "p-1" + ((open ? " " : "") + (open ? "m-2" : "")) })`,
+      `ss({ md: (open ? "p-1 " : "p-2") + (open ? "m-2" : " m-3") })`,
+      `ss({ md: (label && "m-2") + (label ? " " : "") + "flex" })`,
+      // Works where `open` is "", and where it is `false` the class is `p-1false`.
+      `ss({ md: "p-1" + (open && " m-2") })`,
+    ]) {
+      expect(kinds(code), code).toEqual([]);
+    }
+  });
+
+  it("takes no other + for one", () => {
+    for (const code of [
+      `ss({ md: n + 1 > 1 && "p-1" })`,
+      `ss({ md: a + b === "ab" ? "p-1" : "p-2" })`,
+      `ss({ md: "w-[calc(100%+1rem)]" })`,
+      `ss({ md: () => "text-" + size })`,
+      `data("active", n + 1 > 1, "p-1")`,
+      `data("step", back ? -1 : +1, "p-1")`,
+      `data("max", 1e+3, "p-1")`,
+      `nth("2n+1", "p-1")`,
+      `has("+ p", "p-1")`,
+      // Under no prefix Tailwind finds each whole class itself.
+      `ss({ base: "p-1 " + className, md: "p-1" })`,
+      `ss("p-1 " + className, { md: "p-1" })`,
+      `match(tone, { a: "p-1 " + className })`,
+      `variants({ base: "p-1 " + shared })`,
+    ]) {
+      expect(kinds(code), code).toEqual([]);
+    }
+  });
+
+  it("reports a variant made with it once, whatever its pieces are", () => {
+    // The scanner reads each piece as a variant of its own, so `"op" + "en"` is none it has.
+    for (const code of [
+      `on("group-" + tone, "p-1")`,
+      `on(["dark", "" + state], "p-1")`,
+      `on(open ? "group-" + tone : "hover", "p-1")`,
+      `on(("group-" + tone) as Key, "p-1")`,
+      `until("m" + "d", "p-1")`,
+      `between("lg" + x, "md", "p-1")`,
+      `data("state", "op" + tone, "p-1")`,
+      `data("state", "op" + "en", "p-1")`,
+      `data("state", "on " + tone, "p-1")`,
+      `data("is " + name, "open", "p-1")`,
+      `data("open", "" + open, "p-1")`,
+      `aria("current", "pa" + tone, "p-1")`,
+      `withPrefix("data-[" + tone + "]", "p-1")`,
+      `withPrefix("" + prefix, "p-1")`,
+      `supports("display: " + mode, "p-1")`,
+      `group("row-" + id, "hover", "p-1")`,
+      `container("side-" + id, "@md", "p-1")`,
+      `has(" " + selector, "p-1")`,
+      `nth("2n+" + n, "p-1")`,
+    ]) {
+      expect(kinds(code), code).toEqual(["dynamic-value"]);
+    }
+    expect(message(`on("group-" + tone, "p-1")`)).toContain(
+      'is given `"group-" + tone` for its state',
+    );
+  });
+
+  it("does not take a minute over a value nested a thousand deep", () => {
+    const deep = `${'("p-1 " + '.repeat(1000)}"m-2"${")".repeat(1000)}`;
+    expect(kinds(`ss({ md: ${deep} })`)).toEqual([]);
+  });
+});
+
+/**
  * The walk over a recipe's class values was written out twice — once to enumerate them,
  * once to check them — and the second copy only ever asked one question. Both read
  * `recipeValues` now, so what is checked in `ss` is checked in a recipe.

@@ -388,6 +388,7 @@ So never, however natural it looks:
 
 - pass a class in a variable: `ss({ md: size })`
 - interpolate one: `` ss({ md: `text-${scale}` }) ``
+- put one together with `+`: `ss({ md: "text-" + scale })`
 - compute a key: `ss({ [key]: "grid" })`
 - take the map itself from a prop, a function or a package: `ss(props.box)`,
   `ss({ ...makeBox() })`
@@ -402,8 +403,8 @@ And instead:
   [follows the name](#a-map-in-a-variable) to where the map is written
 
 Two things catch the mistake when it happens anyway. [`tailess check`](#checking-your-build)
-in CI reports a variable or a template that builds a class — in an `ss` bucket, or in any
-helper's argument. And in development, the browser console names any variant class on the
+in CI reports a variable, a template or a `+` that builds a class — in an `ss` bucket, or in
+any helper's argument. And in development, the browser console names any variant class on the
 page that has no CSS — one from a computed key or a prop's map included. The full list is in
 [what the scanner can and cannot see](#what-the-scanner-can-and-cannot-see).
 
@@ -1760,6 +1761,7 @@ yes or no — `tab === "home"`, `!closed`, `text.includes(" ")` — is `true` or
 ss({ md: "text-2xl", hover: "underline" })          // literals
 ss({ md: isWide ? "grid-cols-3" : "grid-cols-1" })  // both branches
 ss({ md: ["flex", cond && "gap-4"] })               // arrays
+ss({ md: "flex gap-4 " + "p-4 text-sm" })           // whole classes, joined with a space
 ss({ md: [{ "text-lg": cond }] })                   // clsx dictionaries, quoted…
 until("md", { hidden: !open })                      // …or not
 ss({ md: "p-4", /* both survive */ lg: "p-6" })     // comments anywhere
@@ -1791,6 +1793,7 @@ ss(box, { ...box, lg: "p-9" })                      // a map in a variable, a sp
 const size = "text-2xl";
 ss({ md: size });                    // a variable
 ss({ md: `text-${scale}` });         // an interpolated template
+ss({ md: "text-" + scale });         // a class put together with +
 ss({ [key]: "grid" });               // a computed key
 withPrefix(dynamicPrefix, "grid");   // a computed prefix
 ss(props.box);                       // a map from a prop, a function or a package
@@ -1996,6 +1999,8 @@ reported by name:
 ```ts
 ss({ md: size })                 // ❌ reported
 ss({ md: `text-${scale}` })      // ❌ reported
+ss({ md: "text-" + scale })      // ❌ reported
+ss({ md: "p-" + (xl ? 8 : 4) })  // ❌ reported — "p-8" stands nowhere
 ss({ md: cond ? size : "p-2" })  // ❌ reported — "p-2" says nothing about `size`
 ss({ md: [size, "flex"] })       // ❌ reported
 ss({ md: cn("p-4", className) }) // ❌ reported — write ss({ md: "p-4" }, className)
@@ -2003,7 +2008,14 @@ ss({ md: names.join(" ") })      // ❌ reported — a blank string is no class
 ss({ md: { ...props.box } })     // ❌ reported — a key it cannot see is no better
 ss({ base: size })               // ✅ no prefix, so Tailwind finds the literal itself
 ss({ md: cond && "p-4" })        // ✅ the sweep reads both halves
+ss({ md: "p-4 " + "m-2" })       // ✅ a space keeps each class whole
 ```
+
+What `+` puts together is read piece by piece, each as if it stood there alone. Where two
+pieces meet with no space between them, the class that runs over the `+` is in neither, and is
+reported too, if it always does. `"p-4" + (open && " m-2")` passes, since it works where
+`open` is `""`, but where it is `false` the class is `p-4false`: write
+`"p-4" + (open ? " m-2" : "")`.
 
 A [map in a variable](#a-map-in-a-variable) is checked where it is used, as if it stood
 there: with `const box = { md: size }`, it is `ss(box)` that is reported. For a map from
@@ -2023,6 +2035,7 @@ on(state, "p-4")                                   // ❌ reported — the state
 until(bp, "p-2")                                   // ❌ reported — the breakpoint
 withPrefix(prefix, "grid")                         // ❌ reported — the prefix
 data("state", state, "opacity-100")                // ❌ reported — the value
+data("state", "is-" + state, "opacity-100")        // ❌ reported — put together with +
 ss({ md: on("hover", size) })                      // ❌ reported, by on() as its own call
 data("state", open ? "open" : "closed", "p-2")     // ✅ both values are read
 data("dir", next ? 1 : -1, "-translate-x-full")    // ✅ numbers too, and their sign

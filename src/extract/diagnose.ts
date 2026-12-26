@@ -13,6 +13,7 @@ import { recipeValues } from "./recipe.js";
 import {
   anyTailessImport,
   argCount,
+  arrayBody,
   arrayLiterals,
   callOpens,
   closing,
@@ -26,13 +27,14 @@ import {
   maskLiterals,
   namespaceNames,
   objectLiterals,
+  operandRanges,
   operands,
   parseObject,
   type RawCall,
   scanMatchCalls,
   specifiers,
   splitArgs,
-  valueStrings,
+  summands,
   yesOrNo,
 } from "./scan.js";
 
@@ -312,7 +314,7 @@ const identifier = /^[A-Za-z_$][\w$]*$/;
  * Report a bucket whose value the scanner cannot read.
  *
  * The README lists these as things the scanner cannot see — a variable, an interpolated
- * template, a call it does not know — and every one of them is silent: the runtime
+ * template, a class put together with `+` — and every one of them is silent: the runtime
  * builds `md:p-4` from whatever the value turns out to be, and no candidate was ever
  * enumerated for it, so the class lands with no rule. It is the package's most common
  * support case and the type system cannot express any of it, because `ss({ md: size })`
@@ -349,9 +351,9 @@ function dynamicBuckets(
       message:
         // A map held in a variable is written out here, and can be longer than any line.
         (part !== trimmed && trimmed.length > 80
-          ? `the "${key}" bucket has \`${part}\` in it`
-          : `the "${key}" bucket is set to \`${trimmed}\`` +
-            (part === trimmed ? "" : `, and \`${part}\` in it`)) +
+          ? `the "${key}" bucket has ${quoted(part)} in it`
+          : `the "${key}" bucket is set to ${quoted(trimmed)}` +
+            (part === trimmed ? "" : `, and ${quoted(part)} in it`)) +
         ", which the scanner cannot read — so nothing enumerates the class it builds and it " +
         `reaches the element with no rule. ${readable(part, own)}`,
     });
@@ -419,7 +421,9 @@ const objectIn = (part: string): string | undefined =>
  */
 function unreadableClass(value: string, own: Counts, inBucket = false): string | undefined {
   return firstIn(operands(value), (part) => {
-    if (part === "" || contributesNothing.has(part)) return undefined;
+    if (part === "" || contributesNothing.has(part) || functionValue.test(part)) return undefined;
+    const pieces = summands(part);
+    if (pieces.length > 1) return unreadableSum(part, pieces, own);
     const dictionary = objectIn(part);
     if (dictionary !== undefined) {
       return entriesOf(dictionary).find((entry) => unreadableKey(entry, own));
@@ -436,13 +440,128 @@ function unreadableClass(value: string, own: Counts, inBucket = false): string |
     }
     // The scanner is asked whether it finds a class, since one can stand in a call without
     // quotes, as a key: `useMemo<Classes>(() => [{ hidden: !open }], [open])`.
-    return stringIn(part) !== undefined ||
-      functionValue.test(part) ||
-      yesOrNo(part) ||
-      findsClass(part, inBucket)
+    return stringIn(part) !== undefined || yesOrNo(part) || findsClass(part, inBucket)
       ? undefined
       : part;
   });
+}
+
+/**
+ * {@link unreadableClass} for what `+` puts together, where any string used to vouch for all
+ * of it: `"text-" + size`. Each piece is judged as if it stood there alone. Where two of them
+ * meet in one class, that class is in neither, and it is the whole that nobody can read.
+ */
+function unreadableSum(sum: string, pieces: readonly string[], own: Counts): string | undefined {
+  const unread = firstIn(pieces, (piece) => unreadableClass(piece, own));
+  // A number is there to read, as a piece of a class: `"grid-cols-" + 3`.
+  if (unread !== undefined && staticValue(unread) === null) return unread;
+  return classAcross(pieces, own) === undefined ? unread : sum;
+}
+
+/** The texts a value can be, with `undefined` for each that is not written out. */
+type Texts = Array<string | undefined>;
+
+/**
+ * A class that runs from one of `pieces` into the next, or `undefined`: the `p-4` of
+ * `"p-" + (open ? "4" : "2")`, the `p-1m-2` of `"p-1" + "m-2"`.
+ *
+ * Only one that a text of a piece makes whatever the others are. Conditions can go together:
+ * `"p-1" + (open ? " " : "") + (open ? "m-2" : "")` never puts `p-1` next to `m-2`.
+ */
+function classAcross(pieces: readonly string[], own: Counts): string | undefined {
+  const texts = pieces.map((piece) => textsOf(piece, own));
+  const first = (text: string) => text.split(/\s/, 1)[0] ?? "";
+  const last = (text: string) => text.split(/\s/).at(-1) ?? "";
+  const hasBlank = (text: string) => /\s/.test(text);
+  const before = touching(texts, (text, here) => (hasBlank(text) ? last(text) : here + text));
+  const after = touching([...texts].reverse(), (text, here) =>
+    hasBlank(text) ? first(text) : text + here,
+  ).reverse();
+  for (const [i, ways] of texts.entries()) {
+    const [left = "", right = ""] = [before[i], after[i]];
+    for (const text of ways) {
+      if (text === undefined) continue;
+      const [start, end] = [first(text + right), last(text)];
+      if (left !== "" && start !== "") return left + start;
+      if (end !== "" && right !== "") return end + right;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * What of a class each piece has right beside it, coming from one side: `""` where it may
+ * have nothing. `edge` is what `text` ends in on the far side, with `here` beside it.
+ */
+function touching(texts: readonly Texts[], edge: (text: string, here: string) => string): string[] {
+  let next = "";
+  return texts.map((ways) => {
+    const here = next;
+    const edges = ways.map((text) => (text === undefined ? "" : edge(text, here)));
+    next = edges.includes("") ? "" : (edges[0] ?? "");
+    return here;
+  });
+}
+
+/**
+ * How far down {@link textsOf} goes. A sum in a sum is judged on its own as well, with all it
+ * holds, so without an end to it a value nested a thousand deep would take a minute.
+ */
+const deepest = 4;
+
+/** Every text `value` can be: `4` and `2` for `open ? "4" : "2"`, and for `match(…)` of them. */
+function textsOf(value: string, own: Counts, depth = 0): Texts {
+  if (depth > deepest) return [undefined];
+  // With an `||` for each `&&`, what `open && "m-2"` can stop at is a part of it too.
+  const blank = maskLiterals(value, true).replaceAll("&&", "||");
+  return operandRanges(blank).flatMap(([from, to]): Texts => {
+    const part = value.slice(from, to);
+    const pieces = summands(part);
+    if (pieces.length > 1) return sumsOf(pieces.map((piece) => textsOf(piece, own, depth + 1)));
+    const held = /^[[({]/.test(part) ? heldIn(part) : undefined;
+    if (held?.lookedUp) return optionTexts(held.text, own, depth + 1);
+    if (held && part.startsWith("(")) return textsOf(held.text, own, depth + 1);
+    const call = callIn(part);
+    if (call?.name === "match" && own(call)) {
+      const [, options = "", fallback = ""] = call.args;
+      const picked = optionTexts(options, own, depth + 1);
+      if (fallback) picked.push(...textsOf(fallback, own, depth + 1));
+      // Through `cn`, which leaves no space around it.
+      return picked.map((text) => text?.trim());
+    }
+    const bare = withoutTypes(part);
+    return [
+      stringIn(part) ?? staticValue(bare) ?? (/^(?:null|undefined)$/.test(bare) ? bare : undefined),
+    ];
+  });
+}
+
+/** {@link textsOf} for what a lookup picks from: the options of `match`, `{ … }[key]`, `[ … ][step]`. */
+function optionTexts(text: string, own: Counts, depth: number): Texts {
+  return operands(text, true).flatMap((part): Texts => {
+    const isList = isArrayLiteral(part);
+    const object = objectIn(part);
+    if (!isList && object === undefined) return [undefined];
+    const options = isList ? splitArgs(arrayBody(part)) : entriesOf(object ?? "");
+    return options
+      .filter((option) => option !== "")
+      .flatMap((option) => {
+        const value = isList ? option : entryValue(option);
+        return value === undefined ? [undefined] : textsOf(value, own, depth);
+      });
+  });
+}
+
+/** What pieces come to together. Where two of them vary, which go together is not known. */
+function sumsOf(pieces: readonly Texts[]): Texts {
+  if (pieces.filter((texts) => texts.length > 1).length > 1) return [undefined];
+  return pieces.reduce<Texts>(
+    (sums, texts) =>
+      sums.flatMap((sum) =>
+        texts.map((text) => (sum === undefined || text === undefined ? undefined : sum + text)),
+      ),
+    [""],
+  );
 }
 
 /**
@@ -588,11 +707,26 @@ function callIn(part: string): ValueCall | undefined {
   return { name, receiver, args: given(made[0]), text: part, calledWith: again && given(again[0]) };
 }
 
+/** The two ends of a text that a message has no room for. */
+const short = (text: string): string =>
+  text.length > 80 ? `${text.slice(0, 38)} … ${text.slice(-38)}` : text;
+
+/** `text` the way a message shows it: class strings joined by `+` can run over many lines. */
+const quoted = (text: string): string =>
+  `\`${summands(text).length > 1 ? short(text.replace(/\s+/g, " ")) : text}\``;
+
 /** The name a component has for the classes its caller passes: `className`, `props.class`. */
 const callersClass = /(?:^|\.)class(?:Name)?$/;
 
 /** What to write in place of `part`, which the scanner cannot read. */
 function readable(part: string, own: Counts): string {
+  const across = classAcross(summands(part), own);
+  if (across !== undefined) {
+    return (
+      `The \`+\` makes "${short(across)}", which none of its strings holds. Write each class whole in ` +
+      "one of them, with a space before the next."
+    );
+  }
   if (unnamed.test(part)) return "Write its entries out, each under a key that is a literal.";
   // Whoever uses the component picks it, in any file, so no list can hold it.
   if (callersClass.test(withoutTypes(part))) {
@@ -624,10 +758,14 @@ function withoutTypes(part: string): string {
  * side of `||` and `??`, each element of a state list. An attribute's value and a position
  * may be a number, `true` or `false` as well, and an attribute's value an answer —
  * `a === b`, `!closed` — which the scanner reads as `true` and `false`.
+ *
+ * What `+` puts together is one variant, and the scanner reads each of its pieces as one, so
+ * `"op" + "en"` is as far out of sight as `"op" + tone`.
  */
 function unreadableVariant(value: string, role: string): string | undefined {
   const numbers = role === "value" || role === "position";
   for (const part of operands(value)) {
+    if (isSum(part)) return part;
     if (part === "" || contributesNothing.has(part) || extractStrings(part).length > 0) continue;
     if (numbers && staticValue(withoutTypes(part)) !== null) continue;
     if (role === "value" && yesOrNo(part)) continue;
@@ -635,6 +773,19 @@ function unreadableVariant(value: string, role: string): string | undefined {
   }
   return undefined;
 }
+
+/** Whether `+` puts a value together, behind a type as well: `("row-" + id) as Name`. */
+function isSum(value: string): boolean {
+  return operands(value).some((part) => {
+    if (summands(part).length > 1) return true;
+    const held = part.startsWith("(") ? heldIn(part) : undefined;
+    return held !== undefined && !held.lookedUp && isSum(held.text);
+  });
+}
+
+/** The strings an argument can be. A piece of one is none of them: `"op"` in `"op" + tone`. */
+const wholeStrings = (text: string): string[] =>
+  operands(text).flatMap((part) => (isSum(part) ? [] : extractStrings(part)));
 
 /**
  * What each helper builds a variant from, argument by argument, ahead of its classes.
@@ -704,9 +855,9 @@ function dynamicArguments(call: RawCall, report: Report, own: Counts): void {
       message:
         // A call in it can run over any number of lines.
         (part !== text && text.length > 80
-          ? `${name}() is given \`${part}\` in its ${role}`
-          : `${name}() is given \`${text}\` for its ${role}` +
-            (part === text ? "" : `, and \`${part}\` in it`)) +
+          ? `${name}() is given ${quoted(part)} in its ${role}`
+          : `${name}() is given ${quoted(text)} for its ${role}` +
+            (part === text ? "" : `, and ${quoted(part)} in it`)) +
         `, which the scanner cannot read — so nothing enumerates the ${builds} with no ` +
         `rule. ${fix}`,
     });
@@ -762,7 +913,7 @@ const arbitraryNoun: Record<string, string> = {
  */
 function unusableValues(name: string, arg: string, report: Report): void {
   const noun = arbitraryNoun[name] as string;
-  for (const literal of valueStrings(arg)) {
+  for (const literal of wholeStrings(arg)) {
     const value = literal.trim();
     if (value === "") {
       report({
@@ -806,8 +957,8 @@ function spacedAttribute(
   report: (d: Diagnostic) => void,
 ): void {
   const values = operands(args[1] ?? "").filter((part) => !yesOrNo(part));
-  const valueLiterals = values.flatMap((part) => extractStrings(part));
-  for (const strings of [valueStrings(args[0] ?? ""), valueLiterals]) {
+  const valueLiterals = values.flatMap(wholeStrings);
+  for (const strings of [wholeStrings(args[0] ?? ""), valueLiterals]) {
     for (const value of strings) {
       if (!whitespace.test(value)) continue;
       report({
@@ -824,7 +975,7 @@ function spacedAttribute(
 /** Report a prefix that cannot form a working class name. */
 function checkPrefix(text: string | undefined, report: (d: Diagnostic) => void): void {
   if (!text) return;
-  for (const prefix of valueStrings(text)) {
+  for (const prefix of wholeStrings(text)) {
     if (prefix === "") {
       report({
         kind: "blank-prefix",
@@ -891,7 +1042,7 @@ function checkArguments(call: RawCall, report: Report, own: Counts): void {
       if (args.length < 3) return;
       const order = screenKeys as readonly string[];
       const breakpoints = (arg: string | undefined) => [
-        ...new Set(valueStrings(arg ?? "").filter((key) => order.includes(key))),
+        ...new Set(wholeStrings(arg ?? "").filter((key) => order.includes(key))),
       ];
       const lower = breakpoints(args[0]);
       const upper = breakpoints(args[1]);
@@ -987,7 +1138,7 @@ function checkArguments(call: RawCall, report: Report, own: Counts): void {
       if (args.length < 2) return;
       // A state array joins with `:`, so an empty entry yields `dark::underline`.
       if (isArrayLiteral(args[0] ?? "")) {
-        for (const state of valueStrings(args[0] ?? "")) {
+        for (const state of wholeStrings(args[0] ?? "")) {
           if (state !== "") continue;
           report({
             kind: "blank-prefix",

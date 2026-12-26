@@ -408,6 +408,12 @@ const cases: Array<{ src: string; env?: Record<string, unknown> }> = [
   { src: `ss({ md: "p-4 \\\r\ntext-lg" }, { lg: "p-6" })` },
   { src: `ss({ md: "p-4 \\\ntext-lg" }, { lg: "p-6" })` },
 
+  // Whole classes joined with `+`: each piece is read on its own, and a space parts them.
+  ...[true, false].flatMap((open) => [
+    { src: `ss({ md: "p-4" + (open ? " m-2" : "") })`, env: { open } },
+    { src: `on("hover", (open ? "p-4 " : "") + "m-2 " + "flex")`, env: { open } },
+  ]),
+
   // A negative number in a branch. The sweep read `-1` as `1`, so the class the runtime
   // built for that branch was never enumerated, and `check` passed on the other one.
   { src: `data("dir", forward ? 1 : -1, "-translate-x-full")`, env: { forward: true } },

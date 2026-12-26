@@ -20,6 +20,7 @@ This is the opposite of several habits that are normally good:
 const size = "p-4";
 ss({ md: size });                     // a variable
 ss({ md: `text-${scale}` });          // an interpolated template
+ss({ md: "text-" + scale });          // a class put together with +
 ss({ [key]: "grid" });                // a computed key
 withPrefix(dynamicPrefix, "p-4");     // a computed prefix
 ss(props.box);                        // a map from a prop, a function or a package
@@ -128,8 +129,8 @@ latter — it compiles Tailwind before PostCSS — so remove it and let
 `"tailess/postcss"` then `"@tailwindcss/postcss"` in `postcss.config` compile instead.
 
 The build plugin reports twelve things it can prove wrong from the source. Of the shapes
-above it reports the renamed import, and the variable, the interpolated template and the
-computed prefix wherever they build a class — in an `ss` bucket or in any helper's
+above it reports the renamed import, and the variable, the interpolated template, the `+`
+and the computed prefix wherever they build a class — in an `ss` bucket or in any helper's
 argument, `on("hover", size)` and `until(bp, "p-2")` included — and `check --strict`
 fails on each. It does **not** report a computed key, or a map from a prop, a parameter, a
 function or a package: for those the scanner enumerates nothing, so there is no candidate

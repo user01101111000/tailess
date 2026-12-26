@@ -7,6 +7,7 @@ import {
   parseObject,
   scanCalls,
   splitArgs,
+  summands,
   yesOrNo,
 } from "../../src/extract/scan.js";
 
@@ -233,6 +234,46 @@ describe("operands", () => {
     expect(operands(`"a ? b : c"`)).toEqual(['"a ? b : c"']);
     expect(operands(`pick(a ? "x" : "y")`)).toEqual(['pick(a ? "x" : "y")']);
     expect(operands(`a?.b ?? "x"`)).toEqual(["a?.b", '"x"']);
+  });
+});
+
+describe("summands", () => {
+  it("takes apart what + puts together", () => {
+    expect(summands(`"text-" + size`)).toEqual(['"text-"', "size"]);
+    expect(summands(`"p-"+(open ? "4" : "2")+" flex"`)).toEqual([
+      '"p-"',
+      '(open ? "4" : "2")',
+      '" flex"',
+    ]);
+    expect(summands(`sizes[tone]! + " p-1"`)).toEqual(["sizes[tone]!", '" p-1"']);
+    expect(summands(`i++ + n`)).toEqual(["i++", "n"]);
+    expect(summands(`"a" + +n`)).toEqual(['"a"', "+n"]);
+  });
+
+  it("leaves a sign, a number's exponent, an answer and what is in brackets alone", () => {
+    for (const alone of [
+      "+n",
+      "- +n",
+      "typeof +n",
+      "i++",
+      "1e+3",
+      "1.5E+3",
+      "size + tone === key",
+      "n + 1 > 1",
+      'pick("a" + b)',
+      '["a" + b, c]',
+      '"a + b"',
+      "`a + b`",
+      "/a+b/.source",
+    ]) {
+      expect(summands(alone), alone).toEqual([alone]);
+    }
+    // Only a digit has an exponent.
+    expect(summands("size1e + tone")).toEqual(["size1e", "tone"]);
+  });
+
+  it("is no list, whatever it starts with", () => {
+    expect(operands(`["p-1", x].join(" ") + size`)).toEqual([`["p-1", x].join(" ") + size`]);
   });
 });
 
