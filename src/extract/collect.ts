@@ -18,7 +18,7 @@ import {
   linksOf,
   runningCode,
 } from "./diagnose.js";
-import { classesIn } from "./extract.js";
+import { type Counts, classesIn } from "./extract.js";
 import { type Source, sourceOf } from "./names.js";
 import { helperNames } from "./scan.js";
 
@@ -919,6 +919,35 @@ async function run(options: CollectOptions): Promise<CollectResult> {
 }
 
 /**
+ * Opens a file of the scan's as the scan read it, with the modules it imports a class map
+ * from. `codeOf` is for reading less of each. What a gate's question tells apart is the
+ * calls, not the maps.
+ */
+function opener(
+  modules: Modules,
+  codeOf: (code: string, file: string) => string = (code) => code,
+): (file: string) => Source {
+  const sources = new Map<string, Source>();
+  const open = (file: string): Source => {
+    const known = sources.get(file);
+    if (known) return known;
+    let code = "";
+    try {
+      code = readFileSync(file, "utf8");
+    } catch {
+      // Deleted since the scan.
+    }
+    const source = sourceOf(codeOf(code, file), (specifier) => {
+      const named = moduleFor(file, specifier, modules);
+      return named === undefined ? undefined : open(named);
+    });
+    sources.set(file, source);
+    return source;
+  };
+  return open;
+}
+
+/**
  * Which of `wanted` a call known to be tailess's builds, and in which files. `scan` is a
  * scan with `provenance` that enumerated them.
  *
@@ -939,26 +968,7 @@ export async function builtByTailess(
   const barrels = barrelsOf(files, entries, modules);
   const lead = leadWith(scan.prefixes);
 
-  // A class map can stand in a module the file imports it from, so what is asked about is
-  // read as the scan read it. Only the calls are told apart here, not the maps.
-  const sources = new Map<string, Source>();
-  const open = (file: string): Source => {
-    const known = sources.get(file);
-    if (known) return known;
-    let code = "";
-    try {
-      code = readFileSync(file, "utf8");
-    } catch {
-      // Deleted since the scan.
-    }
-    const source = sourceOf(runningCode(code, file), (specifier) => {
-      const named = moduleFor(file, specifier, modules);
-      return named === undefined ? undefined : open(named);
-    });
-    sources.set(file, source);
-    return source;
-  };
-
+  const open = opener(modules, runningCode);
   const suspects = new Set([...wanted].flatMap((cls) => scan.sources?.get(cls) ?? []));
   for (const file of [...suspects].sort()) {
     // The import patterns start at the beginning of a line, and a byte order mark is not it.
@@ -969,6 +979,24 @@ export async function builtByTailess(
     for (const cls of new Set(classesIn(open(file), known).map(lead))) {
       if (wanted.has(cls)) found.set(cls, [...(found.get(cls) ?? []), file]);
     }
+  }
+  return found;
+}
+
+/**
+ * Which of `wanted` the calls `counts` accepts build, read as `scan` read them: for the gate
+ * to ask about a kind of call, where {@link builtByTailess} asks whose a call is.
+ */
+export async function builtBy(
+  scan: CollectResult,
+  wanted: ReadonlySet<string>,
+  counts: Counts,
+): Promise<Set<string>> {
+  const found = new Set<string>();
+  const open = opener(modulesOf(scan.files));
+  const lead = leadWith(scan.prefixes);
+  for (const file of new Set([...wanted].flatMap((cls) => scan.sources?.get(cls) ?? []))) {
+    for (const cls of classesIn(open(file), counts).map(lead)) if (wanted.has(cls)) found.add(cls);
   }
   return found;
 }

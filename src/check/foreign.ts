@@ -5,7 +5,9 @@ import {
   screenKeys,
   stateKeys,
 } from "../constants.js";
-import { builtByTailess, type CollectResult } from "../extract/collect.js";
+import { builtBy, builtByTailess, type CollectResult } from "../extract/collect.js";
+import type { Counts } from "../extract/extract.js";
+import { argCount, helperNames, maskLiterals } from "../extract/scan.js";
 import { hasRule } from "../internal/selector.js";
 import { type BrokenClass, splitCandidate, utilitySentinel } from "./verify.js";
 
@@ -22,7 +24,8 @@ import { type BrokenClass, splitCandidate, utilitySentinel } from "./verify.js";
  * reads like `crypto.ss(…)`. So a class counts when a call known to be tailess's builds
  * it, whatever its variant. From any other call it counts when its variant can only be one:
  * a size, a key the project declares, a `group-hover`. `md:p-4` without a rule is a failure
- * wherever it came from, and `mdd:p-4` one where the call is known.
+ * wherever it came from, and `mdd:p-4` one where the call is known. The exception is an
+ * `on` that may wait for an event, which can be called `md` as well.
  */
 
 /** A stylesheet's compiler once the check is done with it, and the prefix it answers to. */
@@ -53,6 +56,32 @@ const takesAnything = /\[|^(?:(?:group|peer|has|in|not)-)*(?:aria|data|nth|suppo
  * is a key somebody wrote out.
  */
 const everyday = /^(?:(?:group|peer)-(?=[a-z]+\/))?(?:[a-z]+|\*+)(?:\/.*)?$/;
+
+/** The functions of tailess whose result is a class value. */
+const ownFunctions = new Set<string>([...helperNames, "cn", "match"]);
+
+/**
+ * Whether a call may wait for an event, as every emitter's `on` does. It shows in what the
+ * call is handed besides classes: a function, what another call returns, a third argument.
+ * `breakpoints.on("md", debounce(() => …))` does, and `$(document).on("md", "table", refresh)`.
+ *
+ * It takes a class without a rule to ask. The scanner leaves none of these out, since
+ * `ui.on("md", useMemo(() => "p-4", []))` does build one.
+ */
+const mayWait: Counts = ({ name, args }) => {
+  if (name !== "on") return false;
+  const classes = maskLiterals(args[1] ?? "", true);
+  if (argCount(args) > 2 || /=>|\bfunction\b/.test(classes)) return true;
+  const called = classes.matchAll(/([\w$]+|[)\]])\s*(?:\?\.\s*)?\(/g);
+  return [...called].some(([, callee = ""]) => !ownFunctions.has(callee));
+};
+
+/** The classes of `wanted` that no call builds but one that {@link mayWait}. */
+async function onlyHeard(scan: CollectResult, wanted: ReadonlySet<string>): Promise<Set<string>> {
+  const heard = await builtBy(scan, wanted, mayWait);
+  for (const cls of await builtBy(scan, heard, (call) => !mayWait(call))) heard.delete(cls);
+  return heard;
+}
 
 /** The segments of a class's variant: `dark` and `md` in `dark:md:p-4`. */
 export function variantsOf(candidate: string): string[] {
@@ -100,14 +129,17 @@ function compiledVariants(variants: string[], sheets: readonly Compiled[]): Set<
  * for the plugin or for a `configure({ prefix })`.
  *
  * Asked before anything is compiled, so a variant nobody knows may still be the CSS's own,
- * and one segment that can only be a variant is enough.
+ * and one segment that can only be a variant is enough, unless it may be an event's name.
  */
 export async function buildsAny(scan: CollectResult): Promise<boolean> {
   const keys = new Set(scan.keys);
   const none = new Set<string>();
-  const meant = (cls: string): boolean =>
-    variantsOf(cls).some((segment) => reading(segment, keys, none) === "variant");
-  return scan.classes.some(meant) || (await builtByTailess(scan, new Set(scan.classes))).size > 0;
+  for (const cls of scan.classes) {
+    if (!variantsOf(cls).some((segment) => reading(segment, keys, none) === "variant")) continue;
+    // One class at a time: in a project that uses tailess, the first one answers.
+    if ((await onlyHeard(scan, new Set([cls]))).size === 0) return true;
+  }
+  return (await builtByTailess(scan, new Set(scan.classes))).size > 0;
 }
 
 /**
@@ -117,7 +149,8 @@ export async function buildsAny(scan: CollectResult): Promise<boolean> {
  *
  * A variant leaves it open when a segment is unknown, and also when none of them can only
  * be a variant. Behind `prefix(tw)` a class that is all `open` or `has-[tab]` has no rule
- * because it lacks the `tw:`, as another library's would.
+ * because it lacks the `tw:`, as another library's would. A class is as open, whatever its
+ * variant, when all that builds it is an `on` that may wait for an event.
  */
 export async function ownBroken(
   broken: readonly BrokenClass[],
@@ -138,6 +171,9 @@ export async function ownBroken(
     const read = segments.map((segment) => reading(segment, keys, compiled));
     if (read.includes("unknown") || !read.includes("variant")) doubtful.add(candidate);
   }
+
+  const settled = new Set([...variants.keys()].filter((candidate) => !doubtful.has(candidate)));
+  for (const cls of await onlyHeard(scan, settled)) doubtful.add(cls);
 
   const ours = await builtByTailess(scan, doubtful);
   return {

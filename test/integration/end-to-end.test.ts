@@ -166,6 +166,21 @@ describe("PostCSS integration (Next.js and any PostCSS setup)", () => {
     expect(missingRules(result.css, expected).sort()).toEqual([...expected].sort());
   });
 
+  it("writes nothing for an event, which is on the list like a key of the project's", async () => {
+    // `once` is no helper's name, so all that differs is what the scanner lists.
+    const listening = (name: string) =>
+      `stream.${name}("end", "animate-spin");\n$(el).${name}("click", "hidden");\n`;
+    await writeFile(join(dir, "net.ts"), listening("once"));
+    const without = await compileWithPostcss(`@import "tailwindcss";`);
+    await writeFile(join(dir, "net.ts"), listening("on"));
+    expect(await compileWithPostcss(`@import "tailwindcss";`)).toBe(without);
+    // It was listed all the same: a variant by that name is all it takes to get a rule.
+    const css = await compileWithPostcss(
+      `@import "tailwindcss";\n@custom-variant end (&:is(.end *));`,
+    );
+    expect(missingRules(css, ["end:animate-spin", "click:hidden"])).toEqual(["click:hidden"]);
+  });
+
   /** Compile `css`, returning what reached `console.warn`. */
   async function warningsFrom(css: string): Promise<string[]> {
     clearReported();

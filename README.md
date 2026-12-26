@@ -1805,6 +1805,7 @@ tw({ md: "p-6" });                   // ✗ not found — nothing supplies md:p-
 import * as t from "tailess";
 t.ss({ md: "p-6" });                 // ✓ a namespace import is fine
 t.ss?.({ md: "p-6" });               // ✓ so is an optional call
+ui.on("sidebar-open", "p-6");        // ✓ and a barrel or an object of your own
 t["ss"]({ md: "p-6" });              // ✗ not found — an element access is not a name
 ```
 
@@ -2261,7 +2262,9 @@ no rule because nobody meant one. So a class with no rule fails the check in two
   your [barrels](#build-time-checks) or from a package that depends on tailess, or uses it
   with no import at all, which is how auto-import leaves it.
 - Its variant can only be a variant: a breakpoint, a container size, a key you declared, a
-  state like `group-hover`. A `md:p-4` with no rule fails whoever built it.
+  state like `group-hover`. A `md:p-4` with no rule fails whoever built it, unless it was
+  an `on` handed more than classes, which may be waiting for an event:
+  `breakpoints.on("md", debounce(() => nav.show("flex")))`.
 
 That leaves one gap. Through a wrapper of your own, `ui.ss({ mdd: "p-4" })` looks like
 someone else's `ss`, and the misspelled `mdd` passes. TypeScript refuses it if the wrapper

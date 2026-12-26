@@ -881,9 +881,10 @@ describe("code that only looks like a tailess call", () => {
   });
 
   /**
-   * Another library's call per file, each sharing a helper's name. All but the last failed
-   * the gate: "10 of 11 runtime-built classes reach the element with no rule", in a project
-   * with no tailess in it. The value is a utility, and the "variant" the other library's word.
+   * Another library's call per file, each sharing a helper's name. All but the last three
+   * failed the gate: "10 of 11 runtime-built classes reach the element with no rule", in a
+   * project with no tailess in it. The value is a utility, and the "variant" the other
+   * library's word.
    */
   const foreign: Record<string, string> = {
     "client.ts": `client.variants({ visibility: "visible" });`,
@@ -897,6 +898,8 @@ describe("code that only looks like a tailess call", () => {
     "range.ts": `range.between("a", "b", "table");`,
     "path.ts": `path.withPrefix("tmp", "flex");`,
     "socket.ts": `socket.on("open", "hidden");`,
+    "stream.ts": `stream.on("end", "animate-spin");`,
+    "menu.ts": `$(el).on("click", "hidden");`,
   };
   const passed = { code: 0, broken: {}, diagnostics: [] };
 
@@ -971,6 +974,7 @@ describe("code that only looks like a tailess call", () => {
       "Card.tsx": `import { ss } from "tailess";\nexport const card = ss({ md: "tw:p-4" });\n`,
       "a.ts":
         `socket.on("open", "hidden");\n$(document).on("focus", "table", select);\n` +
+        `stream.on("end", "animate-spin");\n$(el).on("click", "hidden");\n` +
         `CSS.supports("display", "grid");\nparams.has("tab", "table");\nitems.nth(3, "table");\n` +
         `api.group("users", "open", "table");\n$(row).data("role", "row", "table");\n` +
         `router.variants({ "*": "hidden" });\n`,
@@ -998,7 +1002,9 @@ describe("code that only looks like a tailess call", () => {
   it("does not ask for the plugin or the prefix on another library's account", async () => {
     const tree = {
       ...onlyCn,
-      "b.ts": `socket.on("open", "hidden");\nclient.variants({ fadeIn: "visible" });`,
+      "b.ts":
+        `socket.on("open", "hidden");\nclient.variants({ fadeIn: "visible" });\n` +
+        `stream.on("end", "animate-spin");\n$(el).on("click", "hidden");\n`,
     };
     expect(await verdict(tree)).toEqual({ ...passed, checked: 0 });
     // Not under --strict, which fails on the prefix nobody configures with or without a call.
@@ -1008,12 +1014,64 @@ describe("code that only looks like a tailess call", () => {
     expect(code).toBe(0);
   });
 
+  /**
+   * Calls that wait for an event called what a variant is: a size, a state, a key the
+   * project declares. What tells them apart is that each is handed more than classes.
+   */
+  const waiting: Record<string, string> = {
+    "arrow.ts": `breakpoints.on("md", () => nav.show("flex"));`,
+    "function.ts": `breakpoints.on("md", function () { nav.style.display = "flex"; });`,
+    "typed.ts": `bus.on("offline", async (event: Change<string>): Promise<void> => show("block"));`,
+    "debounced.ts": `breakpoints.on("md", debounce(() => nav.show("flex"), 100));`,
+    "bound.ts": `breakpoints.on("max-lg", function () { this.show("flex"); }.bind(this));`,
+    "partial.ts": `bus.on("offline", banner.show.bind(banner, "block"));`,
+    "returned.ts": `breakpoints.on("md", toggle("hidden"));\nbus.on("offline", on.show?.("block"));`,
+    "delegated.ts": `$(document).on("offline", "table", refresh);`,
+    "state.ts": `sensor.on("in-range", throttle(() => light.show("block")));`,
+    "bare.ts": `import { on } from "./events";\non("lg", debounce(() => nav.show("flex")));`,
+    "events.ts": `export const on = (event: string, run: () => void) => {};`,
+  };
+
+  it("passes a call that waits for an event with a variant's name", async () => {
+    // Behind the prefix none of these has a rule, for want of a `tw:` nobody meant to write.
+    const tree = {
+      "setup.ts": `import { configure } from "tailess";\nconfigure({ prefix: "tw", keys: ["offline"] });\n`,
+      "Card.tsx": `import { ss } from "tailess";\nexport const card = ss({ md: "tw:p-4" });\n`,
+      ...waiting,
+    };
+    const css = `@import "tailwindcss" prefix(tw);\n@custom-variant offline (&:is(.offline *));`;
+    expect(await verdict(tree, css)).toMatchObject(passed);
+  });
+
+  it("does not ask for the plugin or the prefix on account of one either", async () => {
+    expect(await verdict({ ...onlyCn, ...waiting })).toEqual({ ...passed, checked: 0 });
+    await writeFile(join(dir, "app.css"), `@import "tailwindcss" prefix(tw);`);
+    const { code, output } = await check();
+    expect(output).toContain("nothing to check");
+    expect(code).toBe(0);
+  });
+
+  it("counts a class that an event's call and a map from another file both build", async () => {
+    const tree = {
+      "setup.ts": `import { configure } from "tailess";\nconfigure({ prefix: "tw" });`,
+      "maps.ts": `export const box = { md: "flex" };`,
+      "b.ts":
+        `import { box } from "./maps";\nui.ss(box);\n` +
+        `breakpoints.on("md", debounce(() => nav.show("flex")));`,
+    };
+    const { code, broken } = await verdict(tree, `@import "tailwindcss" prefix(tw);`);
+    expect(broken).toEqual({ "md:flex": ["b.ts"] });
+    expect(code).toBe(1);
+  });
+
   it("asks for both as soon as tailess builds a class", async () => {
     for (const own of [
       // A state is anybody's word, so this one is known by its import.
       `import { ss } from "tailess";\nss({ hover: "flex" });`,
       `ui.ss({ "sidebar-open": { md: "flex" } });`,
       `ui.on("focus-visible", "flex");`,
+      `breakpoints.on("md", debounce(() => nav.show("flex")));\nui.on("md", "flex");`,
+      `breakpoints.on("md", debounce(() => nav.show("flex")));\nconst box = { md: "flex" };\nui.ss(box);`,
     ]) {
       const tree = { ...onlyCn, "b.ts": own };
       expect(await verdict(tree), own).toMatchObject({ code: 1, error: "plugin-unwired" });
@@ -1074,6 +1132,44 @@ describe("a class with no rule, however its helper came to the file", () => {
     expect(code).toBe(1);
   });
 
+  it("lists what on() builds through a barrel imported whole and through a wrapper", async () => {
+    // Neither class was on the list, so neither had a rule, and the gate called every one it
+    // knew of styled. `ss` was read through both all along.
+    const tree = {
+      "setup.ts": `import { configure } from "tailess";\nconfigure({ keys: ["sidebar-open"] });`,
+      "lib/ui.ts": `export * from "tailess";`,
+      "lib/wrap.ts": `import { on, ss } from "tailess";\nexport const ui = { on, ss };`,
+      "barrel.ts": `import * as u from "./lib/ui";\nu.on("sidebar-open", "p-1");`,
+      "wrapper.ts":
+        `import { ui } from "./lib/wrap";\nui.on("sidebar-open", "p-2");\n` +
+        `ui.on(["sidebar-open", "md"], "p-3");\nui.ss({ "sidebar-open": "p-4" });`,
+    };
+    const css = `@import "tailwindcss";\n@custom-variant sidebar-open (&:is(.open *));`;
+    expect(await verdict(tree, css)).toEqual({ code: 0, broken: {}, diagnostics: [], checked: 4 });
+    // And it answers for them: without the variant in the CSS, each is named.
+    const { code, broken } = await verdict(tree);
+    expect(broken).toEqual({
+      "sidebar-open:md:p-3": ["wrapper.ts"],
+      "sidebar-open:p-1": ["barrel.ts"],
+      "sidebar-open:p-2": ["wrapper.ts"],
+      "sidebar-open:p-4": ["wrapper.ts"],
+    });
+    expect(code).toBe(1);
+  });
+
+  it("fails on a key on() does not know, wherever the call is known to be tailess's", async () => {
+    const tree = {
+      "lib/ui.ts": `export * from "tailess";`,
+      "whole.ts": `import * as u from "./lib/ui";\nu.on("sidebr-open", "p-1");`,
+      // A function in the value makes a call look like an emitter's. This one is known.
+      "memo.ts": `import { on } from "tailess";\non("sidebr-open", useMemo(() => "p-2", []));`,
+      "theirs.ts": `bus.on("sidebr-open", "p-3");`,
+    };
+    const { code, broken } = await verdict(tree);
+    expect(broken).toEqual({ "sidebr-open:p-1": ["whole.ts"], "sidebr-open:p-2": ["memo.ts"] });
+    expect(code).toBe(1);
+  });
+
   it("fails on a size the theme took away, through a wrapper or any other call", async () => {
     // Nothing says these are tailess's, and nothing has to: `md:p-4` can only be a class.
     const tree = {
@@ -1128,11 +1224,21 @@ describe("a class with no rule, however its helper came to the file", () => {
       "setup.ts": `import { configure } from "tailess";\nconfigure({ prefix: "tw" });\n`,
       "wrapper.ts": `ui.ss({ md: "p-1", "group-hover": "p-2", lg: "tw:p-3" });`,
       "auto.ts": `on("open", "p-4");`,
+      "on.ts":
+        `ui.on("md", cn("p-5", more));\nui.on("group-hover", (wide) ? "p-6" : "p-7");\n` +
+        `ui.on("lg", [match(size, { a: "p-9" }), { "p-10": open }],);`,
+      "memo.ts": `import { on } from "tailess";\non("md", useMemo(() => "p-8", []));`,
     };
     const { code, broken } = await verdict(tree, `@import "tailwindcss" prefix(tw);`);
     expect(broken).toEqual({
       "group-hover:p-2": ["wrapper.ts"],
+      "group-hover:p-6": ["on.ts"],
+      "group-hover:p-7": ["on.ts"],
+      "lg:p-10": ["on.ts"],
+      "lg:p-9": ["on.ts"],
       "md:p-1": ["wrapper.ts"],
+      "md:p-5": ["on.ts"],
+      "md:p-8": ["memo.ts"],
       "open:p-4": ["auto.ts"],
     });
     expect(code).toBe(1);

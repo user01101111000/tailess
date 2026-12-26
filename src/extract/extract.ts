@@ -1,4 +1,3 @@
-import { stateKeys } from "../constants.js";
 import { escapeCondition } from "../internal/condition.js";
 import { readCalls, type Source, sourceOf } from "./names.js";
 import { recipeValues } from "./recipe.js";
@@ -8,9 +7,9 @@ import {
   arrayLiterals,
   dictionaryKeys,
   extractStrings,
+  functionValue,
   isObjectLiteral,
   maskLiterals,
-  namespaceNames,
   objectLiterals,
   operands,
   outerCalls,
@@ -235,9 +234,6 @@ function attributePrefixes(
  */
 const maxStacks = 256;
 
-/** Every state `on` accepts, for telling `t.on("hover", …)` from `stream.on("end", …)`. */
-const knownStates = new Set<string>(stateKeys);
-
 /** Helper name to the variant it builds, for the four `nth-*` families. */
 const nthVariants: Record<string, string> = {
   nth: "nth",
@@ -249,18 +245,15 @@ const nthVariants: Record<string, string> = {
 /**
  * Records the classes one bucket produces. `prefix` is `""` for unprefixed ones.
  *
- * `ours` says whether a call reached through `receiver` — `t` in `t.on(…)` — is known to
- * be the package's own, because the file bound the whole package to that name. It rides
- * on the sink because every call the walk follows may need it, and the sink is the one
- * thing each step already hands on. `counts` rides there for the same reason: it says
- * which calls to read at all, a nested one as much as the one around it.
+ * `counts` says which calls to read at all, a nested one as much as the one around it. It
+ * rides on the sink because every call the walk follows needs it, and the sink is the one
+ * thing each step already hands on.
  *
  * So does `nested`: the call stands in another one's classes, whose prefix goes in front of
  * all that is recorded here. An empty prefix is then no reason to pass anything over.
  */
 interface Add {
   (prefix: string, tokens: string[]): void;
-  ours: (receiver: string) => boolean;
   counts: Counts;
   nested: boolean;
 }
@@ -269,18 +262,6 @@ interface Add {
 export type Counts = (call: RawCall) => boolean;
 
 const everyCall: Counts = () => true;
-
-/**
- * Whether `receiver` is a name `code` binds the whole package to. The file is masked and
- * read only when a call through a receiver asks, which almost none do.
- */
-function boundTo(code: string): (receiver: string) => boolean {
-  let names: Set<string> | undefined;
-  return (receiver) => {
-    names ??= code.includes("tailess") ? namespaceNames(maskLiterals(code)) : new Set();
-    return names.has(receiver);
-  };
-}
 
 /**
  * True if every bracket and quote in `candidate` closes.
@@ -419,7 +400,7 @@ export function classesIn(source: Source, counts: Counts = everyCall): string[] 
         if (isSafeCandidate(candidate)) found.add(candidate);
       }
     },
-    { ours: boundTo(source.code), counts, nested: false },
+    { counts, nested: false },
   );
 
   for (const call of readCalls(source)) enumerate(call, add);
@@ -459,7 +440,7 @@ export function uncarriedClasses(source: Source, counts: Counts): string[] {
         if (/[{}\\]/.test(cls) || (bothQuotes(cls) && !/\s/.test(cls))) found.add(cls);
       }
     },
-    { ours: boundTo(source.code), counts, nested: false },
+    { counts, nested: false },
   );
   for (const call of readCalls(source)) enumerate(call, add);
   return [...found].sort();
@@ -509,7 +490,7 @@ function followCalls(
 ): void {
   const stacked: Add = Object.assign(
     (inner: string, tokens: string[]) => add(under(prefix, inner), tokens),
-    { ours: add.ours, counts: add.counts, nested: true },
+    { counts: add.counts, nested: true },
   );
   for (const call of calls) enumerate(call, stacked, depth, follow - 1);
 }
@@ -541,10 +522,19 @@ export function findsClass(text: string): boolean {
     (_prefix: string, tokens: string[]) => {
       if (tokens.length > 0) found = true;
     },
-    { ours: () => true, counts: everyCall, nested: true },
+    { counts: everyCall, nested: true },
   );
   emitValue(text, ["md"], add, maxFollow);
   return found;
+}
+
+/**
+ * Whether an argument is a function. One called where it stands is what it returns instead,
+ * and only `function` can be without parentheses around it: `function () { … }()`.
+ */
+function isFunction(text: string): boolean {
+  const called = /^function\b/.test(text) && text.endsWith(")");
+  return functionValue.test(text) && !called;
 }
 
 /** Walk one bucket's value, which is either classes, a nested map, or both. */
@@ -637,20 +627,16 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
         // A state outside any list stands alone: `c ? ["dark", "hover"] : "focus"`.
         for (const state of extractStrings(rest)) push(state);
       }
-      // `on` is the one helper name every event emitter shares, and a method call on
-      // anything might be a namespace import — so `stream.on("end", …)` and
-      // `$(el).on("click", …)` were read as ours, and `end:animate-spin` failed the gate
-      // on healthy code. Through a receiver of unknown origin, a stack of anything but
-      // Tailwind's own states cannot be a call the runtime builds.
+      // `on` is the one helper name every event emitter shares, and nothing here tells
+      // `stream.on("end", …)` from `ui.on("sidebar-open", …)`, a key of the project's own
+      // through a wrapper of its own. Going by the state lost the second: built, never
+      // listed, unstyled. So both are listed. An event costs the CSS nothing, since Tailwind
+      // knows no `end:`, and `check` asks whose a class without a rule is.
       //
-      // Through a name the file bound the package to, it can: `on` takes the keys a project
-      // declares as well, and `t.on("sidebar-open", …)` was filtered out like the event
-      // name it is not — built, never enumerated, and `check` green over it.
-      const reachable =
-        call.receiver === "" || add.ours(call.receiver)
-          ? prefixes
-          : prefixes.filter((stack) => stack.split(":").every((state) => knownStates.has(state)));
-      emitValue(args[1] ?? "", reachable, add, follow);
+      // What an emitter is handed is a function, though, and the runtime drops that. Read
+      // for its strings, the body of every listener was put on the list.
+      const classes = args[1] ?? "";
+      if (!isFunction(classes)) emitValue(classes, prefixes, add, follow);
       return;
     }
 
