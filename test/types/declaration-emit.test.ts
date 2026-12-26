@@ -120,10 +120,12 @@ plain({ tone: "danger" });
   // option is 5.5's; before it, the written types are only types.
   it("takes the types the README writes out for isolatedDeclarations", async () => {
     const readme = await readFile(join(root, "README.md"), "utf8");
-    const [, example = ""] =
-      /#### With `isolatedDeclarations`\n[\s\S]*?```ts\n([\s\S]*?)```/.exec(readme) ?? [];
+    const from = readme.indexOf("#### With `isolatedDeclarations`");
+    const section = readme.slice(from, readme.indexOf("\n#### ", from + 1));
+    const example = [...section.matchAll(/```ts\n([\s\S]*?)```/g)].map((m) => m[1]).join("\n");
     expect(example).toContain("SlottedComponent<");
-    expect(example).toContain("VariantComponent<");
+    expect(example).toContain("VariantComponent<{");
+    expect(example).toContain("VariantComponent<typeof ");
     const options = atLeast(5, 5) ? { isolatedDeclarations: true } : {};
     expect(await inProject((dir) => emit(dir, "recipes.mts", example, options))).toEqual([]);
   });

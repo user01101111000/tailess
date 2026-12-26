@@ -5,8 +5,8 @@ import { prefixFirst } from "../../src/internal/tailwind-prefix.js";
 
 /**
  * The dev-time check that a variant class on the page has a CSS rule — the one silent
- * failure `tailess check` cannot see, because a spread or a computed key enumerates
- * nothing for it to fail.
+ * failure `tailess check` cannot see, because a computed key, or a map that arrives as a
+ * prop, enumerates nothing for it to fail.
  *
  * The bar is the package's own: a warning that fires on working code is a bug. So most
  * of these are the quiet half — a rule wrapped in every shape Tailwind writes one, a
@@ -231,7 +231,7 @@ describe("a class on the page with no rule", () => {
     const message = String(warn.mock.calls[0]?.[0]);
     expect(message).toContain('No CSS rule for "md:p-7"');
     expect(message).not.toContain("md:p-4");
-    expect(message).toContain("literals at the call site");
+    expect(message).toContain("classes written as literals");
     expect(message).toContain("#what-the-scanner-can-and-cannot-see");
   });
 
@@ -298,7 +298,7 @@ describe("a class with a variant in front of the prefix configure() set", () => 
     expect(message).toContain('"tw:md:text-4xl"');
     expect(message).toContain('once configure({ prefix: "tw" }) has run');
     expect(message).toContain("#before-the-first-style-is-built");
-    expect(message).not.toContain("literals at the call site");
+    expect(message).not.toContain("classes written as literals");
   });
 
   it("is told apart from a class the build never read, found in the same check", async () => {
@@ -312,7 +312,7 @@ describe("a class with a variant in front of the prefix configure() set", () => 
     expect(behind).toContain('"tw:md:p-4"');
     // Already prefix-first: the class tailess builds, so the build is what missed it.
     expect(unread).toContain('No CSS rule for "tw:md:p-7"');
-    expect(unread).toContain("literals at the call site");
+    expect(unread).toContain("classes written as literals");
   });
 
   it("gets the generic message where configure() set no prefix", async () => {
@@ -322,7 +322,7 @@ describe("a class with a variant in front of the prefix configure() set", () => 
     await vi.advanceTimersByTimeAsync(10_000);
 
     expect(warn).toHaveBeenCalledOnce();
-    expect(String(warn.mock.calls[0]?.[0])).toContain("literals at the call site");
+    expect(String(warn.mock.calls[0]?.[0])).toContain("classes written as literals");
   });
 });
 

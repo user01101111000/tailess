@@ -1,5 +1,6 @@
 import { stateKeys } from "../constants.js";
 import { escapeCondition } from "../internal/condition.js";
+import { readCalls, type Source, sourceOf } from "./names.js";
 import { recipeValues } from "./recipe.js";
 import {
   argCount,
@@ -15,7 +16,6 @@ import {
   outerCalls,
   parseObject,
   type RawCall,
-  scanCalls,
   splitArgs,
   valueStrings,
   yesOrNo,
@@ -72,8 +72,7 @@ const maxNesting = 10;
  * the third helper was where following stopped, so the one class the runtime builds,
  * the innermost stack, had no rule and nothing said so. Six covers any composition of
  * the helpers a person would type, at a constant cost per call. A nested `ss` or
- * `responsive` needs no hop at all: its map is an object literal, so
- * {@link objectLiterals} already finds it right there in the value.
+ * `responsive` is a hop like any other, since {@link objectLiterals} stays out of calls.
  */
 const maxFollow = 6;
 
@@ -254,10 +253,14 @@ const nthVariants: Record<string, string> = {
  * be the package's own, because the file bound the whole package to that name. It rides
  * on the sink because every call the walk follows may need it, and the sink is the one
  * thing each step already hands on.
+ *
+ * So does `nested`: the call stands in another one's classes, whose prefix goes in front of
+ * all that is recorded here. An empty prefix is then no reason to pass anything over.
  */
 interface Add {
   (prefix: string, tokens: string[]): void;
   ours: (receiver: string) => boolean;
+  nested: boolean;
 }
 
 /**
@@ -381,13 +384,20 @@ function bucketTokens(argText: string | undefined): string[] {
  * `touch:underline`, a class whose utility resolves on its own, so `check` reported the
  * variant as one with no rule — and failed code that works.
  *
- * Values that aren't statically knowable — a variable, an interpolated template,
- * a spread — cannot be recovered and are skipped.
+ * A map or a recipe's config held in a variable of the file is read as if it stood in the
+ * call (`names.ts`). Values that aren't statically knowable — a class in a variable, an
+ * interpolated template, a parameter, an import, which takes the other file to read —
+ * cannot be recovered and are skipped.
  *
  * @param code Source text of a file (ts/tsx/js/jsx/vue/svelte/…).
  * @returns Sorted, de-duplicated, `@source inline`-safe class names.
  */
 export function extractClasses(code: string): string[] {
+  return classesIn(sourceOf(code));
+}
+
+/** {@link extractClasses}, for a file that may be read together with what it imports. */
+export function classesIn(source: Source): string[] {
   const found = new Set<string>();
 
   const add: Add = Object.assign(
@@ -398,10 +408,10 @@ export function extractClasses(code: string): string[] {
         if (isSafeCandidate(candidate)) found.add(candidate);
       }
     },
-    { ours: boundTo(code) },
+    { ours: boundTo(source.code), nested: false },
   );
 
-  for (const call of scanCalls(code)) enumerate(call, add);
+  for (const call of readCalls(source)) enumerate(call, add);
 
   return [...found].sort();
 }
@@ -421,7 +431,7 @@ export function extractClasses(code: string): string[] {
  * prefix counts as much as the token — `withPrefix("has-[.my\_class]", "p-2")` is dropped
  * for its backslash all the same.
  */
-export function uncarriedClasses(code: string): string[] {
+export function uncarriedClasses(source: Source): string[] {
   const found = new Set<string>();
   const add: Add = Object.assign(
     (prefix: string, tokens: string[]) => {
@@ -434,9 +444,9 @@ export function uncarriedClasses(code: string): string[] {
         if (/[{}\\]/.test(cls) || (bothQuotes(cls) && !/\s/.test(cls))) found.add(cls);
       }
     },
-    { ours: boundTo(code) },
+    { ours: boundTo(source.code), nested: false },
   );
-  for (const call of scanCalls(code)) enumerate(call, add);
+  for (const call of readCalls(source)) enumerate(call, add);
   return [...found].sort();
 }
 
@@ -445,12 +455,15 @@ function bothQuotes(cls: string): boolean {
   return cls.includes('"') && cls.includes("'");
 }
 
+/** `inner` with `outer` in front of it. Either can be empty, and is no segment then. */
+const under = (outer: string, inner: string): string =>
+  outer === "" || inner === "" ? outer + inner : `${outer}:${inner}`;
+
 /** Walk one `ss` bucket map; every class it produces carries `prefix`. */
 function enumerateMap(text: string, prefix: string, depth: number, add: Add, follow: number): void {
   for (const { key, value } of parseObject(text)) {
     // `base` contributes no segment of its own, exactly as at runtime.
-    const scope = key === "base" ? prefix : prefix === "" ? key : `${prefix}:${key}`;
-    enumerateValue(value, scope, depth, add, follow);
+    enumerateValue(value, under(prefix, key === "base" ? "" : key), depth, add, follow);
   }
 }
 
@@ -464,6 +477,11 @@ function enumerateMap(text: string, prefix: string, depth: number, add: Add, fol
  * `md:has-[:x]:u`. The top-level sweep finds the inner call too, but only ever
  * unprefixed — this is the sole source of the stacked form.
  *
+ * That sweep is why a call with an empty prefix in front is not followed, and a reason only
+ * at the top level. In `on("hover", ss({ base: on("focus", "p-2") }))` the `base` adds
+ * nothing and `hover` is still to come: skipped there as well, `hover:focus:p-2` was built
+ * and never listed.
+ *
  * `calls` is passed in rather than scanned here so a caller with several prefixes
  * for one argument (a `data` value written as a ternary, say) reads the text once.
  */
@@ -475,8 +493,8 @@ function followCalls(
   follow: number,
 ): void {
   const stacked: Add = Object.assign(
-    (inner: string, tokens: string[]) => add(inner === "" ? prefix : `${prefix}:${inner}`, tokens),
-    { ours: add.ours },
+    (inner: string, tokens: string[]) => add(under(prefix, inner), tokens),
+    { ours: add.ours, nested: true },
   );
   for (const call of calls) enumerate(call, stacked, depth, follow - 1);
 }
@@ -488,14 +506,30 @@ function followCalls(
  * nested call stacks is applied in one place rather than restated per case.
  */
 function emitValue(text: string, prefixes: string[], add: Add, follow: number): void {
-  if (prefixes.length === 0) return;
+  const fronts = add.nested ? prefixes : prefixes.filter((prefix) => prefix !== "");
+  if (fronts.length === 0) return;
   const tokens = classTokens(text);
   const calls = follow > 0 ? outerCalls(text) : [];
-  for (const prefix of prefixes) {
-    if (prefix === "") continue;
+  for (const prefix of fronts) {
     if (calls.length > 0) followCalls(calls, prefix, 0, add, follow);
     add(prefix, tokens);
   }
+}
+
+/**
+ * Whether the scanner finds a class in `text`, a class value under a prefix. The report of
+ * values it cannot read asks this, so that it names none a class of which is listed.
+ */
+export function findsClass(text: string): boolean {
+  let found = false;
+  const add: Add = Object.assign(
+    (_prefix: string, tokens: string[]) => {
+      if (tokens.length > 0) found = true;
+    },
+    { ours: () => true, nested: true },
+  );
+  emitValue(text, ["md"], add, maxFollow);
+  return found;
 }
 
 /** Walk one bucket's value, which is either classes, a nested map, or both. */
@@ -510,27 +544,28 @@ function enumerateValue(
 
   for (const inner of nested) enumerateMap(inner, scope, depth + 1, add, follow);
 
-  // A `base` bucket is skipped because its scope is empty, which is exactly what the
-  // top-level sweep already emitted.
-  if (scope !== "" && follow > 0) followCalls(outerCalls(text), scope, depth, add, follow);
-
   // A value that is *only* a map carries no classes of its own, so stopping here
   // keeps us from emitting `md:p-8` alongside the `md:hover:p-8` that was meant —
   // a candidate that resolves, and would ship a rule nothing uses. Anything else
   // (`cond && {…}`, a ternary, an array holding a clsx dictionary) may still carry
   // classes at this level, and missing one of those is the failure that matters.
-  if (nested.length === 0 || !isObjectLiteral(text)) add(scope, bucketTokens(text));
+  const onlyMap = nested.length > 0 && isObjectLiteral(text);
+
+  // With nothing in front, a call is what the top-level sweep already emitted, unless this
+  // one stands in another. Then it is followed, but not out of a map: its key was just read.
+  if (scope === "" && (!add.nested || onlyMap)) return;
+  if (follow > 0) followCalls(outerCalls(text), scope, depth, add, follow);
+  if (!onlyMap) add(scope, bucketTokens(text));
 }
 
 /**
- * Enumerate every `ss` map inside one value.
+ * Enumerate one argument of `ss`, or one value of a recipe, which is read like any other.
  *
- * A plain string needs nothing: it is unprefixed, so Tailwind reads it out of the
- * source itself and `add` drops it anyway. Only a map carries a prefix that has to
- * be predicted here.
+ * `ss(x)` builds what `ss({ base: x })` does, so it is the value of that bucket, one level
+ * further out than the maps in it.
  */
-function emitMaps(text: string, depth: number, add: Add, follow: number): void {
-  for (const map of objectLiterals(text)) enumerateMap(map, "", depth, add, follow);
+function enumerateArgument(text: string, depth: number, add: Add, follow: number): void {
+  enumerateValue(text, "", depth - 1, add, follow);
 }
 
 function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void {
@@ -538,18 +573,16 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
 
   switch (name) {
     // ss({ base: "...", md: "..." }, cond && { hover: "..." }, className)
-    // — the key *is* the prefix, and a nested map stacks onto it. Text outside a
-    // map is unprefixed, so Tailwind already sees it and `add` ignores it anyway.
+    // — the key *is* the prefix, and a nested map stacks onto it.
     case "ss": {
-      for (const arg of args) {
-        for (const literal of objectLiterals(arg)) enumerateMap(literal, "", depth, add, follow);
-      }
+      for (const arg of args) enumerateArgument(arg, depth, add, follow);
       return;
     }
 
-    // responsive(base, { md: "..." }) — args[0] is unprefixed, so already literal.
+    // responsive(base, { md: "..." }) — args[0] has no prefix of its own.
     // Values here are plain class values; `responsive` has no nesting.
     case "responsive": {
+      emitValue(args[0] ?? "", [""], add, follow);
       for (const literal of objectLiterals(args[1] ?? "")) {
         for (const { key, value } of parseObject(literal)) emitValue(value, [key], add, follow);
       }
@@ -714,7 +747,7 @@ function enumerate(call: RawCall, add: Add, depth = 0, follow = maxFollow): void
     // are is `recipeValues`' to say, because the diagnostics have to walk to exactly
     // the same places.
     case "variants": {
-      for (const value of recipeValues(args)) emitMaps(value, depth, add, follow);
+      for (const value of recipeValues(args)) enumerateArgument(value, depth, add, follow);
       return;
     }
 

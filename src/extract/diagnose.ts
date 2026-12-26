@@ -6,13 +6,16 @@ import {
   screenKeys,
   stateKeys,
 } from "../constants.js";
-import { staticValue, uncarriedClasses } from "./extract.js";
+import { findsClass, staticValue, uncarriedClasses } from "./extract.js";
+import { blankOf, readCalls, type Source, sourceOf } from "./names.js";
 import { recipeValues } from "./recipe.js";
 import {
   anyTailessImport,
   argCount,
+  arrayLiterals,
   dictionaryKeys,
   extractStrings,
+  functionValue,
   helperNames,
   inertCode,
   isArrayLiteral,
@@ -22,8 +25,9 @@ import {
   operands,
   parseObject,
   type RawCall,
-  scanCalls,
   scanMatchCalls,
+  skipTrivia,
+  specifiers,
   splitArgs,
   valueStrings,
   yesOrNo,
@@ -240,11 +244,12 @@ function classList(part: string): boolean {
  * `fix` is the rewrite to offer, given the key: for the prefixing helpers it is nesting
  * the other way round; for a value of `responsive` or `match` it is wrapping it in `ss`.
  *
- * `prefixed` is false for `match`, the one of them that adds no prefix. There a key that
- * is also a plausible class name is the project's own class, which works when its CSS has
- * one: `{ active: isActive }` is Bootstrap's `.active`, `{ dark: true }` the class
- * Tailwind's class strategy for dark mode looks for. Only a class list for its value —
- * `{ hover: "underline" }` — shows the key was meant as a bucket.
+ * `prefixed` is false where no prefix is added: an option of `match`, and the first
+ * argument of `responsive`. There a key that is also a plausible class name is the
+ * project's own class, which works when its CSS has one: `{ active: isActive }` is
+ * Bootstrap's `.active`, `{ dark: true }` the class Tailwind's class strategy for dark
+ * mode looks for. Only a class list for its value — `{ hover: "underline" }` — shows the
+ * key was meant as a bucket.
  */
 function bucketMapAsDictionary(
   name: string,
@@ -312,28 +317,36 @@ const identifier = /^[A-Za-z_$][\w$]*$/;
  * why the same shape there is fine, and reporting it would be a warning on working code.
  * A `base` inside a prefixed map is prefixed all the same — `{ md: { base: size } }` is
  * `md:<size>` — and a value that is itself a map is walked, since the bucket that cannot
- * be read may be the one nested inside it.
+ * be read may be the one nested inside it. So may the other branch: `{ md: open ? { hover:
+ * "p-2" } : size }` is a map and a variable, and the map used to vouch for both.
+ *
+ * A spread and a computed key are reported by the same rule: under a prefix, what they
+ * bring in is a class nothing enumerated, whatever it turns out to be. In the map `ss` is
+ * given they may bring in a `base`, or nothing, and say nothing about it.
  *
  * `nested` is false where a value is a flat class value rather than an `ss` argument —
  * `responsive`'s breakpoints — since an object there is a clsx dictionary, whose
- * `{ hidden: !open }` is a condition, not a bucket.
+ * `{ hidden: !open }` is a condition, not a bucket. `prefix` is the bucket the map in
+ * `text` is the value of, when that adds a prefix.
  */
 function dynamicBuckets(
   text: string | undefined,
   report: (d: Diagnostic) => void,
-  underPrefix = false,
   nested = true,
+  prefix?: string,
 ): void {
   if (!text) return;
   const unreadable = (key: string, trimmed: string, part: string) =>
     report({
       kind: "dynamic-value",
       message:
-        `the "${key}" bucket is set to \`${trimmed}\`` +
-        (part === trimmed ? "" : `, and \`${part}\` in it`) +
+        // A map held in a variable is written out here, and can be longer than any line.
+        (part !== trimmed && trimmed.length > 80
+          ? `the "${key}" bucket has \`${part}\` in it`
+          : `the "${key}" bucket is set to \`${trimmed}\`` +
+            (part === trimmed ? "" : `, and \`${part}\` in it`)) +
         ", which the scanner cannot read — so nothing enumerates the class it builds and it " +
-        "reaches the element with no rule. Keep the class literal at the call site: " +
-        `match(${part}, { … }) for a lookup, or vars() when the value is a number.`,
+        `reaches the element with no rule. ${readable(part)}`,
     });
   for (const map of objectLiterals(text)) {
     // `{ … } as { md: string }` and `(x: { md: string }) => …`: a type, whose `string` is
@@ -342,23 +355,21 @@ function dynamicBuckets(
     const before = text.slice(0, text.indexOf(map));
     if (/(?:\bas|\bsatisfies|[(,]\s*[\w$]+\??\s*:)\s*$/.test(before)) continue;
     for (const { key, value } of parseObject(map)) {
-      const prefixed = underPrefix || key !== "base";
-      if (objectLiterals(value).length > 0 && !isArrayLiteral(value.trim())) {
-        if (nested) dynamicBuckets(value, report, prefixed);
-        continue;
-      }
-      if (!prefixed) continue;
+      const under = key === "base" ? prefix : key;
       const trimmed = value.trim();
-      const part = unreadableClass(trimmed);
+      if (nested && !isArrayLiteral(trimmed)) dynamicBuckets(value, report, nested, under);
+      if (under === undefined) continue;
+      // A map is looked at above, bucket by bucket; in a list it is a clsx dictionary.
+      const classes = operands(trimmed, true).filter((part) => !nested || !part.startsWith("{"));
+      const part = firstUnreadable(classes);
       if (part !== undefined) unreadable(key, trimmed, part);
     }
     // `parseObject` skips shorthand, and `{ base: "p-1", md }` is `md: md` — a variable
-    // under a prefix, as unreadable as any other.
-    const body = map.trim().slice(1, map.trim().lastIndexOf("}"));
-    for (const entry of splitArgs(body)) {
-      const name = entry.trim();
-      if (!identifier.test(name) || !everyKey.has(name)) continue;
-      if (name !== "base" || underPrefix) unreadable(name, name, name);
+    // under a prefix, as unreadable as any other. It skips what has no key to read, too.
+    for (const entry of entriesOf(map)) {
+      if (prefix !== undefined && unnamed.test(entry)) unreadable(prefix, map, entry);
+      if (!identifier.test(entry) || !everyKey.has(entry)) continue;
+      if (entry !== "base" || prefix !== undefined) unreadable(entry, entry, entry);
     }
   }
 }
@@ -366,28 +377,66 @@ function dynamicBuckets(
 /** A call to a helper the scanner reads, which it enumerates where it stands. */
 const helperCall = new RegExp(`^(?:${helperNames.join("|")})\\s*\\(`);
 
-/**
- * A function, which a class value drops as it does `false`: `() => …`, `x => …`,
- * `function …`. `on("hover", ({ base }) => render(base))` builds nothing.
- */
-const functionValue =
-  /^(?:async\s*)?(?:function\b|\([^()]*\)\s*(?::[^=]*)?=>|[A-Za-z_$][\w$]*\s*=>)/;
+/** A call of `cn` or `clsx`, and the arguments it hands on. */
+const joinCall = /^(?:[\w$]+\s*\.\s*)*(?:cn|clsx)\s*\(([\s\S]*)\)$/;
 
 /**
  * The first part of a class value that the scanner cannot read, or `undefined`.
  *
  * Each part that becomes a class has to be readable on its own — a literal in the other
  * branch builds a different class, and says nothing about this one. A known helper's call
- * is its own call, read where it stands; an object is a clsx dictionary, whose keys are
- * the classes.
+ * is its own call, read where it stands. An object is a clsx dictionary, whose keys are
+ * the classes, so each of them has to be there to read: `on("hover", { ...rest })` is as
+ * certain a miss as `on("hover", rest)`.
+ *
+ * A key is a class without quotes, so a part with no string in it can still hold one:
+ * `cn({ hidden: !open })`. The scanner is asked whether it finds any, and then only what
+ * `cn` joins to it is left to ask. Reported for having no string, that call failed
+ * `check --strict` over a class with its rule.
  */
 function unreadableClass(value: string): string | undefined {
   for (const part of operands(value)) {
-    if (part === "" || contributesNothing.has(part) || extractStrings(part).length > 0) continue;
-    if (part.startsWith("{") || helperCall.test(part) || functionValue.test(part)) continue;
-    return part;
+    if (part === "" || contributesNothing.has(part)) continue;
+    const [dictionary] = part.startsWith("{") ? objectLiterals(part) : [];
+    if (dictionary !== undefined) {
+      const entry = entriesOf(dictionary).find(unreadableKey);
+      if (entry !== undefined) return entry;
+    } else if (extractStrings(part).length === 0) {
+      if (part.startsWith("{") || helperCall.test(part) || functionValue.test(part)) continue;
+      if (!findsClass(part)) return part;
+      const unread = firstUnreadable(splitArgs(joinCall.exec(part)?.[1] ?? ""));
+      if (unread !== undefined) return unread;
+    }
   }
   return undefined;
+}
+
+const firstUnreadable = (values: string[]): string | undefined =>
+  values.map(unreadableClass).find((part) => part !== undefined);
+
+/** Whether a dictionary's entry brings in classes the scanner cannot read. */
+function unreadableKey(entry: string): boolean {
+  if (entry.startsWith("...")) return unreadableClass(entry.slice(3)) !== undefined;
+  // `["font-bold"]: true` and `[on ? "underline" : "italic"]: true` hold theirs.
+  const [key] = entry.startsWith("[") ? arrayLiterals(entry) : [];
+  return key !== undefined && extractStrings(key).length === 0;
+}
+
+/** An entry of an object without a key to read: `...rest`, `[key]: "p-8"`. */
+const unnamed = /^(?:\.\.\.|\[)/;
+
+/** The entries of an object literal, each without the comments in front of it. */
+const entriesOf = (object: string): string[] =>
+  splitArgs(object.trim().replace(/^\{|\}$/g, "")).map((entry) =>
+    entry.slice(skipTrivia(entry, 0)).trim(),
+  );
+
+/** What to write in place of `part`, which the scanner cannot read. */
+function readable(part: string): string {
+  return unnamed.test(part)
+    ? "Write its entries out, each under a key that is a literal."
+    : `Keep the class literal at the call site: match(${part}, { … }) for a lookup, or ` +
+        "vars() when the value is a number.";
 }
 
 /** `x as const`, `x satisfies T` and `x!` all hold the value `x`. */
@@ -512,8 +561,7 @@ function dynamicArguments(call: RawCall, report: Report): void {
     classes,
     part,
     "class it builds, and it reaches the element",
-    `Keep the class literal at the call site: match(${part}, { … }) for a lookup, or ` +
-      "vars() when the value is a number.",
+    readable(part),
   );
 }
 
@@ -770,30 +818,43 @@ function checkArguments(call: RawCall, report: Report): void {
       return;
     }
 
-    case "ss":
-    case "responsive": {
-      // Every argument of these is (or contains) class values; the literals inside
+    case "ss": {
+      // Every argument of this is (or contains) class values; the literals inside
       // are what matter, and `extractStrings` reaches them wherever they sit.
-      // No `bucketMapAsDictionary` here: for these two an object argument really is a
-      // bucket map, which is the whole point of them — and is what makes it the one
-      // place a bucket the scanner cannot read is worth reporting.
+      // No `bucketMapAsDictionary` here: an object argument really is a bucket map,
+      // which is the whole point of `ss` — and is what makes it the one place a bucket
+      // the scanner cannot read is worth reporting.
       for (const arg of args) {
         deadClasses(arg, report);
-        dynamicBuckets(arg, report, false, name === "ss");
+        dynamicBuckets(arg, report);
       }
+      return;
+    }
+
+    case "responsive": {
+      for (const arg of args) deadClasses(arg, report);
+      // Only the second argument is a map of buckets. The first is a class value with no
+      // prefix, as an option of `match` is, so `responsive({ hidden: !open }, …)` holds a
+      // dictionary. Read as a map, it was reported for a "hidden" bucket nobody can read.
+      bucketMapAsDictionary(
+        name,
+        args[0],
+        report,
+        (key) => `Write it as a map for ss(): ss({ ${key}: "…" }).`,
+        false,
+      );
+      dynamicBuckets(args[1], report, false);
       // A breakpoint's value is a flat class value, not another map:
       // `responsive("p-2", { md: { hover: "p-4" } })` builds `md:hover`, which no
       // utility matches, so `check` skips it as junk and nothing else says a word.
-      if (name === "responsive") {
-        for (const map of objectLiterals(args[1] ?? "")) {
-          for (const { key, value } of parseObject(map)) {
-            bucketMapAsDictionary(
-              name,
-              value,
-              report,
-              (inner) => `Write the stack as a map: ss({ ${key}: { ${inner}: "…" } }).`,
-            );
-          }
+      for (const map of objectLiterals(args[1] ?? "")) {
+        for (const { key, value } of parseObject(map)) {
+          bucketMapAsDictionary(
+            name,
+            value,
+            report,
+            (inner) => `Write the stack as a map: ss({ ${key}: { ${inner}: "…" } }).`,
+          );
         }
       }
       return;
@@ -951,13 +1012,13 @@ function renamedImports(code: string, blank: string, report: (d: Diagnostic) => 
   const fromPackage = new Map<string, string>();
   for (const m of code.matchAll(importFrom)) {
     if (m[2] !== "tailess") continue;
-    for (const [had, gets] of entries(m[1] ?? "")) fromPackage.set(gets, had);
+    for (const [had, gets] of specifiers(m[1] ?? "")) fromPackage.set(gets, had);
   }
   if (fromPackage.size === 0) return;
   for (const m of code.matchAll(exportList)) {
     const at = m.index + m[0].indexOf("export");
     if (blank[at] !== code[at]) continue;
-    for (const [had, gets] of entries(m[1] ?? "")) {
+    for (const [had, gets] of specifiers(m[1] ?? "")) {
       if (had !== gets && fromPackage.get(had) === had && scannedHelpers.has(had)) {
         report(reexported(had, gets));
       }
@@ -1115,20 +1176,6 @@ function mayLink(code: string): boolean {
   return fromPackage && bareList;
 }
 
-/** Each entry of an import or export list, as `[name it had, name it gets]`. */
-function entries(list: string): Array<[string, string]> {
-  const out: Array<[string, string]> = [];
-  for (const raw of list.split(",")) {
-    const entry = raw.trim();
-    if (entry === "" || entry.startsWith("type ")) continue;
-    const [had = "", gets = had] = entry.split(/\s+as\s+/).map((part) => part.trim());
-    if (/^[A-Za-z_$][\w$]*$/.test(had) && /^[A-Za-z_$][\w$]*$/.test(gets)) {
-      out.push([had, gets]);
-    }
-  }
-  return out;
-}
-
 /** What `source` says about passing tailess along; see {@link Links}. */
 export function linksOf(source: string, file?: string): Links {
   const links: Links = { fromTailess: [], passes: [], takes: [] };
@@ -1142,7 +1189,7 @@ export function linksOf(source: string, file?: string): Links {
 
   for (const m of masked.matchAll(importFrom)) {
     const [, list = "", from = ""] = m;
-    const names = entries(list)
+    const names = specifiers(list)
       .filter(([had]) => passable.has(had))
       .map(([imported, local]) => ({ imported, local }));
     if (from === "tailess") {
@@ -1155,7 +1202,7 @@ export function linksOf(source: string, file?: string): Links {
     const [, list = "", from = ""] = m;
     // Renamed on the way out is not handed on under a name the scanner looks for — and
     // when it is tailess's own, the renamed-import check already says so.
-    const kept = entries(list)
+    const kept = specifiers(list)
       .filter(([had, gets]) => had === gets && passable.has(had))
       .map(([had]) => had);
     if (from === "tailess") for (const name of kept) handed.add(name);
@@ -1168,7 +1215,7 @@ export function linksOf(source: string, file?: string): Links {
   }
   // `import { ss } from "tailess"; export { ss };` hands it on as surely as `export … from`.
   for (const m of masked.matchAll(exportList)) {
-    for (const [had, gets] of entries(m[1] ?? "")) {
+    for (const [had, gets] of specifiers(m[1] ?? "")) {
       if (had === gets && fromPackage.get(had) === had) handed.add(had);
     }
   }
@@ -1447,11 +1494,20 @@ export function diagnose(
   file?: string,
   through?: ReadonlySet<string>,
 ): Diagnostic[] {
-  // A UTF-8 byte order mark survives `readFile(…, "utf8")`, and the import patterns are
-  // anchored at the start of a line — so on a file saved with one, the first-line
-  // import matched nothing and every check in the file went quiet, the renamed-import
-  // one included.
-  const code = source.startsWith("﻿") ? source.slice(1) : source;
+  return diagnosticsIn(sourceOf(source), file, through);
+}
+
+/** {@link diagnose}, for a file that may be read together with what it imports. */
+export function diagnosticsIn(
+  source: Source,
+  file?: string,
+  through?: ReadonlySet<string>,
+): Diagnostic[] {
+  // `sourceOf` took off the byte order mark that survives `readFile(…, "utf8")`. The
+  // import patterns are anchored at the start of a line — so on a file saved with one, the
+  // first-line import matched nothing and every check in the file went quiet, the
+  // renamed-import one included.
+  const { code } = source;
   // Every check needs the file to import tailess, by that name or through a barrel — and
   // most scanned files do neither. Masking each of them twice first doubled the cost of a
   // cold scan.
@@ -1477,7 +1533,7 @@ export function diagnose(
 
   const masked = maskLiterals(code);
   if (file === undefined || !proseFile.test(file)) {
-    renamedImports(masked, maskLiterals(code, true), report);
+    renamedImports(masked, blankOf(source), report);
   }
 
   const receivers = callableHere(masked) ?? (viaBarrel ? new Set([""]) : null);
@@ -1489,13 +1545,13 @@ export function diagnose(
     for (const name of through ?? []) bare.add(name);
     // Nor a call that does not run: in a comment, or in a README's code fence.
     const inert = inertCode(code, file);
-    for (const call of [...scanCalls(code), ...scanMatchCalls(code)]) {
+    for (const call of [...readCalls(source), ...scanMatchCalls(code)]) {
       if (call.at !== undefined && inert[call.at] === 1) continue;
       if (call.receiver === "" ? bare.has(call.name) : receivers.has(call.receiver)) {
         check(call, report);
       }
     }
-    for (const cls of uncarriedClasses(code)) {
+    for (const cls of uncarriedClasses(source)) {
       // `nth("3n{1}", …)` is already named, by the helper that took the value — which the
       // class may spell with `_` for a space: `supports('(content: "it\'s")', …)` builds
       // `supports-[(content:_"it's")]:…`.

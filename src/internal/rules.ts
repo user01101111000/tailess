@@ -2,10 +2,11 @@
  * The dev-time check that every variant class on the page has a CSS rule.
  *
  * tailess builds `md:p-6` at runtime, and the build only hands Tailwind the classes it can
- * read at the call site. One built from a variable, a spread or a computed key lands on the
- * element with no rule behind it, and nothing says so — `tailess check` reports a variable
- * or a template, but a spread or a computed key enumerates nothing for it to fail. The
- * browser can tell, though: the class is on the page, and no stylesheet names it.
+ * read in the source. One built from a variable, a computed key or a map that arrives as a
+ * prop lands on the element with no rule behind it, and nothing says so — `tailess check`
+ * reports a variable or a template, but a computed key and such a map enumerate nothing for
+ * it to fail. The browser can tell, though: the class is on the page, and no stylesheet
+ * names it.
  *
  * This module is loaded with `import()` by `verify.ts`, in the browser, in development,
  * once the page has loaded and the marker shows the integration is wired. Dev-only code a
@@ -239,8 +240,8 @@ export function watch(
       warn(
         `[tailess] No CSS rule for ${missing.join(", ")}, which the page uses. Either ` +
           "Tailwind does not know the class, or the build never read it: it reads only " +
-          "classes written as literals at the call site, not ones from a variable, a " +
-          "template, a spread or a computed key. " +
+          "classes written as literals, not ones from a variable, a template or a computed " +
+          "key, or in a map from a prop, a function or a package. " +
           `${readme}what-the-scanner-can-and-cannot-see`,
       );
     }

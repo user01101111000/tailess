@@ -342,6 +342,45 @@ describe("every example in the README", () => {
   }, 30_000);
 });
 
+describe("the maps the README says are read, and the ones it says are not", () => {
+  // Nothing in a build says a word about the second kind, so the README is the one place
+  // that does. A change that starts to read or to report one of them has to change it.
+  const from = readme.indexOf("#### A map in a variable");
+  const section = readme.slice(from, readme.indexOf("\n#### ", from + 1));
+  const [read = "", silent = ""] = [...section.matchAll(/```tsx\n([\s\S]*?)```/g)].map((m) => m[1]);
+  const imported = `import { ss, variants } from "tailess";\n`;
+
+  it("finds every class of the first, and says nothing", async () => {
+    const { diagnose, extractClasses } = await import("../src/build.js");
+    const classes = extractClasses(imported + read);
+    for (const cls of ["md:p-8", "lg:p-9", "md:p-2", "md:p-6"]) expect(classes).toContain(cls);
+    expect(diagnose(imported + read, "docs.tsx")).toEqual([]);
+  });
+
+  it("finds nothing in any of the others, and has nothing to say", async () => {
+    const { diagnose, extractClasses } = await import("../src/build.js");
+    const lines = silent.split("\n").filter((line) => line !== "");
+    expect(lines.length).toBeGreaterThan(3);
+    for (const line of lines) {
+      expect(extractClasses(imported + line), line).toEqual([]);
+      expect(diagnose(imported + line, "docs.tsx"), line).toEqual([]);
+    }
+  });
+
+  it("reports the ones it says are reported under a prefix", async () => {
+    const { diagnose } = await import("../src/build.js");
+    const reported = section.slice(section.indexOf("Under a prefix")).match(/`ss\([^`]*\)`/g) ?? [];
+    expect(reported).toHaveLength(3);
+    for (const call of reported) {
+      const found = diagnose(`${imported}${call.slice(1, -1)};`, "docs.tsx");
+      expect(
+        found.map((d) => d.kind),
+        call,
+      ).toEqual(["dynamic-value"]);
+    }
+  });
+});
+
 describe("the list of exported types", () => {
   it("names every type the public entry exports", async () => {
     // Hand-maintained, and it had fallen eight names behind — including every key

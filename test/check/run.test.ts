@@ -946,6 +946,113 @@ describe("shapes the gate used to pass over", () => {
     expect(output).toContain("both kinds of quote");
     expect(code).toBe(1);
   });
+
+  it("checks a map or a config held in a variable, and finds each styled", async () => {
+    // "Found no runtime-built classes — nothing to check", over seven unstyled elements.
+    await writeFile(join(dir, "maps.ts"), `export const shared = { md: "p-7" };\n`);
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { ss, variants } from "tailess";
+import { shared } from "./maps";
+const box = { base: "p-4", md: "p-1" };
+const config = { base: { md: "p-2" } };
+const sizes = { size: { lg: { md: "p-3" } } };
+const base = { md: "p-4" };
+const slots = { root: { md: "p-5" } };
+const large = { md: "p-6" };
+export const a = ss(box);
+export const b = variants(config);
+export const c = variants({ variants: sizes });
+export const d = variants({ base });
+export const e = variants({ slots });
+export const f = variants({ variants: { size: { lg: large } } });
+export const g = ss(shared);
+`,
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check({ strict: true });
+    expect(output).toContain("7 runtime-built classes checked");
+    expect(output).toContain("every one has CSS");
+    expect(code).toBe(0);
+  });
+
+  it("fails on such a map when the stylesheet has no rule for it", async () => {
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { ss } from "tailess";\nconst box = { md: "p-8" };\nexport const x = ss(box);\n`,
+    );
+    await writeFile(join(dir, "a.css"), `${stylesheet}\n@theme { --breakpoint-md: initial; }\n`);
+    const { code, output } = await check();
+    expect(output).toContain("md:p-8");
+    expect(code).toBe(1);
+  });
+
+  it("fails --strict on what is in a variable under a prefix, wherever the map is", async () => {
+    await writeFile(
+      join(dir, "maps.ts"),
+      `const size = "p-8";\nexport const box = { md: size };\n`,
+    );
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { ss } from "tailess";\nimport { box } from "./maps";\n` +
+        `const wide = "w-full";\nconst own = { lg: wide };\nexport const x = ss(box, own);\n`,
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check({ strict: true });
+    expect(output).toContain('the "md" bucket is set to `size`');
+    expect(output).toContain('the "lg" bucket is set to `wide`');
+    expect(code).toBe(1);
+  });
+
+  it("passes maps of plain classes, and a name that stands for something else", async () => {
+    // The first are styled as they are. Read as the lookup above it, each parameter would
+    // be `primary:bg-blue-600`, a class Tailwind has no rule for: a failed build.
+    await writeFile(join(dir, "card.module.css"), ".root { color: red }");
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { ss, variants } from "tailess";
+import styles from "./card.module.css";
+const tone = { primary: "bg-blue-600", danger: "bg-red-600" };
+const plain = { base: "p-4" };
+export const a = ss(plain, tone[name], styles.root);
+export const b = variants({ variants: { tone } });
+export const c = (tone: Styles) => ss(tone);
+export const d = ({ tone, className }: Props) => ss(tone, className);
+export const e = () => { const tone = make(); return ss(tone); };
+export const f = maps.map((tone) => ss(tone));
+export const g = (props: Props) => { const open = true, { tone } = props; return ss(open && tone); };
+export const h = ({ size = dense ? "p-1" : plain, tone }: Props) => ss(size, tone);
+`,
+    );
+    // Nor is this one of ours: `visibility:visible` would be a class with no rule.
+    await writeFile(
+      join(dir, "shop.ts"),
+      `const query = { visibility: "visible" };\nexport const all = client.variants(query);\n`,
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check({ strict: true });
+    expect(output).toContain("found no runtime-built classes");
+    expect(code).toBe(0);
+  });
+
+  it("passes a class that is a key, in cn() and where responsive() takes its base", async () => {
+    // Each has its rule. Each was a value "the scanner cannot read", which fails --strict.
+    await writeFile(
+      join(dir, "a.tsx"),
+      `import { cn, responsive, ss } from "tailess";
+const look = { hidden: !open };
+const box = { md: cn({ hidden: !open }) };
+export const a = responsive(look, { md: "block" });
+export const b = responsive({ hidden: !open }, { md: "block" });
+export const c = ss(box);
+`,
+    );
+    await writeFile(join(dir, "a.css"), stylesheet);
+    const { code, output } = await check({ strict: true });
+    expect(output).toContain("2 runtime-built classes checked");
+    expect(output).toContain("every one has CSS");
+    expect(code).toBe(0);
+  });
 });
 
 describe("stylesheets imported from packages", () => {

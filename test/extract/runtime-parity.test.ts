@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { diagnose } from "../../src/extract/diagnose.js";
 import { extractClasses } from "../../src/extract/extract.js";
 import {
   aria,
@@ -349,6 +350,24 @@ const cases: Array<{ src: string; env?: Record<string, unknown> }> = [
   {
     src: `ss({ md: on("hover", on("focus", on("active", until("xl", aria("selected", "p-3"))))) })`,
   },
+  // A helper in a place of an `ss` or a `responsive` that adds no prefix, where that one
+  // stands in another helper or bucket. An empty prefix was taken for the top level, where
+  // there is nothing to add: the page had `hover:focus:p-1`, and the list `focus:p-1`.
+  ...[
+    `ss({ base: on("focus", "p-1") })`,
+    `ss("p-0", on("focus", "p-1"))`,
+    `ss(["p-0", open && on("focus", "p-1")])`,
+    `ss(open ? { base: { base: on("focus", "p-1") } } : "p-0")`,
+    `ss({ ...(open && { base: on("focus", "p-1") }) })`,
+    `responsive(on("focus", "p-1"), { md: "p-2" })`,
+    `variants({ base: on("focus", "p-1") })()`,
+    // No call, and the same place: a bare key was read only where a prefix stood in front.
+    `ss(["p-0", { underline: open }])`,
+  ].flatMap((inner) => [
+    { src: `on("hover", ${inner})`, env: { open: true } },
+    { src: `ss({ md: ${inner} })`, env: { open: true } },
+    { src: `variants({ base: { hover: ${inner} } })()`, env: { open: true } },
+  ]),
   // Call spellings the pattern did not recognise: an optional call, and a comment
   // between the name and its parenthesis. Each built a class nothing enumerated.
   { src: `t.ss?.({ md: "p-4" })`, env: { t: { ss } } },
@@ -480,6 +499,7 @@ const prefixedCases: Array<{ src: string; env?: Record<string, unknown> }> = [
   { src: `between("sm", "lg", "tw:grid")` },
   { src: `until("md", on("hover", "tw:p-2"))` },
   { src: `on("hover", until("md", "tw:p-2"))` },
+  { src: `on("hover", ss({ base: on("focus", "tw:p-2") }))` },
   { src: `data("state", "open", "tw:opacity-100")` },
   { src: `aria("expanded", "tw:rotate-180")` },
   { src: `ss({ md: withPrefix("has-[:checked]", "tw:underline") })` },
@@ -533,6 +553,7 @@ const namespaceCases: string[] = [
   `t.on(["sidebar-open", "hover"], "p-2")`,
   `t.ss({ md: t.on("sidebar-open", "p-2") })`,
   `t.until("lg", t.on("sidebar-open", "hidden"))`,
+  `t.until("lg", t.ss({ base: t.on("sidebar-open", "hidden") }))`,
 ];
 
 describe("what the runtime builds through a namespace import, the scanner finds", () => {
@@ -542,6 +563,114 @@ describe("what the runtime builds through a namespace import, the scanner finds"
       const emitted = evaluate(src, { t: helpers })
         .split(/\s+/)
         .filter((cls) => cls !== "" && cls.includes(":"));
+      expect(emitted.length).toBeGreaterThan(0);
+      expect(emitted.filter((cls) => !candidates.has(cls))).toEqual([]);
+    });
+  }
+});
+
+/**
+ * A class map or a recipe's config held in a variable, which builds what the same map in
+ * the call does. The scanner read the name and saw no map: `const box = { md: "p-8" };
+ * ss(box)` left `md:p-8` with no rule, and `check --strict` with nothing to fail.
+ *
+ * Each is the body of a function, as a component is.
+ */
+const hoistedCases: { body: string; env?: Record<string, unknown> }[] = [
+  { body: `const box = { base: "p-4", md: "p-8" }; return ss(box);` },
+  { body: `const box = { md: "p-8" }; return responsive("p-4", box);` },
+  { body: `const hov = { hover: "p-8" }; return ss({ md: hov });` },
+  { body: `const box = { base: on("focus", "p-1"), md: "p-8" }; return on("hover", ss(box));` },
+  { body: `const box = { base: on("focus", "p-1") }; return ss({ md: ss({ ...box }) });` },
+  {
+    body: `const config = { base: { md: "p-8" }, variants: { size: { lg: { lg: "p-9" } } }, defaults: { size: "lg" } };
+           return variants(config)();`,
+  },
+  { body: `const box = { md: "p-8" }; return variants({ base: box })();` },
+  {
+    body: `const sizes = { size: { lg: { md: "p-8" } } }; return variants({ variants: sizes })({ size: "lg" });`,
+  },
+  {
+    body: `const large = { md: "p-8" }; return variants({ variants: { size: { lg: large } } })({ size: "lg" });`,
+  },
+  {
+    body: `const slots = { root: { md: "p-8" }, icon: "p-1" }; return variants({ slots })().root;`,
+  },
+  {
+    body: `const base = { md: "p-8" }, config = { variants: { size: { lg: { xl: "p-9" } } } };
+           return variants(base, config)({ size: "lg" });`,
+  },
+  {
+    body: `const rules = [{ size: "lg", class: { md: "p-8" } }];
+           return variants({ variants: { size: { lg: "p-1" } }, compound: rules })({ size: "lg" });`,
+  },
+  // In a later place of its list, in a block, and given by a later line or a default.
+  { body: `const n = 1, { a: box } = { a: { md: "p-8" } }; return ss(box);` },
+  { body: `if (true) { var box = { md: "p-8" }; } return ss(box);` },
+  { body: `const [, box] = [{ lg: "p-1" }, { md: "p-8" }]; return ss(box);` },
+  { body: `const list = [, { lg: "p-1" }, { md: "p-8" }]; return ss(list[2]);` },
+  {
+    body: `const f = (box) => { box = { ...box, md: "p-8" }; return ss(box); }; return f({ base: "p-1" });`,
+  },
+  {
+    body: `const card = { md: "p-8" }; const f = ({ tone = open ? "p-1" : card }) => ss(card, tone); return f({});`,
+    env: { open: false },
+  },
+  {
+    body: `let out = ""; for (const { box = { md: "p-8" } } of [{}]) out += ss(box); return out;`,
+  },
+  // Through other names, members, lookups, choices and spreads.
+  { body: `const inner = { md: "p-8" }; const box = inner; return ss(box);` },
+  { body: `const styles = { card: { md: "p-8" } }; return ss(styles.card, styles["card"]);` },
+  {
+    body: `const sizes = { sm: { md: "p-4" }, lg: { md: "p-8" } }; return ss(sizes[size]);`,
+    env: { size: "lg" },
+  },
+  {
+    body: `const a = { md: "p-4" }, b = { lg: "p-8" }; return ss(open ? a : b, open || a);`,
+    env: { open: false },
+  },
+  { body: `const box = { base: "p-1", md: "p-8" }; return ss({ ...box, lg: "p-9" });` },
+  {
+    body: `const a = { ...b(), md: "p-4", lg: "p-8" }; function b() {} return ss({ ...a, md: "p-2" });`,
+  },
+  { body: `const list = [{ md: "p-8" }, { lg: "p-9" }]; return ss(...list);` },
+  {
+    body: `const { card: { root }, ...rest } = { card: { root: { md: "p-8" } } }; return ss(root);`,
+  },
+  { body: `const f = ({ box = { md: "p-8" } }) => ss(box); return f({});` },
+  { body: `return ss({ ...(open && { md: "p-8" }) });`, env: { open: true } },
+  { body: `return ss({ sm: { md: "p-4" }, lg: { md: "p-8" } }[size]);`, env: { size: "lg" } },
+  { body: `return ss(Object.freeze({ md: "p-8" }));` },
+  // What later lines put in it.
+  { body: `let box = { md: "p-4" }; box = { lg: "p-8" }; return ss(box);` },
+  { body: `let box; if (open) box = { md: "p-8" }; return ss(box);`, env: { open: true } },
+  { body: `const box = { base: "p-1" }; box.md = "p-8"; box["lg"] = "p-9"; return ss(box);` },
+  {
+    body: `const config = { variants: { size: { lg: { root: { md: "p-8" } } } } };
+           config.slots = { root: "p-1" };
+           return variants(config)({ size: "lg" }).root;`,
+  },
+  // A name of the same spelling that stands for something else.
+  {
+    body: `const box = { md: "p-8" }; { const box = { lg: "p-1" }; void box; }
+           const f = (box) => box.length; return ss(box, f("") && box);`,
+  },
+  // A dictionary's keys are classes in every helper, spread into another object or not.
+  {
+    body: `return on("hover", { "p-1": true, ...(open && { "p-8": true }) });`,
+    env: { open: true },
+  },
+  { body: `return on("hover", { [open ? "p-8" : "p-1"]: true });`, env: { open: false } },
+];
+
+describe("what the runtime builds from a map in a variable, the scanner finds", () => {
+  for (const { body, env = {} } of hoistedCases) {
+    it(body.replace(/\s+/g, " "), () => {
+      const candidates = new Set(extractClasses(body));
+      const emitted = evaluate(`(() => { ${body} })()`, env)
+        .split(/\s+/)
+        .filter((cls) => cls.includes(":"));
       expect(emitted.length).toBeGreaterThan(0);
       expect(emitted.filter((cls) => !candidates.has(cls))).toEqual([]);
     });
@@ -566,6 +695,14 @@ const typescriptCases: string[] = [
   // Type arguments on the call, and an angle-bracket assertion on a state list.
   `variants<any>({ variants: { s: { a: { md: "p-4" } } } })({ s: "a" })`,
   `on(<const>["dark", "hover"], "underline")`,
+  // A map in a variable, with what TypeScript writes around one.
+  `(() => { const box = { md: "p-8" } as const; return ss(box); })()`,
+  `(() => { const box = { md: "p-8" } as const satisfies { md: string }; return ss(box); })()`,
+  `(() => { const box: { md: string; lg?: string } = { md: "p-8" }; return ss(box!); })()`,
+  `(() => { const box = <const>{ md: "p-8" }; return ss(box as object); })()`,
+  `(() => { const box = <Record<string, string>>{ md: "p-8" }; return ss(box); })()`,
+  `(() => { const sizes = { lg: { md: "p-8" } }; const f = (size: keyof typeof sizes): string => ss(sizes[size]); return f("lg"); })()`,
+  `(() => { const f = (box: Record<string, string> = { md: "p-8" }) => ss(box); return f(); })()`,
 ];
 
 describe("what the runtime builds from TypeScript, the scanner finds", () => {
@@ -581,4 +718,99 @@ describe("what the runtime builds from TypeScript, the scanner finds", () => {
       expect(emitted.filter((cls) => !candidates.has(cls))).toEqual([]);
     });
   }
+});
+
+/**
+ * Every place a helper takes a class in, inside every other. A list of cases holds the ones
+ * somebody thought of, and what goes missing is a pair nobody did: no single helper was
+ * wrong when a `base` lost the prefix in front of its `ss`.
+ */
+const places: Array<(inner: string) => string> = [
+  (inner) => `ss(${inner})`,
+  (inner) => `ss(["m-1", ${inner}])`,
+  (inner) => `ss({ base: ${inner} })`,
+  (inner) => `ss({ md: ${inner} })`,
+  (inner) => `ss(true && { lg: { base: ${inner} } })`,
+  (inner) => `cn("m-1", ${inner})`,
+  (inner) => `match("a", { a: ${inner} })`,
+  (inner) => `responsive(${inner}, { md: "m-1" })`,
+  (inner) => `responsive("m-1", { md: ${inner} })`,
+  (inner) => `on("hover", ${inner})`,
+  (inner) => `on(["dark", "hover"], ${inner})`,
+  (inner) => `until("xl", ${inner})`,
+  (inner) => `between("sm", "2xl", ${inner})`,
+  (inner) => `data("state", "open", ${inner})`,
+  (inner) => `aria("busy", ${inner})`,
+  (inner) => `group("row", "hover", ${inner})`,
+  (inner) => `peer("email", "invalid", ${inner})`,
+  (inner) => `container("side", "@md", ${inner})`,
+  (inner) => `has(":checked", ${inner})`,
+  (inner) => `notHas(":checked", ${inner})`,
+  (inner) => `inside(".dark", ${inner})`,
+  (inner) => `nth(3, ${inner})`,
+  (inner) => `nthLast(3, ${inner})`,
+  (inner) => `nthOfType(3, ${inner})`,
+  (inner) => `nthLastOfType(3, ${inner})`,
+  (inner) => `supports("gap", ${inner})`,
+  (inner) => `notSupports("gap", ${inner})`,
+  (inner) => `withPrefix("group-hover", ${inner})`,
+  (inner) => `withPrefix("", ${inner})`,
+  (inner) => `variants({ base: ${inner} })()`,
+  (inner) => `variants({ slots: { root: ${inner} } })().root`,
+  (inner) => `variants({ variants: { tone: { a: ${inner} } } })({ tone: "a" })`,
+  (inner) => `variants({ variants: {}, compound: [{ class: ${inner} }] })()`,
+];
+
+describe("what the runtime builds from helpers in one another, the scanner finds", () => {
+  it("with no helper left out", () => {
+    const named = new Set(places.map((place) => /^\w+/.exec(place(""))?.[0]));
+    const classes = Object.keys(helpers).filter((name) => name !== "configure");
+    expect(classes.filter((name) => !named.has(name))).toEqual([]);
+  });
+
+  it("in every place of every one", () => {
+    // `withPrefix("", …)` says that it adds nothing, which is what it is here for.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const missed: string[] = [];
+    for (const outer of places) {
+      for (const middle of places) {
+        const src = outer(middle(`on("focus", "p-1")`));
+        const candidates = new Set(extractClasses(src));
+        const emitted = evaluate(src, {})
+          .split(/\s+/)
+          .filter((cls) => cls.includes(":"));
+        expect(emitted.length, src).toBeGreaterThan(0);
+        const lost = emitted.filter((cls) => !candidates.has(cls));
+        if (lost.length > 0) missed.push(`${src} → ${lost.join(" ")}`);
+      }
+    }
+    warn.mockRestore();
+    expect(missed).toEqual([]);
+  });
+
+  it("and reports none of them when the class is a key", () => {
+    // Listed, and reported all the same as a value nobody can read, since only a class in
+    // quotes counted: `check --strict` failed over an element with its rule. `match` is left
+    // out, because under a prefix a key without quotes in one of its options is not read.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const imports = `import { ${Object.keys(helpers).join(", ")} } from "tailess";\n`;
+    const wrong: string[] = [];
+    for (const outer of [
+      ...places,
+      ...places.map((place) => (inner: string) => place(`cn(${inner})`)),
+    ]) {
+      for (const middle of places) {
+        const src = outer(middle("cn({ underline: true })"));
+        if (src.includes("match(")) continue;
+        const candidates = new Set(extractClasses(src));
+        const emitted = evaluate(src, {}).split(/\s+/);
+        const lost = emitted.filter((cls) => cls.includes(":") && !candidates.has(cls));
+        // What `withPrefix("", …)` says is true, and about the prefix.
+        const said = diagnose(imports + src).filter((d) => d.kind !== "blank-prefix");
+        if (lost.length > 0 || said.length > 0) wrong.push(src);
+      }
+    }
+    warn.mockRestore();
+    expect(wrong).toEqual([]);
+  });
 });

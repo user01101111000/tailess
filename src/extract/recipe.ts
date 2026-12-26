@@ -1,4 +1,22 @@
-import { arrayBody, configKeys, declaresKey, objectLiterals, parseObject } from "./scan.js";
+import {
+  arrayBody,
+  arrayLiterals,
+  configKeys,
+  declaresKey,
+  objectLiterals,
+  operands,
+  parseObject,
+} from "./scan.js";
+
+/**
+ * The objects an argument can be: both of `dense ? { … } : { … }`. One from each part, since
+ * the `{ … }` in `{ … } satisfies Config<{ size: "sm" | "lg" }>` after it is a type.
+ */
+const objectsIn = (text = ""): string[] =>
+  operands(text, true).flatMap((part) => objectLiterals(part).slice(0, 1));
+
+/** Whether an object has one of the keys only a recipe's config can have. */
+const isConfig = (object: string): boolean => configKeys.some((key) => declaresKey(object, key));
 
 /**
  * Every place a class value sits in one `variants(…)` call, as raw source text.
@@ -21,8 +39,6 @@ import { arrayBody, configKeys, declaresKey, objectLiterals, parseObject } from 
  * @param args The call's top-level arguments, as a scanned `RawCall` carries them.
  */
 export function recipeValues(args: readonly string[]): string[] {
-  const out: string[] = [];
-
   // `cva`'s shape puts the base classes first and the config second. Which argument is
   // which is decided by the keys only a config can have — `variants`, `slots`, `extend`
   // and the rest of `configKeys` — exactly as the runtime decides it. A base value has
@@ -30,19 +46,23 @@ export function recipeValues(args: readonly string[]): string[] {
   // read as the config. `variants` alone used to be the test, back when it was required;
   // a recipe with parts and no variants, or a child that only extends, is a config all
   // the same — and read as a base value, its `slots` and `defaults` became buckets.
-  const first = objectLiterals(args[0] ?? "")[0];
-  const isConfig = first !== undefined && configKeys.some((key) => declaresKey(first, key));
-  const cva = args.length > 1 && !isConfig;
+  const given = objectsIn(args[0]);
+  const configs = given.filter(isConfig);
 
   // A first argument that is not a config is the base, whether or not a config follows.
   // cva's one-argument call — `variants("flex")`, or an ss map with no `variants` key —
   // is a base and nothing else, which is how the runtime reads it. Taken for a config,
   // only its `base` key was read and every breakpoint in it was lost.
-  if (!isConfig) out.push(args[0] ?? "");
-  if (args.length === 1 && !isConfig) return out;
+  if (configs.length === 0) return [args[0] ?? "", ...objectsIn(args[1]).flatMap(configValues)];
 
-  const [config] = objectLiterals(args[cva ? 1 : 0] ?? "");
-  if (config === undefined) return out;
+  // Either of two configs can be the one: `variants(dense ? { … } : { … })` had the classes
+  // of the first one and not a word about the second.
+  return given.flatMap((object) => (isConfig(object) ? configValues(object) : [object]));
+}
+
+/** {@link recipeValues}, for the config itself. */
+function configValues(config: string): string[] {
+  const out: string[] = [];
 
   // Whether an option's value is one level deeper — `{ root: …, title: … }` rather than
   // a class value — turns on the *presence* of a `slots` field, never on whether its
@@ -96,7 +116,9 @@ export function recipeValues(args: readonly string[]): string[] {
       // here: inside an `ss` value an object is a `clsx` dictionary, so `objectLiterals`
       // deliberately skips brace groups within brackets. Unwrap the one level so the
       // rules themselves are visible to it.
-      for (const rule of objectLiterals(arrayBody(value))) {
+      const lists = arrayLiterals(value);
+      const rules = lists.length > 0 ? lists.map(arrayBody) : [value];
+      for (const rule of rules.flatMap(objectLiterals)) {
         for (const field of parseObject(rule)) {
           // `className` is the `cva`/`tv` spelling, accepted so a ported recipe does
           // not lose its compound classes without a word.

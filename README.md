@@ -379,16 +379,18 @@ import { ss } from "tailess";
 
 ## The one rule
 
-**Every class goes in as a literal, where you call the helper.** The runtime builds
+**Every class goes in as a literal, right beside its variant.** The runtime builds
 `md:p-6` while the page renders, so Tailwind never sees that string in your source; the
-plugin predicts it by reading the call site. A class the plugin cannot read still lands on
+plugin predicts it by reading the call. A class the plugin cannot read still lands on
 the element, with no CSS behind it — no error anywhere, just an unstyled element.
 
 So never, however natural it looks:
 
-- pass a variable: `ss({ md: size })`
+- pass a class in a variable: `ss({ md: size })`
 - interpolate one: `` ss({ md: `text-${scale}` }) ``
-- spread into a bucket map, or compute a key: `ss({ ...buckets })`, `ss({ [key]: "grid" })`
+- compute a key: `ss({ [key]: "grid" })`
+- take the map itself from a prop, a function or a package: `ss(props.box)`,
+  `ss({ ...makeBox() })`
 - rename the import: `import { ss as tw }` — the plugin finds the helpers by name
 
 And instead:
@@ -396,11 +398,13 @@ And instead:
 - `match(value, { sm: "p-2", lg: "p-8" })` for a lookup — every branch is a literal
 - `ss({ md: open ? "p-4" : "p-2" })` — both branches are read
 - `` vars({ "--w": `${n}%` }) `` with `w-[var(--w)]` for a value that comes from data
+- `const box = { base: "p-4", md: "p-8" }` and `ss(box)` for a map used twice — the plugin
+  [follows the name](#a-map-in-a-variable) to where the map is written
 
 Two things catch the mistake when it happens anyway. [`tailess check`](#checking-your-build)
 in CI reports a variable or a template that builds a class — in an `ss` bucket, or in any
 helper's argument. And in development, the browser console names any variant class on the
-page that has no CSS — a spread and a computed key included. The full list is in
+page that has no CSS — one from a computed key or a prop's map included. The full list is in
 [what the scanner can and cannot see](#what-the-scanner-can-and-cannot-see).
 
 ## Sorting classes
@@ -990,8 +994,8 @@ const raised = variants({ extend: button, base: { base: "shadow-md", hover: "sha
 
 #### With `isolatedDeclarations`
 
-That TypeScript option wants the type of every export written out, a recipe's too. Put the
-names in the type, and leave the classes in the call:
+That TypeScript option wants the type of every export written out, a recipe's too. The
+recipe's names are enough, and the classes stay in the call:
 
 ```ts
 import {
@@ -1024,9 +1028,19 @@ export const panel: SlottedComponent<{ size: Record<"sm" | "lg", SlotValue<Parts
 ```
 
 A name the recipe does not have is an error, and one the type leaves out is a name no
-caller can use. The shorter way is a trap: with the options in a `const`,
-`VariantComponent<typeof options>` compiles, but the build reads the call and not the
-`const`, so a `{ md: "p-8" }` in it [has no CSS](#the-one-rule).
+caller can use. With the options in a `const` there is no list of names to keep in step:
+`typeof` is their type, and the build [follows the name](#a-map-in-a-variable) to the
+classes.
+
+```ts
+const tones = {
+  tone: { info: "bg-sky-100", danger: { base: "bg-red-100", hover: "bg-red-200" } },
+};
+
+export const tag: VariantComponent<typeof tones> = variants({ base: "px-1", variants: tones });
+```
+
+A recipe with parts is `SlottedComponent<typeof options, typeof parts>`.
 
 #### Coming from `cva` or `tailwind-variants`
 
@@ -1727,7 +1741,8 @@ with no plugin and no scan, only the package's stylesheet.
 
 ## What the scanner can and cannot see
 
-The scanner reads *literal* strings at your call sites. It over-approximates on purpose:
+The scanner reads the *literal* strings in your calls, and in a map a call is given by
+[name](#a-map-in-a-variable). It over-approximates on purpose:
 both branches of a ternary, every key of an object, every element of an array. Extra
 candidates cost nothing — Tailwind ignores ones that don't resolve — while a missing one
 costs you the style.
@@ -1764,6 +1779,9 @@ group("row", "hover", "underline")                  // group-hover/row:underline
 has("> img", "p-0")                                 // the space is escaped for you
 nth(open ? 3 : 4, "bg-neutral-50")                  // a number, or an expression
 variants({ variants: { s: { lg: { md: "p-6" } } } }) // only the leaves are classes
+
+const box = { base: "p-4", md: "p-8" };
+ss(box, { ...box, lg: "p-9" })                      // a map in a variable, a spread of it
 ```
 
 ❌ **Not seen** — the value isn't in the source to read:
@@ -1772,9 +1790,10 @@ variants({ variants: { s: { lg: { md: "p-6" } } } }) // only the leaves are clas
 const size = "text-2xl";
 ss({ md: size });                    // a variable
 ss({ md: `text-${scale}` });         // an interpolated template
-ss({ ...spread });                   // a spread
-ss({ md: { [key]: "grid" } });       // a computed key
+ss({ [key]: "grid" });               // a computed key
 withPrefix(dynamicPrefix, "grid");   // a computed prefix
+ss(props.box);                       // a map from a prop, a function or a package
+ss({ ...props.box });                // …or a spread of one
 ```
 
 The scanner also finds helpers by **name**, so a renamed import hides them:
@@ -1809,6 +1828,51 @@ Scanned by default: `tsx ts mts cts jsx js mjs cjs mdx md html vue svelte astro`
 Markup files work the same as JS ones — an apostrophe in your prose or a `:class="…"`
 attribute won't throw the scanner off.
 
+#### A map in a variable
+
+`ss(box)` is read as if the map stood in the call, and so is a recipe's config, or any part
+of one. The name is followed to where the map is written:
+
+```tsx
+const card = { base: "p-4", md: "p-8" } as const;   // a type, `satisfies` or `let` is fine
+ss(card);
+ss({ ...card, lg: "p-9" });                         // spread into another map
+
+const sizes = { sm: { md: "p-2" }, lg: { md: "p-6" } };
+ss(sizes.lg, sizes[size]);                          // a member, and a lookup: any of them
+variants({ variants: { size: sizes } });            // options, one option, a base, slots…
+
+import { panel } from "./panel.maps";               // from a file of the project
+ss(panel);
+```
+
+It goes through a second name, a destructuring and a barrel, and takes in what a later
+line puts there: `card.xl = "p-10"`. The other file has to be one the plugin scans, and an
+alias is followed when exactly one scanned file fits it. In `t.variants(config)`, `t` has to
+be a whole module — `import * as t from "tailess"` — since other code has a `variants` too.
+
+Other maps cannot be followed. Each of these puts its classes on the page with no CSS, and
+**nothing in the build says so**, `tailess check --strict` included:
+
+```tsx
+ss(props.box);                       // a prop, or any other parameter
+items.map((item) => ss(item.box));   // …a callback's too
+ss(makeBox());                       // what a function returns: useMemo(), ref(), useState()
+ss(this.box);                        // a field of a class
+ss({ [key]: "grid" });               // a key that is computed
+```
+
+So does a map a package exports, and a spread of any of them. Where only a part can be
+read, that part is: a parameter's default and what later lines put in it, and not what a
+caller passes instead; the entries of `box`, and not what `Object.assign(box, more)`,
+`box[key] = "p-2"` or `({ box } = more)` adds.
+
+They are not reported because working code looks no different: `ss({ md: "p-4" }, className)`
+is how a component takes its caller's class, `ss(styles.root)` how one uses a CSS module,
+and a map of plain classes needs no help from a build. Under a prefix there is nothing to
+mistake them for, so `ss({ md: props.box })`, `ss({ md: { ...props.box } })` and
+`ss({ md: { [key]: "grid" } })` [are reported](#build-time-checks).
+
 #### When one slips through anyway
 
 In development, the browser checks the page. A class with a colon in it — every variant —
@@ -1816,12 +1880,14 @@ that is on the page with no CSS rule behind it is named in the console:
 
 ```txt
 [tailess] No CSS rule for "md:space-y-7", which the page uses. Either Tailwind does not
-know the class, or the build never read it: it reads only classes written as literals at
-the call site, not ones from a variable, a template, a spread or a computed key.
+know the class, or the build never read it: it reads only classes written as literals, not
+ones from a variable, a template or a computed key, or in a map from a prop, a function or
+a package.
 ```
 
-That covers the two shapes [`tailess check`](#checking-your-build) cannot see — a
-spread and a computed key — and a typo in a hand-written `md:` class too.
+That covers what [`tailess check`](#checking-your-build) cannot see — a computed key, and
+[a map it cannot follow](#a-map-in-a-variable) — and a typo in a hand-written `md:` class
+too.
 It speaks once a class has gone five seconds without a rule, because a save that adds one
 re-renders before the rebuilt stylesheet arrives, and it names each class once, through
 [`configure({ onWarn })`](#configure--the-two-things-that-depend-on-your-project) like
@@ -1929,9 +1995,14 @@ ss({ md: size })                 // ❌ reported
 ss({ md: `text-${scale}` })      // ❌ reported
 ss({ md: cond ? size : "p-2" })  // ❌ reported — "p-2" says nothing about `size`
 ss({ md: [size, "flex"] })       // ❌ reported
+ss({ md: { ...props.box } })     // ❌ reported — a key it cannot see is no better
 ss({ base: size })               // ✅ no prefix, so Tailwind finds the literal itself
 ss({ md: cond && "p-4" })        // ✅ the sweep reads both halves
 ```
+
+A [map in a variable](#a-map-in-a-variable) is checked where it is used, as if it stood
+there: with `const box = { md: size }`, it is `ss(box)` that is reported. For a map from
+another file, the report names the import it came through.
 
 **A helper argument** is read the same way, one step removed: `on("hover", size)` builds
 `hover:<size>`, and `on(state, "p-4")` builds `<state>:p-4`. Each argument a helper builds
@@ -1941,6 +2012,7 @@ scanner can see:
 
 ```ts
 on("hover", size)                                  // ❌ reported — the classes
+on("hover", { ...flags })                          // ❌ reported — a dictionary's keys
 on(state, "p-4")                                   // ❌ reported — the state
 until(bp, "p-2")                                   // ❌ reported — the breakpoint
 withPrefix(prefix, "grid")                         // ❌ reported — the prefix
@@ -1950,6 +2022,10 @@ data("state", open ? "open" : "closed", "p-2")     // ✅ both values are read
 data("dir", next ? 1 : -1, "-translate-x-full")    // ✅ numbers too, and their sign
 aria("pressed", a === b, "bg-blue-50")             // ✅ an answer — =true or =false
 ```
+
+What another call in there hands on can still go unreported, with no CSS all the same: the
+`className` in `ss({ md: cn("p-4", className) })`, and the `size` in `on("hover", ss(size))`
+or in `ss({ md: match(tone, { a: "p-4", b: size }) })`.
 
 `data` was the quietest of these. For a value it cannot read, the scanner enumerates the
 presence form, `data-[state]:`, which the call builds only for `null` or `undefined` — so
@@ -1969,9 +2045,10 @@ variants({ base: "p-4 p-2" })                           // ❌ reported — "p-4
 variants({ variants: { tone: { primary: brand } } })    // ✅ `primary` is a name, not a prefix
 ```
 
-A recipe built with a spread is not all in view — a spread can bring in `slots`, which
-turns what reads as a bucket key into a part's name — so there only the conflict inside a
-single string is reported, which is dead whatever the shape turns out to be.
+A recipe with a spread the scanner cannot follow is not all in view — it can bring in
+`slots`, which turns what reads as a bucket key into a part's name — so there only the
+conflict inside a single string is reported, which is dead whatever the shape turns out to
+be.
 
 **An `ss` map in the wrong place.** Composition runs one way — a helper nests *inside*
 an `ss` bucket, never the reverse. Every helper's class argument is a `ClassValue`, where
@@ -1981,11 +2058,11 @@ classes: `on("hover", { base: "underline", md: "font-bold" })` builds
 `"hover:base hover:md"`. The types cannot refuse it — a `clsx` dictionary is any object,
 so an `ss` map is one too — and the runtime is completely silent, so this check is what
 catches it. It reads the same mistake in a `responsive` breakpoint
-(`responsive("p-2", { md: { hover: "p-4" } })` builds `md:hover`) and in a `match`
-option. `match` adds no prefix, so there a key that is also a class name is taken for
-one of yours — `{ active: isActive }` for a `.active` your CSS defines, `{ dark: true }`
-for the class that dark mode's class strategy looks for — unless its value is a class
-list: `{ hover: "underline" }` meant a bucket.
+(`responsive("p-2", { md: { hover: "p-4" } })` builds `md:hover`), in its first argument
+and in a `match` option. Those last two add no prefix, so there a key that is also a class
+name is taken for one of yours — `{ active: isActive }` for a `.active` your CSS defines,
+`{ dark: true }` for the class that dark mode's class strategy looks for — unless its value
+is a class list: `{ hover: "underline" }` meant a bucket.
 
 ```ts
 ss({ md: on("hover", "underline") })      // ✅ this way round — "md:hover:underline"
@@ -2197,6 +2274,10 @@ It is Node-only — it walks the file system — which is why it is a subpath ra
 part of `tailess` itself: the runtime pulls in no Node types at all, and that stays true.
 Also exported: `extractClasses`, `isTailwindEntry`, `tailwindPrefixIn`, `collectTheme`,
 `reportDiagnostics`, `hasRule`, `selectorFor`, `defaultExtensions`, `defaultIgnore`.
+
+`extractClasses(code)` and `diagnose(code, file)` see one file and nothing around it. A
+[map imported from another one](#a-map-in-a-variable) takes `collect`, which reads the two
+together.
 
 The merge note is three calls: `misreadClasses(theme.tokens, theme.utilities)` on what
 `collectTheme` read, `mergeDiagnostics(misread, ownMerge)` with the `ownMerge` that
@@ -2449,7 +2530,7 @@ If the build says "Tailwind compiled this stylesheet before PostCSS ran", your
 <details>
 <summary><strong>One specific class has no styles</strong></summary>
 
-It's almost certainly not a literal at the call site — see
+It's almost certainly not a literal the build can read — see
 [what the scanner can and cannot see](#what-the-scanner-can-and-cannot-see). In
 development the browser console names it: `[tailess] No CSS rule for "md:p-6"`.
 
