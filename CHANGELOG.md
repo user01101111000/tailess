@@ -1,5 +1,100 @@
 # tailess
 
+## 0.28.0
+
+### Minor Changes
+
+- [#166](https://github.com/user01101111000/tailess/pull/166) [`5e524fa`](https://github.com/user01101111000/tailess/commit/5e524fa5c7188f969edba2036aa41bb29712e43f) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess check --strict` reads what a call inside a prefixed value hands on.
+  
+  `on("hover", size)` was reported, but `on("hover", ss(size))` was not, nor `ss({ md: cn("p-4", className) })`, nor `ss({ md: match(tone, { a: "p-4", b: size }) })`. Each puts a class on the page that has no rule, and the check passed. What `cn`, `match`, `ss`, `responsive`, a lookup (`{ … }[tone]`) or a recipe called on the spot hands on with no prefix of its own is now judged as if it stood there itself. In a call it does not know, a blank string is no class to go by: `ss({ md: names.join(" ") })` is reported.
+  
+  So `check --strict` can fail where it passed, on classes that had no CSS all along. A caller's class goes where nothing prefixes it: `ss({ md: "p-4" }, className)` in place of `ss({ md: cn("p-4", className) })`. A recipe with a spread somewhere inside a field is checked as well: `variants({ base: { ...shared, md: size } })`.
+  
+  A class written as a key in an option of `match` gets its CSS. `ss({ md: match(tone, { a: "p-4", b: { underline: open } }) })` built `md:underline`, and the build did not list it. The names of the options are never taken for classes, and neither are those of `({ a: "p-4", b: "p-8" } as const)[tone]`, which were.
+  
+  Three kinds of working code no longer trip the build:
+  
+  - A value that is a class or just an answer, `ss({ md: !open || "p-4" })`, is not reported any more.
+  - Types on a call are read as types. `ss({ md: pick<Tone>(tone, { a: "p-4" }) })` was taken for a map, and `check` failed on `md:a:p-4`, which nothing builds. A comma in a type split the argument, so `until("md" as Extract<Screen, "md">, "p-4")` and a `match<Tone, Options<Tone>>(…)` under a prefix had no CSS.
+  - A value nested thousands of brackets deep, as only generated code is, ended the build in `Maximum call stack size exceeded`. What goes more than 200 deep is not looked into any more.
+
+- [#166](https://github.com/user01101111000/tailess/pull/166) [`5e524fa`](https://github.com/user01101111000/tailess/commit/5e524fa5c7188f969edba2036aa41bb29712e43f) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess check --strict` reports a class or a variant that is put together with `+`.
+  
+  `` ss({ md: `text-${size}` }) `` was reported, but `ss({ md: "text-" + size })` was not: the string in it was taken for a class that is there to read. It put a class on the page that has no rule, and the check passed. The same went for `"p-" + (open ? "4" : "2")`, where each piece is written out and the class is in none of them, and for `data("state", "op" + tone, "p-4")`, in every helper that takes a variant.
+  
+  So `check --strict` can fail where it passed, on classes that had no CSS all along. The report names the piece it cannot read, or else the class: The `+` makes "p-4", which none of its strings holds.
+  
+  Nothing is said about whole classes joined with a space, which work: `"p-4 " + "m-2"`, a long list broken over lines, `"p-4" + (open ? " m-2" : "")`. Nor about one that breaks for some values only: `"p-4" + (open && " m-2")` makes `p-4false` where `open` is `false`, so write `(open ? " m-2" : "")`.
+
+- [#163](https://github.com/user01101111000/tailess/pull/163) [`c54a967`](https://github.com/user01101111000/tailess/commit/c54a967288724040566c0c3354d5c1478949998b) Thanks [@user01101111000](https://github.com/user01101111000)! - A class map or a recipe's config held in a variable gets its CSS.
+  
+  `const box = { base: "p-4", md: "p-8" }; ss(box)` put `md:p-8` on the page like the map written in the call, but the build read only the call. It had no rule for the class, and `tailess check --strict` passed with "nothing to check". The same went for `variants(config)`, `variants({ variants: sizes })`, `variants({ base: box })`, `variants({ slots })`, an option written `lg: large`, and a map imported from another file.
+  
+  The build now follows the name to the map it holds: through `as const`, `satisfies` and a type, another name, a member, a lookup (`sizes[size]` is any of its maps), a destructuring, a spread, and what later lines put in it. It does so in the same file and in any scanned file the map is imported from, by a relative path or by an alias that exactly one file fits. A parameter of the same name is not taken for the map.
+  
+  A few maps that did stand in the call were missed as well, and are read now: one spread or looked up on the spot, `ss({ ...(open && { md: "p-8" }) })` and `ss({ sm: { … }, lg: { … } }[size])`, and the second config of `variants(dense ? { … } : { … })`.
+  
+  `check --strict` can fail where it passed, on classes that had no CSS all along:
+  
+  - What such a map holds under a prefix: `const box = { md: size }; ss(box)`.
+  - A map, a spread or a computed key it cannot read under a prefix: `ss({ md: { ...props.box } })`, `ss({ md: { [key]: "grid" } })`, `on("hover", { ...flags })`.
+  - The branch beside a map: `ss({ md: open ? { hover: "p-2" } : size })`.
+  
+  A map that arrives as a prop or a parameter, from a function or from a package still builds its classes with no CSS and no word from the build, and so does a computed key: `ss({ md: "p-4" }, className)` looks the same and works. The README lists these, and in development the browser names the class.
+
+### Patch Changes
+
+- [#164](https://github.com/user01101111000/tailess/pull/164) [`7603789`](https://github.com/user01101111000/tailess/commit/7603789df7eefd34a3204c7a31ec9dc468f4d0fb) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess check` no longer fails on another library's call that shares a helper's name. The scanner finds calls by name, so `client.variants({ visibility: "visible" })` read as the class `visibility:visible`, and `api.group("users", "list", "table")` as `group-list/users:table`. Neither has a rule, because neither is a class, and the check exited `1` on code that works.
+  
+  A class with no rule now fails it in two cases:
+  
+  - A call of tailess's builds it. The file takes the helper from `"tailess"` or from one of the project's barrels, or uses it with no import at all, which is how auto-import leaves it. An installed package that depends on tailess counts as a barrel, as a monorepo's own `@acme/ui` does. The report names only the files where such a call is.
+  - Its variant can only be a variant: a breakpoint, a container size, a key the project declares, a state like `group-hover`. A `md:p-4` with no rule still fails whoever built it.
+  
+  A misspelled key is no longer caught in a call through a wrapper of your own, such as `ui.ss({ mdd: "p-4" })`, since that looks like anyone's `ss`. TypeScript refuses it if the wrapper keeps tailess's types, and in development the console names it when it renders.
+  
+  The same cause was behind three more false alarms:
+  
+  - A call in a comment or in a README's code fence could fail the check.
+  - In a file that imports tailess, `i18n.has("greeting", "{name}")` was reported as a class whose braces cannot be handed to Tailwind. That failed `check --strict`, and a build under `diagnostics: "error"`.
+  - In a project that takes only `cn` from tailess, one `socket.on("open", "hidden")` was enough for the check to ask for `configure({ prefix })`, or for the plugin under `--strict`.
+  
+  None of this changes what the build hands to Tailwind.
+
+- [#163](https://github.com/user01101111000/tailess/pull/163) [`c54a967`](https://github.com/user01101111000/tailess/commit/c54a967288724040566c0c3354d5c1478949998b) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess check --strict` no longer fails on a class that is written as a key.
+  
+  `ss({ md: cn({ hidden: !open }) })` builds `md:hidden`, the build lists it, and it has its CSS. The report of values the scanner cannot read looked for a class in quotes only, so it named `cn({ hidden: !open })` all the same, in every helper that takes a class, and `t.nth(3, { underline: open })` where tailess is imported as `t`. What stands beside such a key is still reported when it cannot be read: `cn({ hidden: !open }, className)`.
+  
+  The first argument of `responsive` is a class value, and is checked as one now. `responsive({ hidden: !open }, { md: "block" })` was reported for a "hidden" bucket nobody can read. An `ss` map there, as in `responsive({ base: "p-2", md: "p-4" })`, builds the classes `base` and `md`, and is reported for that.
+
+- [#164](https://github.com/user01101111000/tailess/pull/164) [`7603789`](https://github.com/user01101111000/tailess/commit/7603789df7eefd34a3204c7a31ec9dc468f4d0fb) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess check` and the build-time checks now read every file in its own language, and so tell a comment from text that looks like one.
+  
+  In the text of a page, `//` is part of a URL and `src/*` is a glob. Both were taken for the start of a comment, which hid what came after them:
+  
+  - `<p>http://x.io <b className={ss({ md: size })} /></p>` was not reported, though no value of `size` gets any CSS there. Without the URL it was. The text of `.vue`, `.svelte`, `.astro`, `.html`, `.md` and `.mdx` files had the same gap.
+  - In a component that puts its `<template>` first, a `src/*` or a lone backtick in it hid the `<script>` below. Its import of tailess was missed, and so was its `configure({ prefix })`, without which every class the project builds was reported.
+  
+  The other way round, a class that nothing builds could fail the check. A size, or a key of your own, counted wherever it stood: in `// was: ss({ md: "p-4" })`, in a doc comment's `@example`, in a README's code block. Such a class no longer fails `tailess check`, with `--dist` or without, and the report names only the files where code that runs builds it.
+  
+  None of this changes what the build hands to Tailwind.
+
+- [#163](https://github.com/user01101111000/tailess/pull/163) [`c54a967`](https://github.com/user01101111000/tailess/commit/c54a967288724040566c0c3354d5c1478949998b) Thanks [@user01101111000](https://github.com/user01101111000)! - A helper inside an `ss` that is itself inside another helper gets its CSS.
+  
+  `on("hover", ss({ base: on("focus", "p-1") }))` put `hover:focus:p-1` on the page, but the build listed `focus:p-1`, without the prefix in front of the `ss`. The class had no rule, and `tailess check --strict` passed. It was so wherever the inner helper stood in a place that adds no prefix of its own: a `base`, a plain argument of `ss`, the first argument of `responsive`, a value of a recipe, or what `withPrefix` is given beside an empty prefix. Under any other key it worked.
+  
+  In the same places a dictionary's bare key is read too: `until("md", ss(["p-1", { underline: open }]))` builds `max-md:underline`.
+
+- [#164](https://github.com/user01101111000/tailess/pull/164) [`7603789`](https://github.com/user01101111000/tailess/commit/7603789df7eefd34a3204c7a31ec9dc468f4d0fb) Thanks [@user01101111000](https://github.com/user01101111000)! - `on()` with a key of your own gets its CSS through a barrel imported whole and through an object. With `export * from "tailess"` in `lib/ui.ts`, `import * as u from "./lib/ui"; u.on("sidebar-open", "p-1")` put `sidebar-open:p-1` on the element with no rule behind it. So did `ui.on("sidebar-open", "p-2")` through a wrapper like `export const ui = { on }`. The scanner took `on` for an event emitter's unless the file bound the package itself to the name, and passed over every state that is not one of Tailwind's own. `tailess check` never heard of the class and said that every one has CSS.
+  
+  Both are on the list now. So is an emitter's `stream.on("end", "animate-spin")`, which costs the stylesheet nothing, because Tailwind knows no `end:`.
+  
+  A function handed to `on()` is no longer read for its strings, because the runtime drops one:
+  
+  - `socket.on("open", () => show("hidden"))` no longer leaves an unused rule for `open:hidden` in the stylesheet.
+  - Behind `@import "tailwindcss" prefix(tw)`, `sensor.on("in-range", () => light.show("block"))` no longer fails `tailess check`.
+  
+  Nor does `sensor.on("in-range", throttle(() => light.show("block")))`. An `on` handed what another call returns may be waiting for an event, so `check` leaves out a class of its that has no rule, unless the call is known to be tailess's.
+
 ## 0.27.3
 
 ### Patch Changes
