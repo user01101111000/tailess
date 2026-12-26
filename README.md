@@ -242,9 +242,11 @@ With no Vite or PostCSS config, `doctor` reads a `webpack.config`, `rspack.confi
 `rsbuild.config` instead, which can hand postcss-loader its plugins inline (Rsbuild's
 `tools.postcss`), and asks the same of them: `tailess/postcss` listed, and ahead of
 `@tailwindcss/postcss`. A PostCSS config in a folder above counts too, as these builds find
-it there — a monorepo's root — and its plugins run first. A `next.config` with no
-`postcss.config` here or above fails, since that is the only place Next.js reads PostCSS
-plugins from. `init` reads those configs and edits none of them; `doctor` prints the line.
+it there — a monorepo's root — and its plugins run first. So do those of a `postcss.config`
+beside it: with no Tailwind among them, the bundler's own list is the one that is asked. A
+`next.config` with no `postcss.config` here or above fails, since that is the only place
+Next.js reads PostCSS plugins from. `init` reads those configs and edits none of them;
+`doctor` prints the line.
 
 An `rsbuild.config` that calls `pluginTailwindcss()` fails both, whatever its
 `postcss.config` says, or with none at all: that plugin compiles Tailwind before PostCSS
@@ -252,7 +254,9 @@ runs. `init` leaves it to you to remove — see [Other PostCSS setups](#other-po
 
 A project whose Tailwind entry `@import`s the list
 [`tailess emit`](#tailess-emit--the-stylesheet-as-a-file) writes passes `doctor`, whatever
-its config holds, and `init` adds nothing: that list reaches Tailwind without a plugin.
+its config holds, and `init` adds nothing: that list reaches Tailwind without a plugin. So
+does a fresh clone that has no such file yet, when a `package.json` script writes it.
+Whether the list has every class is what [`tailess check`](#checking-your-build) answers.
 
 Or do it by hand — an import and a `plugins` entry in Vite, one entry in PostCSS.
 
@@ -2205,11 +2209,26 @@ SvelteKit, whichever adapter it uses. In `.next` it leaves out `.next/dev`, whic
 `next dev` wrote and not the build.
 
 `--strict` turns the wiring warning — and the [build-time checks](#build-time-checks) —
-into exit `1`, which is what fails a project when there is no build to read. It also
-fails on a config that calls Rsbuild's `pluginTailwindcss()`, which compiles Tailwind
-before PostCSS ([why](#other-postcss-setups)). With `--dist`, what the build wrote
-answers both questions instead. This repository's CI runs both flags on a production
-build of every framework in [`examples/`](https://github.com/user01101111000/tailess/tree/main/examples) and of Next.js. On
+into exit `1`, which is what fails a project when there is no build to read. The warning
+goes by the configs `doctor` reads, so a `webpack.config` or `rspack.config` that hands
+postcss-loader `@tailwindcss/postcss` without `tailess/postcss` ahead of it fails as well.
+`--strict` also fails on a config that calls Rsbuild's `pluginTailwindcss()`, which compiles
+Tailwind before PostCSS ([why](#other-postcss-setups)).
+
+A build that runs no plugin has only [the list on disk](#tailess-emit--the-stylesheet-as-a-file)
+to go by, and the check reads that too. It names every class your build would have no rule
+for, because the file was written before the class was, or is empty, or because the entry a
+script compiles with Tailwind's CLI imports no list at all. `--strict` exits `1` on those.
+It says nothing where the class may get its rule after all:
+
+- A script, a workflow or another build file runs `tailess emit`, which writes the list
+  again before the build. One with `--watch` doesn't count: it writes beside a dev server.
+- A config wires the plugin in, or imports a module that may.
+- Tailwind finds the class written in full in one of your files.
+
+With `--dist`, what the build wrote answers all of this instead. This repository's CI runs
+both flags on a production build of every framework in
+[`examples/`](https://github.com/user01101111000/tailess/tree/main/examples) and of Next.js. On
 [`examples/vite-react`](https://github.com/user01101111000/tailess/tree/main/examples/vite-react) it also asserts that the gate goes red with
 the plugin removed, both with a build to read and without one.
 
@@ -2220,7 +2239,7 @@ the plugin removed, both with a build to read and without one.
 | `--dist <path>` | what your build wrote: a folder such as `dist`, `build` or `.next`, or one stylesheet. Every class that compiles must have a rule there too. Build first. |
 | `--extensions <list>` | file extensions to scan, **replacing** the default list. |
 | `--ignore <list>` | extra directory names to skip. |
-| `--strict` | also fail on the [build-time checks](#build-time-checks), which are otherwise printed without affecting the exit code. |
+| `--strict` | also fail on what is otherwise printed without affecting the exit code: the [build-time checks](#build-time-checks), a config that doesn't run the plugin, and a list on disk that lacks a class. |
 | `--max <n>` | how many broken classes to name before summarising. Default `20`; `0` lists them all. |
 | `--json` | print one JSON object instead of prose. |
 | `--version` | |
@@ -2251,12 +2270,15 @@ Every finding names the file it came from, and `--json` gives a CI job something
 ```
 
 With `--dist` it adds `dist`, `built` (the files it read) and `missing`, each class with
-no rule there and the files it came from, in the shape of `broken`.
+no rule there and the files it came from, in the shape of `broken`. Classes that a list on
+disk lacks are in `missing` as well, beside the `stylesheet` and the `list` it imports. The
+finding is `"list-out-of-date"`, or `"no-list"` where it imports none: the `error` under
+`--strict`, a `warning` without.
 
 | Exit | Meaning |
 | ---: | --- |
 | `0` | every runtime-built class has a rule — or the scan ran and found no tailess calls |
-| `1` | a class reaches the element with no rule behind it — every one of them, when the CSS imports Tailwind with a `prefix()` that no `configure({ prefix })` names, or, with `--dist`, the ones your build wrote no rule for |
+| `1` | a class reaches the element with no rule behind it — every one of them, when the CSS imports Tailwind with a `prefix()` that no `configure({ prefix })` names, or, with `--dist`, the ones your build wrote no rule for, or, with `--strict` alone, the ones missing from the list it reads |
 | `2` | nothing could be checked: no entry stylesheet (or none that generates utilities), no files scanned, no CSS under `--dist`, or a bad option |
 
 `2` is the one worth wiring an alert to. It means the gate did not run, which in CI looks
@@ -2359,7 +2381,9 @@ stdout when given no `--out`. Two things need it.
 `postcss.config`. Tailwind's own CLI, Rspack's native CSS pipeline, Bun's bundler and the
 standalone binary compile Tailwind without ever running one — so run `emit` in the same
 script that builds your CSS. With the `@import` in your entry, `doctor` and
-`check --strict` pass the project without a plugin:
+`check --strict` pass the project without a plugin. A list that no script writes again goes
+out of date with the next class you add, and `check --strict` then
+[fails on that class](#checking-your-build):
 
 ```json
 {

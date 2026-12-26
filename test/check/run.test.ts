@@ -2499,6 +2499,133 @@ describe("the unwired-plugin guess", () => {
     });
   });
 
+  it("passes the plugin spread into an object, and fails one for the dev server alone", async () => {
+    // How Vite's docs limit a plugin to one of the two. Built for real, the first has a rule
+    // for every class and `--strict` failed it; the second has none.
+    await writeFile(join(dir, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";`);
+    const answer = async (apply: string) => {
+      await writeFile(
+        join(dir, "vite.config.ts"),
+        `import tailwindcss from "@tailwindcss/vite";\nimport tailess from "tailess/vite";\nexport default { plugins: [{ ...tailess(), apply: "${apply}" }, tailwindcss()] };\n`,
+      );
+      return check({ strict: true });
+    };
+    const build = await answer("build");
+    expect(build.code).toBe(0);
+    expect(build.output).not.toContain("may not be running");
+    const serve = await answer("serve");
+    expect(serve.code).toBe(1);
+    expect(serve.output).toContain("may not be running");
+  });
+
+  describe("in a webpack or Rspack config, which lists PostCSS plugins itself", () => {
+    // `doctor` read these and failed what is unwired, while `check --strict` passed it.
+    const config = (...plugins: string[]) =>
+      `module.exports = { module: { rules: [{ test: /\\.css$/, use: ["css-loader", { loader: "postcss-loader", options: { postcssOptions: { plugins: ${JSON.stringify(plugins)} } } }] }] } };\n`;
+    const answer = async (files: Record<string, string>) => {
+      await writeFile(join(dir, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+      await writeFile(join(dir, "a.css"), `@import "tailwindcss";`);
+      for (const [name, text] of Object.entries(files)) {
+        await mkdir(dirname(join(dir, name)), { recursive: true });
+        await writeFile(join(dir, name), text);
+      }
+      return check({ strict: true, json: true });
+    };
+
+    it.each([
+      ["leaves tailess out", { "webpack.config.js": config("@tailwindcss/postcss") }],
+      [
+        "runs tailess after Tailwind",
+        { "webpack.config.js": config("@tailwindcss/postcss", "tailess/postcss") },
+      ],
+      ["leaves tailess out of Rspack's", { "rspack.config.mjs": config("@tailwindcss/postcss") }],
+      [
+        "leaves it out in a local module",
+        {
+          "webpack.config.js": `const plugins = require("./build/plugins");\nmodule.exports = { module: { rules: [{ use: [{ loader: "postcss-loader", options: { postcssOptions: { plugins } } }] }] } };\n`,
+          "build/plugins.js": `module.exports = ["@tailwindcss/postcss"];\n`,
+        },
+      ],
+      [
+        "leaves tailess out beside a postcss.config that names no Tailwind",
+        {
+          "webpack.config.js": config("@tailwindcss/postcss"),
+          "postcss.config.js": `module.exports = { plugins: [require("./own.js")] };\n`,
+          "own.js": `module.exports = () => ({ postcssPlugin: "own" });\n`,
+        },
+      ],
+      [
+        "compiles Tailwind in a loader of its own",
+        {
+          "webpack.config.js": `module.exports = { module: { rules: [{ use: ["css-loader", "@tailwindcss/webpack"] }] } };\n`,
+        },
+      ],
+    ] satisfies Array<[string, Record<string, string>]>)("fails one that %s", async (_, files) => {
+      const { code, output } = await answer(files);
+      expect(code).toBe(1);
+      expect(JSON.parse(output)).toMatchObject({ error: "plugin-unwired" });
+    });
+
+    it.each([
+      [
+        "runs tailess first",
+        { "webpack.config.js": config("tailess/postcss", "@tailwindcss/postcss") },
+      ],
+      [
+        "runs tailess first beside a postcss.config that names no Tailwind",
+        {
+          "webpack.config.js": config("tailess/postcss", "@tailwindcss/postcss"),
+          "postcss.config.js": `module.exports = { plugins: ["autoprefixer"] };\n`,
+        },
+      ],
+      [
+        "takes its plugins from a module this cannot read",
+        {
+          "webpack.config.js": `const plugins = require("./missing");\nmodule.exports = { module: { rules: [{ use: [{ loader: "postcss-loader", options: { postcssOptions: { plugins } } }] }] } };\n`,
+        },
+      ],
+      // Tailwind runs elsewhere, or nowhere at all, and this cannot say which.
+      ["names no Tailwind", { "webpack.config.js": config("autoprefixer") }],
+      ["is Next.js's, with no postcss.config", { "next.config.mjs": "export default {};\n" }],
+    ] satisfies Array<[string, Record<string, string>]>)("passes one that %s", async (_, files) => {
+      const { code, output } = await answer(files);
+      expect(code).toBe(0);
+      expect(JSON.parse(output)).not.toHaveProperty("error");
+    });
+
+    it("asks a PostCSS config above the app first, as its build does", async () => {
+      const app = join(dir, "apps", "web");
+      await mkdir(app, { recursive: true });
+      await writeFile(join(app, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+      await writeFile(join(app, "a.css"), `@import "tailwindcss";`);
+      await writeFile(join(app, "webpack.config.js"), config());
+      const above = (...plugins: string[]) =>
+        writeFile(
+          join(dir, "postcss.config.mjs"),
+          `export default { plugins: { ${plugins.map((name) => `"${name}": {}`).join(", ")} } };\n`,
+        );
+      const answered = () => check({ strict: true, cwd: app, content: [app] });
+      await above("tailess/postcss", "@tailwindcss/postcss");
+      expect((await answered()).code).toBe(0);
+      await above("@tailwindcss/postcss");
+      expect((await answered()).code).toBe(1);
+      // Next.js reads its plugins from there as well, and lists none of its own.
+      await rm(join(app, "webpack.config.js"));
+      await writeFile(join(app, "next.config.mjs"), "export default {};\n");
+      expect((await answered()).code).toBe(1);
+    });
+
+    it("finds the config of an app below the working directory", async () => {
+      const app = join(dir, "apps", "web");
+      await mkdir(app, { recursive: true });
+      await writeFile(join(app, "webpack.config.js"), config("@tailwindcss/postcss"));
+      await writeFile(join(app, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+      await writeFile(join(app, "a.css"), `@import "tailwindcss";`);
+      expect((await check({ strict: true, content: [app] })).code).toBe(1);
+    });
+  });
+
   it("passes an entry that imports the list `tailess emit` writes, which needs no plugin", async () => {
     // The route the README gives a bundler plugin that compiles Tailwind before PostCSS.
     // With a Vite config beside it that calls no tailess(), `--strict` failed it, saying

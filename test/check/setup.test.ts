@@ -109,6 +109,47 @@ export default defineConfig({ plugins: [] });`),
       expect(vite(`export default { worker: { plugins: () => [tailess()] } };`)).toBe(false);
     });
 
+    it("counts one spread into an object, which is how Vite's docs limit one to a build", () => {
+      // The spread's dots read as a member access, so every one of these was "not called":
+      // `doctor` and `check --strict` failed builds that had a rule for every class.
+      for (const plugin of [
+        `{ ...tailess(), apply: "build" }`,
+        `{ apply: "build", ...tailess({ content: ["src"] }) }`,
+        `{\n    ...tailess(),\n    enforce: "pre",\n  }`,
+        `{ ...require("tailess/vite")(), name: "own" }`,
+        `{ ... tailess() }`,
+      ]) {
+        expect(vite(`export default { plugins: [${plugin}, tailwindcss()] };`), plugin).toBe(true);
+      }
+      expect(vite(`const own = { ...tailess() };\nexport default { plugins: [own] };`)).toBe(true);
+    });
+
+    it("does not count one that Vite applies to the dev server alone", () => {
+      // Built for real, neither order has a rule for any class tailess builds.
+      for (const plugin of [
+        `{ ...tailess(), apply: "serve" }`,
+        `{ apply: 'serve', ...tailess({ content: ["src"] }) }`,
+        `{ ...require("tailess/vite")(), apply: "serve" }`,
+      ]) {
+        expect(vite(`export default { plugins: [${plugin}, tailwindcss()] };`), plugin).toBe(false);
+      }
+      // Another plugin's `apply` is that plugin's, beside this one or in its options.
+      for (const plugins of [
+        `{ ...tailess(), enforce: "pre" }, { name: "x", apply: "serve" }`,
+        `{ ...inspect(), apply: "serve" }, tailess()`,
+        `tailess(), { ...inspect(), apply: "serve" }`,
+        `{ ...tailess(), apply: "serve" }, { ...tailess(), apply: "build" }`,
+      ]) {
+        expect(vite(`export default { plugins: [${plugins}] };`), plugins).toBe(true);
+      }
+    });
+
+    it("does not count a member that only shares its name", () => {
+      expect(vite(`export default { plugins: [presets.tailess(), presets?.tailess()] };`)).toBe(
+        false,
+      );
+    });
+
     it("does not count tailess/postcss beside @tailwindcss/vite", () => {
       // The README's own warning: that PostCSS plugin cannot work on Vite's Tailwind.
       const source = `import tailwindcss from "@tailwindcss/vite";\nexport default {\n  plugins: [tailwindcss()],\n  css: { postcss: { plugins: [require("tailess/postcss")()] } },\n};`;
@@ -1669,11 +1710,88 @@ describe("a build that lists its PostCSS plugins in its own config", () => {
     expect(wiredRun.output).toContain("Nothing to do");
   });
 
+  describe("beside a postcss.config that names no Tailwind", () => {
+    // postcss-loader runs the plugins of that file and then the config's own list, so with
+    // autoprefixer alone in it, it decides nothing. doctor read no further, and failed an
+    // app whose every class had its CSS. Each of these was built with a real webpack.
+    const answers = async (inline: string) => {
+      await writeFile(
+        join(dir, "postcss.config.js"),
+        `module.exports = { plugins: ["autoprefixer"] };\n`,
+      );
+      await writeFile(join(dir, "webpack.config.js"), webpack(inline));
+      const doctor = await capture(() => runDoctor(dir, true));
+      const init = await capture(() => runInit(dir, false, true));
+      return {
+        doctor: { code: doctor.code, ...JSON.parse(doctor.output) },
+        init: { code: init.code, ...JSON.parse(init.output) },
+      };
+    };
+
+    it("passes the config that lists tailess and then Tailwind", async () => {
+      const { doctor, init } = await answers(`["tailess/postcss", "@tailwindcss/postcss"]`);
+      expect(doctor).toMatchObject({ code: 0, file: "webpack.config.js", wired: true });
+      expect(init).toMatchObject({ code: 0, file: "webpack.config.js", written: false });
+    });
+
+    it("names the config that lists them the other way round", async () => {
+      const { doctor, init } = await answers(`["@tailwindcss/postcss", "tailess/postcss"]`);
+      expect(doctor).toMatchObject({
+        code: 1,
+        file: "webpack.config.js",
+        order: "tailwind-first",
+      });
+      expect(init).toMatchObject({ code: 2, file: "webpack.config.js" });
+    });
+
+    it("has init add tailess to the postcss.config where neither lists it", async () => {
+      // It runs ahead of the Tailwind in webpack's own list from there.
+      const { doctor, init } = await answers(`["@tailwindcss/postcss"]`);
+      expect(doctor).toMatchObject({ code: 1, file: "postcss.config.js", fixable: true });
+      expect(init).toMatchObject({ code: 0, file: "postcss.config.js" });
+      expect(init.diff).toContain("tailess/postcss");
+    });
+  });
+
+  it("goes by the postcss.config that does name Tailwind, which runs first", async () => {
+    await writeFile(
+      join(dir, "postcss.config.js"),
+      `module.exports = { plugins: ["@tailwindcss/postcss"] };\n`,
+    );
+    await writeFile(join(dir, "webpack.config.js"), webpack(`["tailess/postcss"]`));
+    const { code, output } = await capture(() => runDoctor(dir, true));
+    expect(code).toBe(1);
+    expect(JSON.parse(output)).toMatchObject({ file: "postcss.config.js", wired: false });
+  });
+
   it("still exits 2 with no config at all, and names what it looked for", async () => {
     const { code, output } = await capture(() => runDoctor(dir));
     expect(code).toBe(2);
     expect(output).toContain("webpack, Rspack, Rsbuild or Next.js config");
     expect(output).toContain("tailess emit");
+  });
+});
+
+describe("a Vite config that runs the plugin in dev alone", () => {
+  it("is told so, and not that it calls no plugin", async () => {
+    const config = (apply: string) =>
+      `import tailwindcss from "@tailwindcss/vite";\nimport tailess from "tailess/vite";\nexport default { plugins: [{ ...tailess(), apply: "${apply}" }, tailwindcss()] };\n`;
+    await writeFile(join(dir, "vite.config.ts"), config("serve"));
+    const { code, output } = await capture(() => runDoctor(dir));
+    expect(code).toBe(1);
+    expect(output).toContain(
+      'vite.config.ts calls the plugin with `apply: "serve"`, which leaves it out of a build',
+    );
+    expect(output).not.toContain("does not call the plugin");
+    // A second call for the build does no harm beside it: dev writes the same stylesheet.
+    const init = await capture(() => runInit(dir, true));
+    expect(init.code).toBe(0);
+    expect((await capture(() => runDoctor(dir))).code).toBe(0);
+
+    await writeFile(join(dir, "vite.config.ts"), config("build"));
+    expect((await capture(() => runDoctor(dir))).output).toContain("Nothing to do.");
+    await writeFile(join(dir, "vite.config.ts"), "export default { plugins: [] };\n");
+    expect((await capture(() => runDoctor(dir))).output).toContain("does not call the plugin, so");
   });
 });
 
@@ -1703,6 +1821,60 @@ describe("a project on the emit route", () => {
       wired: false,
       emitted: { stylesheet: "src/app.css", list: "src/tailess.css" },
     });
+  });
+
+  it("knows the list by the script that writes it, before the first build has", async () => {
+    // The README's setup leaves the file out of git, so a fresh clone has none: `doctor`
+    // and `init` both exited 2 there, on a project with nothing left to do.
+    await mkdir(join(dir, "src"));
+    await writeFile(
+      join(dir, "package.json"),
+      `{ "scripts": { "css": "tailess emit --content src --out src/tailess.css && tailwindcss -i src/app.css -o dist/app.css" } }\n`,
+    );
+    await writeFile(
+      join(dir, "src", "app.css"),
+      `@import "tailwindcss";\n@import "./tailess.css";\n`,
+    );
+    const doctor = await capture(() => runDoctor(dir));
+    expect(doctor.code).toBe(0);
+    expect(doctor.output).toContain(
+      'src/app.css imports src/tailess.css, which `tailess emit` writes in the "css" script',
+    );
+    expect(doctor.output).toContain("Nothing to do.");
+    expect(doctor.output).not.toContain("run it in the script");
+    const init = await capture(() => runInit(dir, false));
+    expect(init.code).toBe(0);
+    expect(init.output).toContain("there is no plugin to add");
+    expect(JSON.parse((await capture(() => runDoctor(dir, true))).output)).toMatchObject({
+      emitted: { stylesheet: "src/app.css", list: "src/tailess.css", script: "css" },
+    });
+  });
+
+  it("says what is left to do where only --watch writes the list", async () => {
+    await entry();
+    await writeFile(
+      join(dir, "package.json"),
+      `{ "scripts": { "dev": "tailess emit --content src --out src/tailess.css --watch" } }\n`,
+    );
+    const { code, output } = await capture(() => runDoctor(dir));
+    expect(code).toBe(0);
+    expect(output).toContain("run it in the script that builds your CSS");
+    expect(output).not.toContain("Nothing to do.");
+  });
+
+  it("finds the list through a stylesheet the entry imports", async () => {
+    await entry();
+    await writeFile(join(dir, "src", "app.css"), `@import "tailwindcss";\n@import "./more.css";\n`);
+    await writeFile(join(dir, "src", "more.css"), `/* ours */\n@import "./tailess.css";\n`);
+    const { code, output } = await capture(() => runDoctor(dir));
+    expect(code).toBe(0);
+    expect(output).toContain("src/app.css imports src/tailess.css");
+    // Not one a comment imports, nor one that goes round in a circle.
+    await writeFile(
+      join(dir, "src", "more.css"),
+      `/* @import "./tailess.css"; */\n@import "./app.css";\n`,
+    );
+    expect((await capture(() => runDoctor(dir))).code).toBe(2);
   });
 
   it("passes a config that does not call the plugin, and init adds none", async () => {

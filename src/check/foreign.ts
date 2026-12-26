@@ -9,7 +9,7 @@ import { builtBy, builtByTailess, type CollectResult } from "../extract/collect.
 import type { Counts } from "../extract/extract.js";
 import { argCount, helperNames, maskLiterals } from "../extract/scan.js";
 import { hasRule } from "../internal/selector.js";
-import { type BrokenClass, splitCandidate, utilitySentinel } from "./verify.js";
+import { splitCandidate, utilitySentinel } from "./verify.js";
 
 /**
  * Leaving out of the gate's answer the classes tailess never built.
@@ -153,12 +153,12 @@ export async function buildsAny(scan: CollectResult): Promise<boolean> {
  * variant, when all that builds it is an `on` that may wait for an event, and when nothing
  * that runs builds it at all.
  */
-export async function ownBroken(
-  broken: readonly BrokenClass[],
+export async function ownBroken<T extends { candidate: string }>(
+  broken: readonly T[],
   scan: CollectResult,
   prefixes: readonly string[],
   sheets: readonly Compiled[],
-): Promise<{ broken: readonly BrokenClass[]; sources: ReadonlyMap<string, string[]> }> {
+): Promise<{ broken: readonly T[]; sources: ReadonlyMap<string, string[]> }> {
   const variants = new Map(
     broken.map(({ candidate }) => [
       candidate,
