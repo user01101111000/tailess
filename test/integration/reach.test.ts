@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
 import tailwindcss from "@tailwindcss/postcss";
 import postcss from "postcss";
@@ -12,6 +13,12 @@ import { atRulesIn, namesFiles, readerOf, readSheet } from "../../src/integratio
  */
 
 let dir = "";
+
+const { version } = createRequire(import.meta.url)("tailwindcss/package.json") as {
+  version: string;
+};
+/** Whether this is a Tailwind from before the one with a fix. CI runs these on 4.1.0 as well. */
+const olderThan = (fix: string): boolean => version.localeCompare(fix, "en", { numeric: true }) < 0;
 
 const tree = [
   "other/O.tsx",
@@ -47,6 +54,7 @@ const parts = {
   "styles/parts/late.css": `@tailwind utilities;\n@source "../../src/site";\n`,
   "styles/parts/own.css": `@tailwind utilities source("../../src/site");\n`,
   "styles/not.css": `@source not "../src/site";\n`,
+  "styles/own.css": `@tailwind utilities source("../src/site");\n`,
 };
 
 const posix = (path: string): string => path.split(sep).join("/");
@@ -98,6 +106,10 @@ async function read(css: string): Promise<string[]> {
 }
 
 describe("a stylesheet names the files its Tailwind reads", () => {
+  const asRead = async (_what: string, css: string): Promise<void> => {
+    expect(await told(css)).toEqual(await read(css));
+  };
+
   it.each([
     ["nothing", automatic],
     ["source() on the import", `@import "tailwindcss" source("../src/admin");`],
@@ -123,8 +135,12 @@ describe("a stylesheet names the files its Tailwind reads", () => {
       `@import "tailwindcss/preflight" source("../src/site"); @import "tailwindcss/utilities" source("../src/admin");`,
     ],
     ["Tailwind's own file", `@import "tailwindcss/index.css" source("../src/admin");`],
-    ["@tailwind", `@tailwind utilities source("../src/admin");`],
-    ["@tailwind in a layer", `@layer utilities { @tailwind utilities source("../src/admin"); }`],
+    // Before 4.1.2 Tailwind's PostCSS plugin passes over a stylesheet with `@tailwind` alone.
+    ["@tailwind", `@import "tailwindcss/theme"; @tailwind utilities source("../src/admin");`],
+    [
+      "@tailwind in a layer",
+      `@import "tailwindcss/theme"; @layer utilities { @tailwind utilities source("../src/admin"); }`,
+    ],
     [
       "two of them",
       `@import "tailwindcss/utilities" source("../src/admin"); @import "tailwindcss/utilities" source("../src/site");`,
@@ -134,12 +150,7 @@ describe("a stylesheet names the files its Tailwind reads", () => {
     ["an import of sources alone", `${none}@import "./parts/sources.css";`],
     ["one file twice", `${none}@import "./parts/sources.css"; @import "./parts/sources.css";`],
     ["an import from a package", `@import "theme/theme"; @source not "../src/admin";`],
-    [
-      "one that is referenced",
-      `@import "./parts/automatic.css" reference; ${none}@source "../src/admin";`,
-    ],
     ["@reference", `@reference "./parts/none.css"; ${none}@source "../src/admin";`],
-    ["@reference of one with @tailwind", `@reference "./parts/late.css"; ${none}`],
     [
       "an import in @media",
       `@media (width > 1px) { @import "tailwindcss" source("../src/admin"); }`,
@@ -166,9 +177,23 @@ describe("a stylesheet names the files its Tailwind reads", () => {
     ["not a list", `${automatic}@source not "../src/{admin,legacy}";`],
     ["not, from an import beside it", `${automatic}@import "./not.css";`],
     ["not a part of a folder", `${none}@source "../src/legacy"; @source not "../src/legacy/keep";`],
-  ])("the ones it does read, for %s", async (_what, css) => {
-    expect(await told(css)).toEqual(await read(css));
-  });
+  ])("the ones it does read, for %s", asRead);
+
+  // Before the fix, the utilities of the referenced one are taken for the first. The stylesheet
+  // is left without a rule then, whatever it reads.
+  it.skipIf(olderThan("4.1.6")).each([
+    [
+      "one that is referenced",
+      `@import "./parts/automatic.css" reference; ${none}@source "../src/admin";`,
+    ],
+    ["@reference of one with @tailwind", `@reference "./parts/late.css"; ${none}`],
+  ])("the ones it does read, for %s", asRead);
+
+  // Before the fix, Tailwind looks for the folder from where `app.css` is, and gives an error.
+  it.skipIf(olderThan("4.1.18")).each([
+    ["an import from another folder", `@import "./parts/admin.css";`],
+    ["an import from another folder, with @tailwind", `@import "./parts/own.css";`],
+  ])("the ones it does read, for a source() in %s", asRead);
 
   // What else it is taken to read stands last.
   it.each([
@@ -182,7 +207,7 @@ describe("a stylesheet names the files its Tailwind reads", () => {
     ["an outer none", `@import "./parts/admin.css" source(none);`, admin],
     ["an outer source(), @tailwind", `@import "./parts/late.css" source("../src/admin");`, []],
     ["an outer and an inner source()", `@import "./parts/admin.css" source("../src/site");`, admin],
-    ["the same, @tailwind", `@import "./parts/own.css" source("../src/admin");`, admin],
+    ["the same, @tailwind", `@import "./own.css" source("../src/admin");`, admin],
     ["not one extension", `${automatic}@source not "../src/admin/**/*.vue";`, ["E"]],
     ["not, from an import in another folder", `${automatic}@import "./parts/not.css";`, site],
     [
@@ -231,8 +256,12 @@ describe("a stylesheet names the files its Tailwind reads", () => {
 
   it("goes by the folder of the stylesheet as well, for postcss-import", async () => {
     // With the import in place of its line, `@tailwindcss/postcss` starts from `styles/`.
-    await write({ "styles/deep/er/part.css": `@source "../src/admin";\n` });
+    await write({
+      "styles/deep/er/part.css": `@source "../src/admin";\n`,
+      "styles/deep/er/own.css": `@tailwind utilities source("../src/admin");\n`,
+    });
     expect(await told(`${none}@import "./deep/er/part.css";`)).toEqual(admin);
+    expect(await told(`@import "./deep/er/own.css";`)).toEqual(admin);
     // What is left out in such a line is another folder then, and the site is read.
     expect(await read(`${automatic}${parts["styles/parts/not.css"]}`)).toEqual(tree);
     expect(await told(`${automatic}@import "./parts/not.css";`)).toEqual(tree);
