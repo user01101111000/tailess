@@ -1,5 +1,37 @@
 # tailess
 
+## 0.29.0
+
+### Minor Changes
+
+- [#167](https://github.com/user01101111000/tailess/pull/167) [`7ebe618`](https://github.com/user01101111000/tailess/commit/7ebe6184b15a9ff768abe28b484ac33d5d9dc88d) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess check --strict` reads a `webpack.config` and an `rspack.config`, as `tailess doctor` does.
+  
+  One that hands postcss-loader `@tailwindcss/postcss` without `tailess/postcss`, or with it last, builds a page with no variant class styled. `doctor` failed it, and `check --strict` said that every class has CSS. Both fail it now, and so they do when the list is in a local module, or in a `postcss.config` above the app. A config that names no Tailwind, or takes its plugins from a module the check can't read, still passes.
+  
+  A `postcss.config` beside it no longer hides that list. postcss-loader runs the file's plugins first and then the config's own, so with nothing but `autoprefixer` in it, the file decides nothing. `doctor` and `check --strict` failed such an app although its `webpack.config` lists tailess and then Tailwind, and every class had its CSS. They pass it now, and `init` leaves it alone.
+
+- [#167](https://github.com/user01101111000/tailess/pull/167) [`7ebe618`](https://github.com/user01101111000/tailess/commit/7ebe6184b15a9ff768abe28b484ac33d5d9dc88d) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess check` reads the list on disk, which is all that a build without the plugin has.
+  
+  Tailwind's CLI and Bun run neither of tailess's plugins. They get their classes from the file `tailess emit` writes, and `check` never looked into it: it compiled the stylesheet with the classes it had just found in the source. So a file written before the last class was, or an empty one, passed `check --strict`, and the class had no rule in the build. The same went for an entry that a script compiles with Tailwind's CLI and that imports no list at all.
+  
+  Those classes are named now, each with its files, and so is the `tailess emit` command that adds them. Without `--strict` the exit code stays `0`. With it the check exits `1`, so it can fail where it passed, on classes that had no CSS all along. In `--json` the finding is `list-out-of-date` or `no-list`.
+  
+  It says nothing where the class may get its rule after all:
+  
+  - A script, a workflow or another build file runs `tailess emit`, which writes the list again before the build. One with `--watch` doesn't count: it writes beside a dev server.
+  - A config wires the plugin in, or imports a module that may.
+  - Tailwind finds the class written in full in one of your files.
+
+### Patch Changes
+
+- [#167](https://github.com/user01101111000/tailess/pull/167) [`7ebe618`](https://github.com/user01101111000/tailess/commit/7ebe6184b15a9ff768abe28b484ac33d5d9dc88d) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess doctor` and `tailess init` recognise the list `tailess emit` writes by the script that writes it, and through another stylesheet.
+  
+  A project that leaves the file out of git has none until its first build, and `doctor` exited `2` on a fresh clone, saying there was no config to read. So it did when the entry imports a stylesheet that imports the list. With a Vite or PostCSS config beside it, `check --strict` failed that project too. When a script writes the list for every build, `doctor` now says there is nothing left to do.
+
+- [#167](https://github.com/user01101111000/tailess/pull/167) [`7ebe618`](https://github.com/user01101111000/tailess/commit/7ebe6184b15a9ff768abe28b484ac33d5d9dc88d) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess doctor` and `tailess check --strict` no longer fail a Vite config that spreads the plugin into an object: `{ ...tailess(), apply: "build" }`, which is how Vite's docs limit a plugin to a build. Every class had its CSS, and both said that the config does not call the plugin.
+  
+  With `apply: "serve"` the plugin runs in dev alone, and a build has no rule for any variant class. That still fails, and `doctor` now names the reason.
+
 ## 0.28.0
 
 ### Minor Changes
