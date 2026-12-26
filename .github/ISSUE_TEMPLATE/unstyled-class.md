@@ -1,7 +1,7 @@
 ---
 name: A class has no styles
 about: The class is on the element and nothing applies
-labels: unstyled
+labels: bug
 ---
 
 <!--
@@ -33,7 +33,8 @@ If `check` names the class, paste its output and stop there — that is the whol
 <!--
 Known cases that are not bugs, all listed under "What the scanner can and cannot see":
 a variable or an interpolated template that builds a class, in a bucket or in a helper's
-argument, a computed key, a class map from a prop, a function or a package,
-`import { ss as tw }`, and Tailwind imported with `prefix(...)`. `tailess check` reports
-each of them by name, except the computed key and that map.
+argument, a computed key, a class map from a prop, a function or a package, and
+`import { ss as tw }`. `tailess check` reports each of them by name, except the computed
+key and that map. It also reports Tailwind imported with `prefix(...)` where nothing calls
+`configure({ prefix })`, which is what makes that work.
 -->

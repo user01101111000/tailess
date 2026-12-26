@@ -93,6 +93,14 @@ describe("every count written into the prose", () => {
     expect(others).toEqual([]);
   });
 
+  it("gives the same count in llms.txt and CONTRIBUTING.md", async () => {
+    for (const file of ["README.md", "llms.txt", "CONTRIBUTING.md"]) {
+      const text = await readFile(new URL(`../${file}`, import.meta.url), "utf8");
+      const counts = [...text.matchAll(/\b(\d{3})\s+keys\b/g)].map((match) => Number(match[1]));
+      expect(new Set(counts), file).toEqual(new Set([total]));
+    }
+  });
+
   it("says how many build-time checks there are, and is right", async () => {
     // The headline number for the package's central feature, and it was hand-maintained
     // in three published places — README, llms.txt and a changeset — while the source of
@@ -202,24 +210,80 @@ describe("the README's relative links", () => {
   });
 });
 
-describe("the anchors the table of contents points at", () => {
-  it("resolves every one of them", () => {
-    // A renamed heading leaves a link that silently goes nowhere, and the contents list
-    // is the first thing a reader uses.
-    // GitHub's own slug: lowercase, drop everything but word characters, spaces and
-    // hyphens, then turn *each* space into a hyphen — a run of two becomes `--`, which
-    // is why so many anchors here have one.
-    const headings = [...readme.matchAll(/^#{2,4} (.+?)\s*$/gm)].map(([, text]) =>
+describe("the anchors in the README", () => {
+  // GitHub's own slug: lowercase, drop everything but word characters, spaces and
+  // hyphens, then turn *each* space into a hyphen — a run of two becomes `--`, which
+  // is why so many anchors here have one.
+  const headings = new Set(
+    [...readme.matchAll(/^#{2,4} (.+?)\s*$/gm)].map(([, text]) =>
       (text as string)
         .toLowerCase()
         .replace(/[^\w\s-]/g, "")
         .replace(/\s/g, "-"),
-    );
-    const known = new Set(headings);
+    ),
+  );
+
+  it("resolve, for every link in the README itself", () => {
+    // A renamed heading leaves a link that silently goes nowhere, and the contents list
+    // is the first thing a reader uses.
     const broken = [...readme.matchAll(/\]\(#([\w-]+)\)/g)]
       .map(([, anchor]) => anchor as string)
-      .filter((anchor) => !known.has(anchor));
+      .filter((anchor) => !headings.has(anchor));
     expect(broken).toEqual([]);
+  });
+
+  it("resolve, for every section a console message links to", async () => {
+    // The reader of such a message is on the README a moment later, to be told what to do.
+    const linked: string[] = [];
+    for (const name of ["late", "rules", "verify"]) {
+      const source = await readFile(new URL(`../src/internal/${name}.ts`, import.meta.url), "utf8");
+      for (const [, anchor] of source.matchAll(/(?:tailess#|\$\{readme\})([\w-]+)/g)) {
+        linked.push(anchor as string);
+      }
+    }
+    expect(linked.length).toBeGreaterThan(4);
+    expect(linked.filter((anchor) => !headings.has(anchor))).toEqual([]);
+  });
+
+  it("still lead somewhere from the messages of versions already published", () => {
+    // 0.22 to 0.30 link to a heading that has been renamed since, and those stay on npm.
+    expect(readme).toContain('<a id="configure--the-two-things-that-depend-on-your-project"></a>');
+  });
+});
+
+describe("the PostCSS config the README gives Angular and Parcel", () => {
+  it("is one that doctor passes, under either name", async () => {
+    const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const { vi } = await import("vitest");
+    const { runDoctor } = await import("../src/check/setup.js");
+    const from = readme.indexOf("**Angular and Parcel**");
+    const sample = readme.slice(from).match(/```json\n([\s\S]*?)```/)?.[1] as string;
+    const { plugins } = JSON.parse(sample) as { plugins: Record<string, object> };
+    expect(Object.keys(plugins)).toEqual(["tailess/postcss", "@tailwindcss/postcss"]);
+
+    const names = readme
+      .slice(from)
+      .match(/`(\.postcssrc[^`]*)` for Angular, `([^`]+)` for Parcel/);
+    expect(names?.slice(1)).toEqual([".postcssrc.json", ".postcssrc"]);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const name of [".postcssrc.json", ".postcssrc"]) {
+        const dir = await mkdtemp(join(process.cwd(), "node_modules", ".tailess-readme-"));
+        try {
+          await writeFile(join(dir, "package.json"), "{}");
+          await writeFile(join(dir, name), sample);
+          expect(await runDoctor(dir), name).toBe(0);
+          await writeFile(join(dir, name), sample.replace(/.*tailess\/postcss.*\n/, ""));
+          expect(await runDoctor(dir), `${name} without tailess`).toBe(1);
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
 
@@ -399,10 +463,52 @@ describe("the list of exported types", () => {
     const undocumented = [...exported].filter((name) => !readme.includes(`\`${name}\``)).sort();
     expect(undocumented).toEqual([]);
   });
+
+  it("and everything tailess/build exports is named too, with nothing else", async () => {
+    // Thirteen values and three types had been exported without a word here, in the one
+    // place this entry is described.
+    const entry = await readFile(new URL("../src/build.ts", import.meta.url), "utf8");
+    const names = (kind: RegExp) =>
+      [...entry.matchAll(kind)]
+        .flatMap(([, group]) => (group as string).split(","))
+        .map((name) => name.trim())
+        .filter((name) => name !== "");
+    const values = names(/^export \{([^}]*)\}/gm);
+    const types = names(/^export type \{([^}]*)\}/gm);
+    expect(values.length).toBeGreaterThan(20);
+    expect(types.length).toBeGreaterThan(5);
+
+    const from = readme.indexOf("## `tailess/build`");
+    const section = readme.slice(from, readme.indexOf("\n## ", from + 1));
+    const missing = values.filter((name) => !new RegExp(`\\b${name}\\b`).test(section));
+    expect(missing).toEqual([]);
+    const listed = section.split("\n").filter((line) => line.startsWith("| **"));
+    expect(listed.length).toBeGreaterThan(5);
+    const extra = listed
+      .flatMap((line) => line.slice(line.indexOf(" | ")).match(/(?<=`)\w+(?=`)/g) ?? [])
+      .filter((name) => !values.includes(name));
+    expect(extra).toEqual([]);
+
+    const sentence = readme.slice(readme.indexOf("The plugin option types are on their own"));
+    const told = sentence.slice(0, sentence.indexOf("\n\n"));
+    expect(types.filter((name) => !told.includes(`\`${name}\``))).toEqual([]);
+  });
 });
 
-describe("the tailess.d.ts the README tells you to write", () => {
-  it("adds to the package's types rather than replacing them", async () => {
+describe("the tailess.d.ts you are told to write", () => {
+  const inReadme = async () => readme.match(/```ts\n(\/\/ tailess\.d\.ts[\s\S]*?)```/)?.[1];
+  // What an editor shows on `CustomKeys`, up to the call that uses the keys.
+  const inEditor = async () => {
+    const source = await readFile(new URL("../src/constants.ts", import.meta.url), "utf8");
+    const comment = source.slice(0, source.indexOf("export interface CustomKeys"));
+    const example = comment.slice(comment.lastIndexOf(" * // tailess.d.ts"));
+    return example.replace(/^ \* ?/gm, "").split("\n\n")[0];
+  };
+
+  it.each([
+    ["in the README", inReadme],
+    ["in the editor's tooltip", inEditor],
+  ])("adds to the package's types rather than replacing them, %s", async (_, find) => {
     // Copied verbatim it was a global script, so `declare module "tailess"` replaced the
     // package's declarations and every `import { ss } from "tailess"` stopped compiling.
     // Compiled here against the built declarations, exactly as a consumer's would be.
@@ -415,8 +521,8 @@ describe("the tailess.d.ts the README tells you to write", () => {
     const declarations = fileURLToPath(new URL("../dist/index.d.ts", import.meta.url));
     expect(existsSync(declarations), "build first: this compiles against dist/").toBe(true);
 
-    const snippet = readme.match(/```ts\n(\/\/ tailess\.d\.ts[\s\S]*?)```/)?.[1];
-    expect(snippet).toBeDefined();
+    const snippet = await find();
+    expect(snippet).toContain("interface CustomKeys {");
 
     const dir = await mkdtemp(join(process.cwd(), "node_modules", ".tailess-dts-"));
     try {

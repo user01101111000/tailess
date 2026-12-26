@@ -82,10 +82,11 @@ const cssComment = /\/\*[\s\S]*?\*\//g;
 /**
  * The prefix Tailwind was imported with, if any.
  *
- * `@import "tailwindcss" prefix(tw)` makes the working class `tw:hover:underline`, so
- * every class tailess builds — which carries no prefix — generates no rule at all. The
- * failure is completely silent otherwise: the plugin runs, the marker is written, the
- * integration check passes, and nothing on the page has styles.
+ * `@import "tailwindcss" prefix(tw)` makes the working class `tw:hover:underline`. Until
+ * `configure({ prefix: "tw" })` says so, tailess puts the variant in front —
+ * `hover:tw:underline` — and no class it builds has a rule. The failure is completely silent
+ * otherwise: the plugin runs, the marker is written, the integration check passes, and
+ * nothing on the page has styles.
  */
 export function tailwindPrefixIn(css: string): string | undefined {
   for (const match of css.replace(cssComment, "").matchAll(importWithOptions)) {

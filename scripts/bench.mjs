@@ -11,11 +11,17 @@
  * through a transform is a different program. Runtime numbers are per call and warm;
  * `tailwind-merge` keeps its own cache, so a cold first call is much slower and is not
  * what a rendering app pays.
+ *
+ * It measures production, which is what a visitor runs. In development `ss()` does more on
+ * every call, for its warnings, and takes about twice as long: `NODE_ENV=development` in
+ * front of the command measures that.
  */
 import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// Before the import: the package reads it once, when it is loaded.
+process.env.NODE_ENV ??= "production";
 const { cn, ss } = await import("../dist/index.js");
 const { collect, clearCache } = await import("../dist/build.js");
 
@@ -54,7 +60,7 @@ async function scan(label, roots, { cold }) {
   return best;
 }
 
-console.log(`\nnode ${process.version}\n`);
+console.log(`\nnode ${process.version}, NODE_ENV=${process.env.NODE_ENV}\n`);
 console.log("runtime, per call, warm:");
 perCall('cn("px-2 py-1", …, "px-4")', () => cn("px-2 py-1", false, "px-4"));
 perCall("ss() with 3 groups", () =>

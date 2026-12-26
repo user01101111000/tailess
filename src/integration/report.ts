@@ -69,7 +69,8 @@ export function reportEmptyScan(
  * Written to `console.warn` rather than thrown: every one of these is a mistake in a
  * class name, and failing the build over one would stop a developer from seeing the
  * rest of their page. The point is that it reaches the terminal and CI at all — the
- * runtime equivalents only fire once the offending line actually renders.
+ * runtime equivalents only fire once the offending line actually renders. A project that
+ * wants the build to fail asks for it: `mode` `"error"` prints them all, then throws.
  */
 export function reportDiagnostics(
   diagnostics: readonly FileDiagnostic[],

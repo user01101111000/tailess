@@ -3,12 +3,12 @@ import { isDev } from "./env.js";
 import { prefixFirst } from "./tailwind-prefix.js";
 
 /**
- * The two things a project may need to change about how tailess behaves at runtime.
+ * What a project may need to change about how tailess behaves at runtime.
  *
  * Everything else here is deliberately not configurable: the keys are a closed union
  * the compiler checks, and the emission order is what makes the output deterministic.
- * These two are different — both have an answer that depends on the project, and
- * neither has one this package can pick correctly on its own.
+ * These are different — each has an answer that depends on the project, and none has one
+ * this package can pick correctly on its own.
  */
 export interface TailessSettings {
   /**

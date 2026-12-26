@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commandIn, jsonResult } from "../../src/check/result.js";
-import { parse, run, version } from "../../src/check/run.js";
+import { help, parse, run, version } from "../../src/check/run.js";
 import { clearCache } from "../../src/extract/collect.js";
 import { clearReported } from "../../src/integration/report.js";
 
@@ -558,6 +558,21 @@ describe("the check itself", () => {
     expect(parsed.broken).toEqual([{ class: "md:p-4", utility: "p-4", files: ["Card.tsx"] }]);
     expect(parsed.diagnostics[0]).toMatchObject({ kind: "dead-class", file: "Card.tsx" });
     expect(parsed.stylesheets).toEqual(["a.css"]);
+  });
+
+  it("lists a prefix nobody configures under the exit code it has", async () => {
+    // `--help` had it under 2, "nothing could be checked", while the gate exits 1 for it.
+    await writeFile(join(dir, "Card.tsx"), `import { ss } from "tailess";\nss({ md: "tw:p-4" });`);
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss" prefix(tw);`);
+    const { code } = await check({});
+    expect(code).toBe(1);
+    const rows = help
+      .slice(help.indexOf("Exit codes:"))
+      .split(/\n(?= {2}\d {2})/)
+      .slice(1);
+    expect(rows.map((row) => row.trim()[0])).toEqual(["0", "1", "2"]);
+    const named = rows.filter((row) => row.includes("prefix()"));
+    expect(named.map((row) => Number(row.trim()[0]))).toEqual([code]);
   });
 
   it("writes paths with forward slashes, on every OS", async () => {

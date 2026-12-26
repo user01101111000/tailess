@@ -102,7 +102,7 @@ export function report(change: Change): void {
         "earlier call set. The settings are process-global, so every class tailess builds " +
         `from here on puts "${prefix}" first, and a "${replaced}:" class it adds a variant to ` +
         "has no rule. Call configure() once, from the app — a component library never calls " +
-        `it. ${readme}configure--the-two-things-that-depend-on-your-project`,
+        `it. ${readme}configure--what-depends-on-your-project`,
     );
   }
 }
