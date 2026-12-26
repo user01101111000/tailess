@@ -111,7 +111,7 @@ export function skippedEverywhere(extra: Iterable<string> = []): Set<string> {
 }
 
 /**
- * Both optional fields are spelled `| undefined` because that is what the callers
+ * The optional fields are spelled `| undefined` because that is what the callers
  * hand over: each plugin forwards its own `options.extensions` straight through, and
  * those are optional too. Under `exactOptionalPropertyTypes` a bare `?:` means
  * "absent, or a value" and refuses an explicit `undefined`.

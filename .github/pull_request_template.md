@@ -1,6 +1,6 @@
 <!--
-Thanks for contributing. The checklist is short because most of it is automated —
-`npm run build && npm test` runs the same steps CI does.
+Thanks for contributing. The checklist is short because most of it is automated — the
+command in its first box runs the same steps CI does.
 -->
 
 ## What this changes

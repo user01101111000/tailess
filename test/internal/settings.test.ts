@@ -6,8 +6,8 @@ import { withPrefix } from "../../src/utils/prefix.js";
 import { ss } from "../../src/utils/ss.js";
 
 /**
- * The two things a project may need to change, and the one that keeps a dev server
- * from leaking. Everything else about tailess is deliberately fixed.
+ * What a project may need to change, and the one thing that keeps a dev server from
+ * leaking. Everything else about tailess is deliberately fixed.
  */
 
 /**

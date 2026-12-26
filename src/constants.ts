@@ -44,7 +44,7 @@ export type MaxScreenKey = (typeof maxScreenKeys)[number];
  *
  * Sizes mirror Tailwind v4's `--container-*` scale. A *named* container
  * (`@lg/sidebar:`) carries a value of its own and so is not a key; write that one
- * with `withPrefix("@lg/sidebar", …)`.
+ * with `container("sidebar", "@lg", …)`.
  */
 const containerSizes = [
   "3xs",
@@ -266,8 +266,16 @@ export const stateKeys: readonly StateKey[] = freeze([
  * Augment this interface and the key joins the union, autocomplete and all. The keys are
  * what matters; the value is ignored, so `true` is the convention.
  *
+ * The file needs an `import` or an `export` of its own, if only `export {}`. Without one it
+ * is a global script, where `declare module` replaces the package's types instead of adding
+ * to them, and every `import { ss } from "tailess"` stops compiling.
+ *
+ * Name the keys in `configure({ keys })` too: the runtime cannot see a type, and would go on
+ * calling them unknown.
+ *
  * @example
  * // tailess.d.ts, anywhere your tsconfig includes
+ * export {};
  * declare module "tailess" {
  *   interface CustomKeys {
  *     "3xl": true;

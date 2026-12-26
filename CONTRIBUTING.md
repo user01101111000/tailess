@@ -34,6 +34,9 @@ Source lives in `src/`, tests mirror it in `test/`:
 ```text
 src/
   utils/        # the runtime helpers — ss, cn, on, has, nth, variants, vars…
+  internal/     # what they share, not exported: settings.ts is configure(), verify.ts,
+                # rules.ts and late.ts are the checks a browser runs in development.
+                # Some of it serves the build too, and selector.ts and shared.ts only that
   extract/      # the scanner: scan.ts tokenises, extract.ts enumerates candidates,
                 # diagnose.ts proves what cannot work, collect.ts walks the files,
                 # recipe.ts says where the class values are in a variants() config,
@@ -41,15 +44,21 @@ src/
                 # language.ts tells comments from code and text in each kind of file,
                 # modules.ts finds what a file imports
   integration/  # inject.ts writes the @source inline(…) prelude, theme.ts reads
-                # @theme / @custom-variant, entry.ts finds the Tailwind entry,
+                # @theme / @custom-variant, merge.ts finds the classes tailwind-merge
+                # misreads, entry.ts finds the Tailwind entry and stylesheet.ts the
+                # file an @import names,
                 # share.ts says which classes each of several stylesheets needs, by
                 # what its Tailwind reads (reach.ts) and what its pages import
-                # (pages.ts), sidecar.ts and report.ts serve the plugins
+                # (pages.ts), sidecar.ts, options.ts and report.ts serve the plugins
   check/        # the `tailess` binary: run.ts drives it, verify.ts is the comparison,
-                # foreign.ts tells another library's classes from tailess's
-  internal/     # shared, not exported — escaping, lookup, env, selector
+                # foreign.ts tells another library's classes from tailess's, dist.ts
+                # reads what a build wrote, list.ts the file `tailess emit` wrote, and
+                # imports.ts says where CSS ignores an @import of it. watch.ts is
+                # `emit --watch`, setup.ts is `doctor` and `init`, and read.ts and
+                # result.ts serve them all
   vite/         # the Vite plugin
   postcss/      # the PostCSS plugin
+  build.ts      # the `tailess/build` entry — the scanner, as a library
   constants.ts  # the 305 keys and the breakpoint table
   types.ts      # the public types
   index.ts      # public entry — re-exports the public API
@@ -57,8 +66,9 @@ src/
 ```
 
 `test/` mirrors it directory for directory. The one thing worth knowing about the shape:
-`utils/` is what runs in the browser, and everything else runs in the build. They meet at
-one invariant, which the next section is about.
+`utils/`, with what it takes from `internal/` and `constants.ts`, is what runs in the
+browser, and everything else runs in the build. They meet at one invariant, which the next
+section is about.
 
 ## ⛓ The one invariant
 
@@ -101,7 +111,8 @@ class it builds is unstyled.
 2. `test/constants.test.ts` — it is verified against the real Tailwind compiler there, so
    a key that does not compile fails rather than shipping.
 3. `README.md` — the Keys table, its per-family count, the total in three places, and the
-   badge at the top. All hand-maintained today.
+   badge at the top. `llms.txt` and this guide give the total too. All written by hand, and
+   `test/readme.test.ts` fails on each one that is wrong.
 
 ## 🛠 How to Contribute
 
@@ -114,7 +125,8 @@ class it builds is unstyled.
    (this is how the release is versioned; see [Versioning & Releases](#-versioning--releases)).
 7. Open a **Pull Request** against `main`.
 8. PRs are merged with **Squash and Merge**.
-9. After approval and merge, the release is published automatically by CI via changesets.
+9. After approval and merge, CI opens a release PR from the changesets, or updates the open
+   one. Merging that PR is what publishes to npm.
 
 ## ✅ Before You Open a PR
 
@@ -180,8 +192,9 @@ test. `tsconfig.types.json` holds only the types and the tests of them, so a tes
 `test/utils` that loads the scanner belongs in `test/extract` instead.
 
 Handy extras: `npm run lint:fix` (auto-fix formatting), `npm run test:coverage`,
-`npm run test:watch`, and `node dist/cli.js check --content src` to run the gate against
-this repo itself.
+`npm run test:watch`, and `npm run bench`, which measures the README's Performance table. To
+see the gate at work, run `npm run verify` in an example: `src/` here has no Tailwind
+stylesheet for it to read.
 
 ## 🧭 What counts as stable
 
@@ -200,7 +213,7 @@ project actually promises:
 **Deprecation.** A helper on the way out keeps working for at least one minor, with a
 dev-time warning naming its replacement, before it is removed.
 
-**Tailwind.** `tailwindcss` is a peer dependency at `^4.0.0`. A weekly CI job runs the
+**Tailwind.** `tailwindcss` is a peer dependency at `^4.1.0`. A weekly CI job runs the
 whole suite against the *latest* Tailwind rather than the pinned one, because the 305
 keys are a contract with Tailwind's variant registry and a change there would otherwise
 reach a consumer before it reached us.
@@ -222,12 +235,13 @@ npm run changeset
 Pick the bump type when prompted:
 
 - **patch** — bug fixes, internal changes with no API impact
-- **minor** — new helpers or backwards-compatible features
-- **major** — breaking changes to the public API
+- **minor** — new helpers or backwards-compatible features and, while the version is
+  `0.x`, a breaking change too ([what counts as stable](#-what-counts-as-stable))
+- **major** — not while the version is `0.x`: it would release 1.0.0
 
 This creates a small markdown file under `.changeset/`. Commit it with your PR. On merge to
-`main`, Changesets opens a release PR (or publishes to npm), bumps the version, and updates
-`CHANGELOG.md` automatically.
+`main`, Changesets opens a release PR, or updates the open one: it bumps the version and
+writes `CHANGELOG.md` from every changeset waiting there. Merging that PR publishes to npm.
 
 > **Do not edit `CHANGELOG.md` by hand** — it is generated from your changesets.
 
@@ -238,7 +252,7 @@ Docs-only or tooling-only PRs that don't affect the published package don't need
 The publish step authenticates to npm with **trusted publishing**, and with nothing else:
 `npm publish` trades the job's OIDC token for one that can publish this package, for the
 length of the job, and only a run of this repository's `release.yml` can make that trade.
-No npm token is stored in the repository. The trusted publisher is set on npmjs.com, under
+No workflow is given an npm token. The trusted publisher is set on npmjs.com, under
 the package's Settings, with direct `npm publish` allowed, since that is what
 `changeset publish` runs — or from a terminal signed in to npm:
 

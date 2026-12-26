@@ -22,9 +22,10 @@ issues, pull requests, discussions and commit messages alike.
 
 ## If something goes wrong
 
-Report it privately to the maintainer through
-[GitHub](https://github.com/user01101111000). Reports are read, kept in confidence, and
-answered.
+Report it privately to the maintainer through the repository's
+[private report form](https://github.com/user01101111000/tailess/security/advisories/new).
+GitHub calls it a security advisory, and a report about conduct is welcome there too.
+Reports are read, kept in confidence, and answered.
 
 Depending on what happened, the response ranges from a private word to editing or
 removing the content to blocking the account. The maintainer decides, and will say what

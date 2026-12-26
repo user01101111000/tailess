@@ -293,9 +293,10 @@ checks a different set of files than your build does.
 
 Exit codes:
   0  every runtime-built class has a rule (or the scan found no tailess calls)
-  1  a class reaches the element with no rule behind it
+  1  a class reaches the element with no rule behind it — every one of them, where
+     the CSS has a Tailwind prefix() that no configure({ prefix }) names
   2  nothing could be checked — no stylesheet that generates utilities, no files
-     scanned, no CSS under --dist, a Tailwind prefix(), or a bad option`;
+     scanned, no CSS under --dist, or a bad option`;
 
 /**
  * The package's own version, for `--version`.

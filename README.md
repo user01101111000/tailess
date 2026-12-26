@@ -100,7 +100,7 @@ so wrap one in an array: `ss([{ "font-bold": isActive }])`.
     - [Coming from cva or tailwind-variants](#coming-from-cva-or-tailwind-variants)
   - [`withPrefix` — the escape hatch](#withprefix--the-escape-hatch)
   - [`vars` — values a class cannot carry](#vars--values-a-class-cannot-carry)
-  - [`configure` — the two things that depend on your project](#configure--the-two-things-that-depend-on-your-project)
+  - [`configure` — what depends on your project](#configure--what-depends-on-your-project)
   - [Keys your own CSS adds](#keys-your-own-css-adds)
   - [Also exported](#also-exported)
 - [Styles in their own file](#styles-in-their-own-file)
@@ -175,7 +175,7 @@ Add a class and it appears without restarting; delete it and it stops being emit
 
 ⚡ &nbsp;**Fast**
 
-`ss()` with three groups costs ~244 ns, one `tailwind-merge` pass whatever the shape.
+`ss()` with three groups costs ~330 ns, one `tailwind-merge` pass whatever the shape.
 
 </td>
 </tr>
@@ -234,10 +234,12 @@ PostCSS entry counts only when it is listed, not `false`, and ahead of
 comes from its `postcss.config`; one already wired there with `tailess/postcss` passes,
 with a note about [what that misses](#vite). That takes a `vite.config` that a
 `package.json` script runs, or that calls `tailess()`: one kept only for Vitest — beside a
-Next.js app, which reads nothing but its `postcss.config` — is left alone. `init` edits
-`vite.config` and `postcss.config` files; for a framework's config or a JSON or YAML one it
-prints the line to add instead. A Vite config it cannot edit, with Tailwind from a
-`postcss.config`, gets `tailess/postcss` added there, and the Vite line printed.
+Next.js app, which reads nothing but its `postcss.config` — is left alone.
+
+`init` edits `vite.config` and `postcss.config` files. For a framework's config, or a JSON
+or YAML one, it writes nothing and exits 2, and `doctor` prints the line to add. Where the
+Vite config is one it cannot edit and Tailwind comes from a `postcss.config`,
+`tailess/postcss` goes in there instead, and `doctor` prints the Vite line.
 
 With no Vite or PostCSS config, `doctor` reads a `webpack.config`, `rspack.config` or
 `rsbuild.config` instead, which can hand postcss-loader its plugins inline (Rsbuild's
@@ -338,7 +340,7 @@ export default config;
 ```
 
 Works with Turbopack and webpack, in `dev` and `build`. If you call
-[`configure`](#configure--the-two-things-that-depend-on-your-project), call it on both
+[`configure`](#configure--what-depends-on-your-project), call it on both
 sides — [the server and the browser](#on-nextjs-and-anywhere-else-that-renders-on-the-server).
 If your pages are server components throughout, also call
 [`checkStyles()`](#when-one-slips-through-anyway) from `instrumentation-client.ts`.
@@ -355,6 +357,24 @@ module.exports = {
   plugins: [require("tailess/postcss")(), require("@tailwindcss/postcss")()],
 };
 ```
+
+**Angular and Parcel** take the two entries as JSON, in the file Tailwind's own guide has
+you create: `.postcssrc.json` for Angular, `.postcssrc` for Parcel.
+
+```json
+{
+  "plugins": {
+    "tailess/postcss": {},
+    "@tailwindcss/postcss": {}
+  }
+}
+```
+
+Angular reads no other kind, so with a `postcss.config.mjs` there neither plugin runs.
+Parcel does read one, and warns that it cannot cache the result. A call in an Angular
+template is scanned like any other, in the component or in its `.html` file. CI builds
+neither of the two: both were tried by hand, on Angular 22 and Parcel 2.16, in a build and
+under the dev server.
 
 > [!IMPORTANT]
 > **On Vite, use `tailess/vite` — not `tailess/postcss` — however Tailwind is compiled.**
@@ -1158,7 +1178,10 @@ vars({ "--w": "42%", "--h": undefined });  // → { "--w": "42%" }
 vars({ "--w": isOpen && "42%" });          // isOpen === false → {}
 ```
 
-### `configure` — the two things that depend on your project
+<!-- The heading's name up to 0.30, which the console messages of those versions link to. -->
+<a id="configure--the-two-things-that-depend-on-your-project"></a>
+
+### `configure` — what depends on your project
 
 ```ts
 // entry.ts, before anything renders
@@ -1353,8 +1376,9 @@ Every exported type, grouped by what it is for. A test holds this list to what
 
 The plugin option types are on their own entries: `TailessViteOptions` from
 `tailess/vite`, `TailessPostcssOptions` from `tailess/postcss`, and `CollectOptions`,
-`CollectResult`, `FileDiagnostic`, `Diagnostic`, `DiagnosticMode`, `BreakpointDecl` and
-`CollectedTheme` from [`tailess/build`](#tailessbuild--the-scanner-as-a-library).
+`CollectResult`, `FileDiagnostic`, `Diagnostic`, `DiagnosticMode`, `CollectedTheme`,
+`BreakpointDecl`, `ThemeDecl`, `UtilityDecl` and `Misread` from
+[`tailess/build`](#tailessbuild--the-scanner-as-a-library).
 
 ## Styles in their own file
 
@@ -1569,7 +1593,7 @@ breakpoint, that is a variant: give it a name and put it in the styles file.
 
 A string exported from a styles file is built when that file is first imported — and
 imports run before the importing module's own code. So a
-[`configure`](#configure--the-two-things-that-depend-on-your-project) call written in the
+[`configure`](#configure--what-depends-on-your-project) call written in the
 body of your entry file runs *after* every static style has already been merged with the
 defaults. Give it a module of its own and import that first:
 
@@ -1642,7 +1666,8 @@ forms, [`nth`](#nth--position-variants) for positions, or
 The breakpoint keys are Tailwind's five defaults. A `@theme` of your own can add to them,
 remove them or move them, and none of that reaches the type — so the plugin reads your CSS
 and [says so at build time](#build-time-checks). A breakpoint you added is reachable as
-`withPrefix("3xl", …)`.
+`withPrefix("3xl", …)`, and as a key like any other once you
+[declare it](#keys-your-own-css-adds).
 
 ## Framework examples
 
@@ -1734,9 +1759,10 @@ Each of these is also a real app in
 [Nuxt](https://github.com/user01101111000/tailess/tree/main/examples/nuxt),
 [React Router](https://github.com/user01101111000/tailess/tree/main/examples/react-router) and
 [Astro](https://github.com/user01101111000/tailess/tree/main/examples/astro) — with the plugin
-wired, `configure()` on both sides, and a `*.styles.ts` beside the page. CI builds each one,
-runs the gate over it, and edits it under a live dev server until the stylesheet follows,
-on every push and again every week against whatever a fresh install resolves to.
+wired and a `*.styles.ts` beside the page. The four that render on a server also show
+[where `configure()` goes](#on-nextjs-and-anywhere-else-that-renders-on-the-server). CI builds
+each one, runs the gate over it, and edits it under a live dev server until the stylesheet
+follows, on every push and again every week against whatever a fresh install resolves to.
 
 A design system gets one too:
 [a monorepo](https://github.com/user01101111000/tailess/tree/main/examples/monorepo) whose
@@ -1901,7 +1927,7 @@ That covers what [`tailess check`](#checking-your-build) cannot see — a comput
 too. Its last sentence is about [several stylesheets](#several-stylesheets), each for pages of
 its own. It speaks once a class has gone five seconds without a rule, because a save that adds
 one re-renders before the rebuilt stylesheet arrives, and it names each class once, through
-[`configure({ onWarn })`](#configure--the-two-things-that-depend-on-your-project) like
+[`configure({ onWarn })`](#configure--what-depends-on-your-project) like
 every other warning.
 
 It only knows what rendered, and it starts the first time tailess builds a variant class
@@ -2106,7 +2132,7 @@ on("hover", { base: "underline" })        // ❌ "hover:base"
 **A Tailwind `prefix(…)` nothing configures** is the one failure that is total rather
 than local. `@import "tailwindcss" prefix(tw)` gives a rule only to a class that starts
 with the prefix, so `ss({ md: "tw:p-4" })` has to build `tw:md:p-4`. Without
-[`configure({ prefix: "tw" })`](#configure--the-two-things-that-depend-on-your-project)
+[`configure({ prefix: "tw" })`](#configure--what-depends-on-your-project)
 it builds `md:tw:p-4`, and so does every other call — nothing tailess builds has styles.
 The check compares the prefix your CSS imports Tailwind with against the ones the
 source passes to `configure()`, written as a string, so you find that out from your
@@ -2157,8 +2183,10 @@ chain silences these checks entirely — no answer rather than a wrong one.
 
 The runtime warns about most of these too, but only once the line renders, in a browser,
 with the console open. A branch that did not run during development ships either way —
-these run on every build, for every call site, and show up in CI. They warn; they never
-fail the build — [`tailess check`](#checking-your-build) is the one that does.
+these run on every build, for every call site, and show up in CI. They warn and let the
+build go on. To fail on them, give the plugin
+[`diagnostics: "error"`](#plugin-options), or run
+[`tailess check --strict`](#checking-your-build) in CI.
 
 ## Checking your build
 
@@ -2351,8 +2379,18 @@ const css = buildPrelude(classes);   // the @source inline(...) Tailwind needs
 It is Node-only — it walks the file system — which is why it is a subpath rather than
 part of `tailess` itself: the runtime pulls in no Node types at all, and that stays true.
 Hand `diagnose` a file's path along with its code, since what is a comment depends on the
-language the file is in. Also exported: `extractClasses`, `isTailwindEntry`, `tailwindPrefixIn`, `collectTheme`,
-`reportDiagnostics`, `hasRule`, `selectorFor`, `defaultExtensions`, `defaultIgnore`.
+language the file is in. The rest of what it exports, which a test holds to
+`src/build.ts`:
+
+| | |
+| --- | --- |
+| **Source files** | `extractClasses` `isScannable` `normalizeExtensions` `defaultExtensions` `defaultIgnore` `clearCache` |
+| **Stylesheets** | `isTailwindEntry` `isTailwindSpecifier` `hasUtilitiesAtRule` `importSpecifiers` `tailwindPrefixIn` |
+| **The theme in them** | `collectTheme` `collectBreakpoints` `breakpointsIn` `customVariantsIn` `hasJsConfig` |
+| **The marker** the browser check looks for | `markerRule` `markerProperty` |
+| **Printing** what `diagnose` found | `reportDiagnostics` `clearReported` |
+| **Compiled CSS** | `hasRule` `selectorFor` |
+| **The merge note** | `misreadClasses` `mergeDiagnostics` `explainMisreads` |
 
 `extractClasses(code)` and `diagnose(code, file)` see one file and nothing around it. A
 [map imported from another one](#a-map-in-a-variable) takes `collect`, which reads the two
@@ -2609,17 +2647,18 @@ npm run build && npm run bench
 
 | | |
 | --- | --- |
-| `cn("px-2 py-1", …, "px-4")` | ~53 ns |
-| `ss()` with 3 groups | ~244 ns |
-| `ss()` with 8 groups | ~592 ns |
-| Cold scan, 2,000-file project | ~287 ms |
-| Warm rescan, same project | ~52 ms |
+| `cn("px-2 py-1", …, "px-4")` | ~67 ns |
+| `ss()` with 3 groups | ~330 ns |
+| `ss()` with 8 groups | ~720 ns |
+| Cold scan, 2,000-file project | ~220 ms |
+| Warm rescan, same project | ~19 ms |
 
 Measured on the **built** package — `src/` through a transform is a different program —
-on Node 24, Windows, one middling laptop. The absolute numbers will differ on yours; the
-two worth reading are the shapes. Runtime cost is per call and warm, because
-`tailwind-merge` keeps its own cache and a rendering app never pays the cold price twice.
-The scanner's warm rescan is what a dev server does on every keystroke, and it is ~5×
+with `NODE_ENV=production`, on Node 26, Windows, one middling laptop. The absolute numbers
+will differ on yours; the two worth reading are the shapes. Runtime cost is per call and
+warm, because `tailwind-merge` keeps its own cache and a rendering app never pays the cold
+price twice. In development `ss()` takes about twice as long, for its warnings. The
+scanner's warm rescan is what a dev server does on every save, and it is about ten times
 faster than the cold one because the per-file cache is keyed on mtime and size.
 
 ## Troubleshooting
@@ -2716,11 +2755,6 @@ the same way under `@tailwindcss/vite` alone. Tailwind reads that file only when
 stylesheet is rebuilt. `tailess/vite` rebuilds it for every new file its scan reads, so
 with the plugin in the Vite config that class arrives too.
 
-Otherwise, update to the latest patch. An `extensions` list written with leading dots or
-in upper case (`[".tsx"]`, `["TSX"]`) used to gate the watcher against a different
-spelling than the scan itself used, so the first build was correct and nothing after it
-was.
-
 </details>
 
 <details>
@@ -2794,9 +2828,11 @@ pipeline, so your theme values resolve exactly as they do for classes written by
 
 ## Upgrading from 0.8
 
-Two things changed, and **TypeScript catches both** — neither can turn into a style that
-quietly stops appearing. Everything else is untouched: every existing `ss({ … })` call,
-`cn`, and all eight other helpers behave exactly as before.
+0.9 changed two things, and **TypeScript catches both** — neither can turn into a style that
+quietly stops appearing. It left the rest alone: every existing `ss({ … })` call, `cn`, and
+all eight other helpers. What later versions changed is in the
+[changelog](./CHANGELOG.md), and the oldest Tailwind and Node they take are under
+[Requirements](#requirements).
 
 **1. A `clsx` dictionary as a bucket value now goes in an array,** because a bare object
 is a nested map:
