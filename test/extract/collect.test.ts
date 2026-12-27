@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  askedIn,
   clearCache,
   collect,
   defaultExtensions,
@@ -93,12 +94,20 @@ describe("collect", () => {
       "packages/ui/src/g.ts",
       "fixtures/h.tsx",
       "notes.txt",
+      // What Next.js builds into, by a name of the project's own.
+      "www/server/page.js",
+      "www/static/chunk.js",
+      "packages/ui/www/server/page.js",
     ];
     for (const file of files) {
       await mkdir(dirname(join(dir, file)), { recursive: true });
       await writeFile(join(dir, file), `ss({ md: "p-4" })`);
     }
     await writeFile(join(dir, "packages", "ui", "package.json"), "{}");
+    await mkdir(join(dir, "packages", "ui", "www", "static"));
+    for (const output of ["www", "packages/ui/www"]) {
+      await writeFile(join(dir, output, "build-manifest.json"), "{}");
+    }
 
     const extensions = normalizeExtensions();
     const setups: Array<[string[], string[]]> = [
@@ -107,6 +116,8 @@ describe("collect", () => {
       [[dir], ["fixtures", "coverage"]],
       // Straight under a root is where a build writes, so `app/build` is output here.
       [[join(dir, "app"), join(dir, "packages")], []],
+      // Asked for by the project, what Next.js wrote is read like anything else.
+      [[join(dir, "www"), join(dir, "packages")], []],
     ];
     for (const [roots, ignore] of setups) {
       clearCache();
@@ -377,6 +388,98 @@ describe("linked folders and files", () => {
       context.skip();
     }
     expect((await collect({ roots: [join(dir, "src")] })).classes).toEqual(["md:p-4"]);
+  });
+});
+
+describe("what Next.js builds into", () => {
+  const put = async (path: string, text = ""): Promise<void> => {
+    await mkdir(dirname(join(dir, path)), { recursive: true });
+    await writeFile(join(dir, path), text);
+  };
+
+  it("is passed over whatever `distDir` calls it, with the `dev` that Next.js 16 has there", async () => {
+    // Its code was read as the project's own, so every compile was a change to the
+    // stylesheet, and the change was a compile: the dev server never came to rest.
+    for (const output of ["www", "apps/web/www/dev"]) {
+      await put(`${output}/build-manifest.json`, "{}");
+      await put(`${output}/static/chunks/main.js`, `ss({ md: "from-static" })`);
+      await put(`${output}/server/app/page.js`, `ss({ md: "from-server" })`);
+      await put(`${output}/postcss.js`, `ss({ md: "from-the-top" })`);
+    }
+    await put("app/page.tsx", `ss({ md: "p-4" })`);
+    expect((await collect({ roots: [dir] })).classes).toEqual(["md:p-4"]);
+  });
+
+  it("is told by all three of the things in it, since each is an ordinary name", async () => {
+    await put("api/server/a.ts", `ss({ md: "p-1" })`);
+    await put("api/static/b.ts", `ss({ md: "p-2" })`);
+    await put("web/build-manifest.json", "{}");
+    await put("web/server/c.ts", `ss({ md: "p-3" })`);
+    expect((await collect({ roots: [dir] })).classes).toEqual(["md:p-1", "md:p-2", "md:p-3"]);
+  });
+});
+
+describe("the folders to watch for new files", () => {
+  const put = async (...paths: string[]): Promise<void> => {
+    for (const path of paths) {
+      await mkdir(dirname(join(dir, path)), { recursive: true });
+      await writeFile(join(dir, path), "");
+    }
+  };
+  /** By paths in the project, `.` for its own folder. */
+  const folders = async (roots: string[] = ["."], ignore?: string[]): Promise<string[]> => {
+    clearCache();
+    const found = await collect({ roots: roots.map((root) => join(dir, root)), ignore });
+    return found.folders.map((path) => relative(dir, path).split(sep).join("/") || ".");
+  };
+
+  it("are the project's, and not the one that node_modules is in", async () => {
+    await put("package.json", "src/ui/a.tsx", "widgets/b.tsx", "public/logo.svg", "page.tsx");
+    expect(await folders()).toEqual(["."]);
+    for (const other of ["node_modules/x/i.js", ".next/a.js", "dist/a.js", ".cache/a.js"]) {
+      await put(other);
+      expect(await folders()).toEqual(["public", "src", "widgets"]);
+      await rm(join(dir, other.split("/")[0] as string), { recursive: true });
+    }
+    await put("www/build-manifest.json", "www/server/a.js", "www/static/a.js");
+    expect(await folders()).toEqual(["public", "src", "widgets"]);
+  });
+
+  it("go as far down as it takes to leave out what the scan passes over", async () => {
+    await put("node_modules/x/i.js", "src/a.tsx", "src/gen/b.tsx", "src/ui/c.tsx");
+    await put("packages/ui/package.json", "packages/ui/dist/d.js", "packages/ui/src/e.tsx");
+    await put("packages/core/f.ts");
+    expect(await folders()).toEqual(["packages/core", "packages/ui/src", "src"]);
+    expect(await folders(["."], ["gen"])).toEqual(["packages/core", "packages/ui/src", "src/ui"]);
+  });
+
+  it("are the content roots, once each, and one that is still to be made", async () => {
+    await put("node_modules/x/i.js", "src/ui/a.tsx", "widgets/b.tsx");
+    expect(await folders(["src", "later"])).toEqual(["later", "src"]);
+    expect(await folders(["src", "src/ui", "."])).toEqual(["src", "widgets"]);
+  });
+
+  it("are none for a root that is a file", async () => {
+    await put("src/a.tsx");
+    expect(await folders(["src/a.tsx"])).toEqual([]);
+  });
+
+  it("have the one that a link leads to by its own name, which a watcher may not go into", async () => {
+    await put("node_modules/x/i.js", "app/src/a.tsx", "shared/ui/b.tsx", "pkg/lib/c.tsx");
+    await put("pkg/node_modules/x/i.js");
+    await symlink(join(dir, "shared"), join(dir, "app", "src", "shared"), "junction");
+    await symlink(join(dir, "pkg"), join(dir, "app", "src", "pkg"), "junction");
+    expect(await folders(["app"])).toEqual(["app", "app/src/pkg/lib", "app/src/shared"]);
+  });
+});
+
+describe("askedIn", () => {
+  it("tells which paths each file asks for, and of no file that asks for none", async () => {
+    const asks = `import a from "react";\nimport b from "./b";\nimport c from "@/ui/c";`;
+    await writeFile(join(dir, "a.tsx"), asks);
+    await writeFile(join(dir, "b.tsx"), `import "react";`);
+    const scan = await collect({ roots: [dir] });
+    expect(askedIn(scan)).toEqual([[join(dir, "a.tsx"), ["./b", "@/ui/c"]]]);
   });
 });
 

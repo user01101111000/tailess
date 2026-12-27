@@ -187,6 +187,22 @@ describe("the source watch behind emit --watch", () => {
     expect(await hears(join(dir, "src"))).toBe(true);
   });
 
+  it("does not watch what Next.js builds into, whatever the project calls it", async () => {
+    // `next dev` writes there on every compile, and the scan passes over it.
+    await mkdir(join(dir, "www", "server", "app"), { recursive: true });
+    await mkdir(join(dir, "www", "static"));
+    await writeFile(join(dir, "www", "build-manifest.json"), "{}");
+    await mkdir(join(dir, "src"));
+    await start();
+    const compile = (i: number) => writeFile(join(dir, "www", "server", "app", `${i}.js`), "");
+    expect(await ignores(compile)).toBe(true);
+    expect(await hears(join(dir, "src"))).toBe(true);
+    // Unless it is what the project asked for.
+    await watching?.close();
+    await watchRoot(join(dir, "www"));
+    expect(await hears(join(dir, "www", "server", "app"))).toBe(true);
+  });
+
   it("watches a folder made after its parent was read, and before its parent was watched", async () => {
     // In neither the listing nor an event, it was not watched, and no save in it was heard.
     const { watch: real } = await vi.importActual<typeof import("node:fs")>("node:fs");

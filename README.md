@@ -2422,6 +2422,11 @@ language the file is in. The rest of what it exports, which a test holds to
 [map imported from another one](#a-map-in-a-variable) takes `collect`, which reads the two
 together.
 
+For a dev server, `collect` also returns what to watch: `files`, the ones it read, and
+`folders`, where new ones can appear. The project's own folder is not among those once
+`node_modules` or a build's output is in it, since many bundlers watch everything below a
+folder they are given.
+
 The merge note is three calls: `misreadClasses(theme.tokens, theme.utilities)` on what
 `collectTheme` read, `mergeDiagnostics(misread, ownMerge)` with the `ownMerge` that
 `collect` returns, and `explainMisreads(diagnostics, misread)` over the scan's findings, so
@@ -2627,7 +2632,9 @@ By default the whole project is scanned, skipping dependencies, build output (`d
 so `.storybook/preview.tsx` is still found. `dist`, `build`, `out` and `coverage` are
 skipped only where a build writes them — at the top of a scanned directory or beside a
 `package.json` — so a route at `app/build/page.tsx` is read like any other source. Name
-one in `ignore` to skip it everywhere.
+one in `ignore` to skip it everywhere. The folder Next.js builds into is known by what is in
+it, so it is skipped whatever your `distDir` calls it. Output under any other name belongs in
+`ignore`, or a dev server can [rebuild the CSS without end](#troubleshooting).
 
 ### Several stylesheets
 
@@ -2780,6 +2787,29 @@ A plain class, written out with no tailess call, in a new file nothing imports y
 the same way under `@tailwindcss/vite` alone. Tailwind reads that file only when the
 stylesheet is rebuilt. `tailess/vite` rebuilds it for every new file its scan reads, so
 with the plugin in the Vite config that class arrives too.
+
+In Next.js, webpack, Rspack and Parcel, a new file is read once it is saved, whether its
+folder was there before or an import already names the file. One in a new folder at the top
+of the project, which nothing imports yet, waits for the next save of another file. So does
+a plain class there under Tailwind alone.
+
+</details>
+
+<details>
+<summary><strong>The dev server keeps rebuilding the CSS</strong></summary>
+
+Your build writes to a folder that is scanned, so each build is a change that starts the
+next. Name that folder in `ignore`, or give `content` only the folders your source is in:
+
+```js
+// postcss.config.mjs
+export default {
+  plugins: { "tailess/postcss": { ignore: ["www"] }, "@tailwindcss/postcss": {} },
+};
+```
+
+It has to be in `.gitignore` as well, which is what Tailwind's own scan goes by. What
+tailess skips without being told is under [Plugin options](#plugin-options).
 
 </details>
 

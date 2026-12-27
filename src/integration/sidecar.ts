@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { normalizeExtensions } from "../extract/collect.js";
 import { markerProperty } from "../internal/marker.js";
@@ -24,6 +24,8 @@ import { namesFiles, type Stylesheet } from "./reach.js";
 export interface Sidecar {
   /** Absolute path of the generated stylesheet. */
   readonly path: string;
+  /** Whether `file` is that stylesheet, by its real path too once it has been written. */
+  isAt(file: string): boolean;
   /**
    * Write the candidate list if it changed. Returns whether anything was written,
    * which is what callers use to decide if a dev-server update is worth pushing.
@@ -81,6 +83,9 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
  * requiring the CommonJS one still see each other's files.
  */
 const sidecars = shared("tailess.sidecars.1", () => new Set<string>());
+
+/** What each is called, in a directory of its own or not. */
+const fileName = "tailess.css";
 
 /** `path` as one spelling: absolute, and in one case where the file system ignores case. */
 function pathKey(path: string): string {
@@ -207,8 +212,10 @@ export function sidecarScope(
  * when one is needed.
  */
 export function createSidecar(cacheDir: string, scope?: string): Sidecar {
-  const path = join(resolve(cacheDir), "tailess", ...(scope ? [scope] : []), "tailess.css");
+  const path = join(resolve(cacheDir), "tailess", ...(scope ? [scope] : []), fileName);
   sidecars.add(pathKey(path));
+  /** What it is called: as above, and as a resolver has it that follows the links on the way. */
+  const names = new Set([pathKey(path)]);
 
   /**
    * Refreshes are serialized. Both integrations can ask for one from several
@@ -233,16 +240,16 @@ export function createSidecar(cacheDir: string, scope?: string): Sidecar {
     // and it is empty in a fresh instance — which postcss-cli and postcss-loader create
     // for every rebuild. Rewriting identical bytes there bumped the mtime of a file
     // Tailwind reported as a dependency, so the watcher rebuilt, forever.
-    if ((await readFile(path, "utf8").catch(() => undefined)) === css) {
-      return { css, changed: false };
-    }
-
-    await write(css);
-    return { css, changed: true };
+    const changed = (await readFile(path, "utf8").catch(() => undefined)) !== css;
+    if (changed) await write(css);
+    names.add(pathKey(await realpath(path).catch(() => path)));
+    return { css, changed };
   }
 
   return {
     path,
+    // Asked of every file of a build, so the name goes first: it is the cheap half.
+    isAt: (file) => file.endsWith(fileName) && names.has(pathKey(file)),
     refresh(classes, options) {
       const result = queue.then(() => refreshNow(classes, options));
       // The caller owns the error through `result`; the chain itself must stay

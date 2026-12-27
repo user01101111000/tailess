@@ -27,6 +27,7 @@ describe("the segments of a variant", () => {
       classes: [],
       files: [],
       roots: [],
+      folders: [],
       extensions: [],
       diagnostics: [],
       keys: [],
