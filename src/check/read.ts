@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 /** Reading a project's own files, for the modules that judge them. */
 
@@ -22,6 +22,47 @@ export async function readPackage(dir: string): Promise<Record<string, unknown>>
   } catch {
     return {};
   }
+}
+
+/** A relative module a config imports, re-exports or requires. */
+const localModule =
+  /^[ \t]*(?:import|export)\b[^;"'`]*?\bfrom\s*["'](\.\.?\/[^"'\n]*)["']|^[ \t]*import\s*["'](\.\.?\/[^"'\n]*)["']|\brequire\s*\(\s*["'](\.\.?\/[^"'\n]*)["']/gm;
+
+/**
+ * A module that is not code. Listed rather than inferred: `./vite.shared` and
+ * `./vite.base` are code with a dot in the name, and reading `.shared` as an extension
+ * skipped exactly the preset this follows imports to find.
+ */
+export const nonCode =
+  /\.(?:json5?|css|s[ac]ss|less|styl|svg|png|jpe?g|gif|webp|avif|ico|wasm|txt|md|html|ya?ml|toml|node)$/i;
+
+/** The file a relative specifier names, trying what a config's loader would. */
+export async function resolveLocal(from: string, specifier: string): Promise<string | undefined> {
+  const base = join(dirname(from), specifier);
+  // TypeScript's ESM spelling names `./shared.js` for `./shared.ts`.
+  const stem = base.replace(/\.[cm]?js$/, "");
+  const extensions = [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", ".tsx", ".jsx"];
+  const candidates = [
+    base,
+    ...extensions.map((ext) => stem + ext),
+    ...extensions.map((ext) => join(base, `index${ext}`)),
+  ];
+  for (const candidate of candidates) {
+    if ((await stat(candidate).catch(() => undefined))?.isFile()) return candidate;
+  }
+  return undefined;
+}
+
+/** The relative modules `code` imports, but for those that are no code: `./package.json`. */
+export const localModules = (code: string): string[] =>
+  [...code.matchAll(localModule)]
+    .map((match) => match[1] ?? match[2] ?? match[3] ?? "")
+    .filter((specifier) => !nonCode.test(specifier));
+
+/** True when `path` is `root` or inside it. */
+export function inside(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
 /** The folder of the repository `dir` is in, or `undefined` outside one. */

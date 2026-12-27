@@ -54,8 +54,10 @@ src/
                 # foreign.ts tells another library's classes from tailess's, dist.ts
                 # reads what a build wrote, list.ts the file `tailess emit` wrote, and
                 # imports.ts says where CSS ignores an @import of it. watch.ts is
-                # `emit --watch`, setup.ts is `doctor` and `init`, and read.ts and
-                # result.ts serve them all
+                # `emit --watch`, and setup.ts is `doctor` and `init`. cli.ts finds the
+                # stylesheets that Tailwind's CLI alone compiles, from what
+                # buildfiles.ts reads around them, and read.ts and result.ts serve them
+                # all
   vite/         # the Vite plugin
   postcss/      # the PostCSS plugin
   build.ts      # the `tailess/build` entry — the scanner, as a library

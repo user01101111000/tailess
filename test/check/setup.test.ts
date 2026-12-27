@@ -1995,3 +1995,511 @@ describe("a PostCSS config above the app, which its build finds", () => {
     expect((await capture(() => runDoctor(app))).code).toBe(1);
   });
 });
+
+describe("a PostCSS config that the build never reads", () => {
+  // Each of these is a real build with "tailess/postcss" listed, ahead of Tailwind, in a file
+  // that nothing loads. No variant class had a rule, and doctor said "Nothing to do".
+  const wiredConfig = `export default { plugins: { "tailess/postcss": {}, "@tailwindcss/postcss": {} } };\n`;
+  const tailwindOnly = `export default { plugins: { "@tailwindcss/postcss": {} } };\n`;
+  const wiredJson = `{ "plugins": { "tailess/postcss": {}, "@tailwindcss/postcss": {} } }\n`;
+  const tailwindJson = `{ "plugins": { "@tailwindcss/postcss": {} } }\n`;
+  const project = async (files: Record<string, string>) => {
+    for (const [name, text] of Object.entries(files)) {
+      await mkdir(join(dir, name, ".."), { recursive: true });
+      await writeFile(join(dir, name), text);
+    }
+  };
+  /** What doctor says, and answers under --json, which exit the same. */
+  const doctor = async (cwd = dir) => {
+    const { code, output } = await capture(() => runDoctor(cwd));
+    const json = await capture(() => runDoctor(cwd, true));
+    expect(json.code).toBe(code);
+    return { code, output, body: JSON.parse(json.output) as Record<string, unknown> };
+  };
+  beforeEach(async () => {
+    // A repository of its own, so that nothing of this one's is read.
+    await mkdir(join(dir, ".git"));
+  });
+
+  describe("beside Tailwind's CLI", () => {
+    const css = "tailwindcss -i src/app.css -o dist/app.css";
+    const app = {
+      "package.json": `{ "scripts": { "css": "${css}" } }\n`,
+      "src/app.css": `@import "tailwindcss";\n`,
+      "src/page.js": `import { ss } from "tailess";\nss({ md: "p-4" });\n`,
+    };
+    const configs: Array<[name: string, files: Record<string, string>]> = [
+      ["postcss.config.mjs", { "postcss.config.mjs": wiredConfig }],
+      [".postcssrc.json", { ".postcssrc.json": wiredJson }],
+      [
+        "package.json",
+        {
+          "package.json": `{ "scripts": { "css": "${css}" }, "postcss": ${wiredJson} }\n`,
+        },
+      ],
+    ];
+
+    it.each(configs)("fails a project that is wired in %s", async (name, files) => {
+      await project({ ...app, ...files });
+      const { code, output, body } = await doctor();
+      expect(code).toBe(1);
+      expect(output).toContain(
+        'the "css" script compiles src/app.css with Tailwind\'s CLI, which runs no plugin and ' +
+          `reads no PostCSS config: "tailess/postcss" in ${name} never sees it`,
+      );
+      expect(output).toContain("  tailess emit --out src/tailess.css\n");
+      expect(output).toContain('  @import "tailwindcss";\n  @import "./tailess.css";');
+      expect(output).not.toContain("Nothing to do");
+      expect(body).toMatchObject({
+        host: "postcss",
+        file: name,
+        wired: false,
+        compiles: "@tailwindcss/cli",
+        script: "css",
+        stylesheet: "src/app.css",
+      });
+    });
+
+    it("says the same with no config, and does not blame the folder", async () => {
+      await project(app);
+      const { code, output, body } = await doctor();
+      expect(code).toBe(1);
+      expect(output).toContain("reads no PostCSS config, so no variant class on the page has CSS");
+      expect(output).not.toContain("Run this from");
+      expect(body).not.toHaveProperty("host");
+    });
+
+    it("has init write nothing, where it would have added a plugin that never runs", async () => {
+      await project({ ...app, "postcss.config.mjs": tailwindOnly });
+      const init = await capture(() => runInit(dir, true));
+      expect(init.code).toBe(1);
+      expect(init.output).toContain("with Tailwind's CLI, which runs no plugin");
+      expect(await readFile(join(dir, "postcss.config.mjs"), "utf8")).toBe(tailwindOnly);
+      const json = await capture(() => runInit(dir, true, true));
+      expect(JSON.parse(json.output)).toMatchObject({ code: 1, written: false, script: "css" });
+    });
+
+    it("names the call in a Vite config that is given the CLI's CSS", async () => {
+      await project({
+        ...app,
+        "vite.config.ts": `import tailess from "tailess/vite";\nexport default { plugins: [tailess()] };\n`,
+        "src/page.js": `import "../dist/app.css";\n`,
+      });
+      const { code, output } = await doctor();
+      expect(code).toBe(1);
+      expect(output).toContain(": tailess() in vite.config.ts never sees it");
+    });
+
+    it("passes the project once its stylesheet imports the list", async () => {
+      await project({
+        ...app,
+        "postcss.config.mjs": wiredConfig,
+        "src/app.css": `@import "tailwindcss";\n@import "./tailess.css";\n`,
+        "src/tailess.css": `:root{--tailess:1}\n@source inline("md:p-4");\n`,
+      });
+      const { code, output, body } = await doctor();
+      expect(code).toBe(0);
+      // The config is not what makes it work, and is not said to.
+      expect(output).toContain("src/app.css imports src/tailess.css");
+      expect(output).not.toContain("calls the plugin");
+      expect(body).toMatchObject({ wired: false, emitted: { list: "src/tailess.css" } });
+      expect((await capture(() => runInit(dir, true))).code).toBe(0);
+    });
+
+    it("passes one whose page loads the stylesheet too, which has the config read", async () => {
+      await project({
+        ...app,
+        "postcss.config.mjs": wiredConfig,
+        "index.html": `<link rel="stylesheet" href="/src/app.css">\n`,
+      });
+      const { code, output } = await doctor();
+      expect(code).toBe(0);
+      expect(output).toContain("postcss.config.mjs calls the plugin");
+    });
+
+    it("goes by the config where something else compiles one of the stylesheets", async () => {
+      await project({
+        ...app,
+        "postcss.config.mjs": wiredConfig,
+        "src/admin.css": `@import "tailwindcss";\n`,
+      });
+      expect((await doctor()).code).toBe(0);
+    });
+
+    it("spells the command for the folder the script runs in", async () => {
+      const web = join(dir, "apps", "my web");
+      await project({
+        "package.json": `{ "scripts": { "css": "tailwindcss -i 'apps/my web/src/app.css' -o out.css" } }\n`,
+        "apps/my web/package.json": `{ "name": "web" }\n`,
+        "apps/my web/postcss.config.mjs": wiredConfig,
+        "apps/my web/src/app.css": app["src/app.css"],
+      });
+      const { code, output } = await doctor(web);
+      expect(code).toBe(1);
+      expect(output).toContain(
+        '  tailess emit --content "apps/my web" --out "apps/my web/src/tailess.css"\n',
+      );
+    });
+  });
+
+  describe("beside a tool that takes its plugins from elsewhere", () => {
+    const angular = (builder = "@angular/build:application", root = "") =>
+      `${JSON.stringify({ projects: { app: { root, architect: { build: { builder } } } } })}\n`;
+
+    it("fails an Angular app wired in a postcss.config.mjs", async () => {
+      await project({ "angular.json": angular(), "postcss.config.mjs": wiredConfig });
+      const { code, output, body } = await doctor();
+      expect(code).toBe(1);
+      expect(output).toContain("no .postcssrc.json or postcss.config.json, and those are the only");
+      expect(output).toContain(
+        "postcss.config.mjs is never read: Angular takes PostCSS plugins from a " +
+          "postcss.config.json or a .postcssrc.json alone.",
+      );
+      expect(output).toContain("Create .postcssrc.json");
+      expect(body).toMatchObject({ host: "angular", file: "angular.json", wired: false });
+      // Nothing for init to edit, and it left the file nothing reads alone.
+      expect((await capture(() => runInit(dir, true))).code).toBe(2);
+      expect(await readFile(join(dir, "postcss.config.mjs"), "utf8")).toBe(wiredConfig);
+    });
+
+    it("reads the two files Angular does, in its order and then at the workspace's root", async () => {
+      await project({ "angular.json": angular(), ".postcssrc.json": wiredJson });
+      expect((await doctor()).code).toBe(0);
+      await project({ "postcss.config.json": tailwindJson });
+      expect((await doctor()).code).toBe(1);
+
+      const app = join(dir, "projects", "site");
+      await rm(join(dir, "postcss.config.json"));
+      await project({
+        "angular.json": angular(undefined, "projects/site"),
+        "projects/site/postcss.config.mjs": tailwindOnly,
+      });
+      const { code, output } = await doctor(app);
+      expect(code).toBe(0);
+      expect(output).toContain("../../.postcssrc.json, the PostCSS config Angular finds above");
+      // Read, though it lists nothing of either: that is no file to say nothing reads.
+      await project({ ".postcssrc.json": `{ "plugins": { "autoprefixer": {} } }\n` });
+      const bare = await doctor(app);
+      expect(bare.code).toBe(1);
+      expect(bare.output).toContain(" postcss.config.mjs is never read");
+      await rm(join(app, "postcss.config.mjs"));
+      expect((await doctor(app)).output).not.toContain("never read");
+    });
+
+    it("asks about the projects of an Angular workspace at its root", async () => {
+      const build = (builder = "@angular/build:application") => ({
+        architect: { build: { builder } },
+      });
+      const projects = (more: Record<string, unknown> = {}) =>
+        `${JSON.stringify({ projects: { a: { root: "projects/a", ...build() }, "a-e2e": { root: "e2e" }, ...more } })}\n`;
+      await project({ "angular.json": projects(), "postcss.config.mjs": wiredConfig });
+      expect((await doctor()).code).toBe(1);
+      // Asked from the project's own folder, which has no config, it names the one above.
+      await mkdir(join(dir, "projects", "a"), { recursive: true });
+      const { code, output } = await doctor(join(dir, "projects", "a"));
+      expect(code).toBe(1);
+      expect(output).toContain("../../postcss.config.mjs is never read: Angular takes");
+
+      // One that Vite builds reads it, and so may any package beside them.
+      const b = { b: { root: "projects/b", ...build("@analogjs/platform:vite") } };
+      await project({ "angular.json": projects(b) });
+      expect((await doctor()).code).toBe(0);
+      await project({
+        "angular.json": projects(),
+        "package.json": `{ "workspaces": ["apps/*"] }\n`,
+      });
+      expect((await doctor()).code).toBe(0);
+      await rm(join(dir, "package.json"));
+      // Nor is a project asked about by the root's that has one of its own.
+      await project({ "projects/a/.postcssrc.json": wiredJson });
+      expect((await doctor()).code).toBe(0);
+      await rm(join(dir, "projects", "a", ".postcssrc.json"));
+      await project({ ".postcssrc.json": wiredJson });
+      expect((await doctor()).code).toBe(0);
+    });
+
+    it.each([
+      ["@angular-builders/custom-webpack:browser", {}],
+      ["@nx/angular:webpack-browser", { customWebpackConfig: { path: "webpack.config.js" } }],
+      ["@nx/angular:application", { plugins: ["tools/css-plugin.js"] }],
+    ])(
+      "leaves it to the loaders that a project adds to Angular's build: %s",
+      async (builder, options) => {
+        const app = { root: "", architect: { build: { builder, options } } };
+        await project({
+          "angular.json": `${JSON.stringify({ projects: { app } })}\n`,
+          "postcss.config.mjs": wiredConfig,
+        });
+        expect((await doctor()).code).toBe(0);
+        // Angular's own two names count all the same.
+        await rm(join(dir, "postcss.config.mjs"));
+        await project({ "postcss.config.json": wiredJson });
+        expect((await doctor()).code).toBe(0);
+      },
+    );
+
+    it("knows an Nx project that Angular builds, and one of Analog's, which Vite does", async () => {
+      const app = join(dir, "apps", "web");
+      await project({
+        "nx.json": "{}\n",
+        "apps/web/project.json": `{ "targets": { "build": { "executor": "@nx/angular:application" } } }\n`,
+        "apps/web/postcss.config.mjs": wiredConfig,
+      });
+      const nx = await doctor(app);
+      expect(nx.code).toBe(1);
+      expect(nx.body).toMatchObject({ host: "angular", file: "project.json" });
+
+      await project({
+        "angular.json": angular("@analogjs/platform:vite"),
+        "vite.config.ts": "export default { plugins: [] };\n",
+        "postcss.config.mjs": wiredConfig,
+      });
+      expect((await doctor()).code).toBe(0);
+    });
+
+    it("fails a Nuxt app wired in a postcss.config, which Nuxt does not look for", async () => {
+      const nuxt = "export default defineNuxtConfig({});\n";
+      await project({ "nuxt.config.ts": nuxt, "postcss.config.mjs": wiredConfig });
+      const { code, output } = await doctor();
+      expect(code).toBe(1);
+      expect(output).toContain(
+        "postcss.config.mjs is never read: Nuxt takes PostCSS plugins from the `postcss` key",
+      );
+      // Its webpack builder has postcss-loader, which does. So does Vite where it is told of one.
+      for (const option of ['builder: "webpack"', 'vite: { css: { postcss: "./" } }']) {
+        await project({ "nuxt.config.ts": `export default defineNuxtConfig({ ${option} });\n` });
+        expect((await doctor()).code, option).toBe(0);
+      }
+    });
+
+    it("fails a Vite app that lists its plugins in css.postcss", async () => {
+      await project({
+        "vite.config.ts": "export default { css: { postcss: { plugins: [] } } };\n",
+        "postcss.config.mjs": wiredConfig,
+        "package.json": viteScripts,
+      });
+      const { code, output } = await doctor();
+      expect(code).toBe(1);
+      expect(output).toContain(
+        "postcss.config.mjs is never read: `css.postcss` lists Vite's PostCSS plugins itself.",
+      );
+    });
+
+    it("looks where css.postcss says, and does not edit what it finds there", async () => {
+      const config = (at: string) => `export default { css: { postcss: ${at} } };\n`;
+      await project({
+        "vite.config.ts": config('"./config"'),
+        "config/postcss.config.mjs": tailwindOnly,
+        "postcss.config.mjs": wiredConfig,
+        "package.json": viteScripts,
+      });
+      const { code, output } = await doctor();
+      expect(code).toBe(1);
+      expect(output).toContain(
+        "postcss.config.mjs is never read: `css.postcss` has Vite look in another place.",
+      );
+      const init = await capture(() => runInit(dir, true));
+      expect(init.code).toBe(2);
+      expect(await readFile(join(dir, "config", "postcss.config.mjs"), "utf8")).toBe(tailwindOnly);
+
+      await project({
+        "config/postcss.config.mjs": wiredConfig,
+        "postcss.config.mjs": tailwindOnly,
+      });
+      for (const at of ['"./config"', 'path.resolve(__dirname, "config/postcss.config.mjs")']) {
+        await project({ "vite.config.ts": config(at) });
+        expect((await doctor()).code, at).toBe(0);
+      }
+      // A name says nothing of where, so the config beside it is the one to go by.
+      await project({ "vite.config.ts": config("where") });
+      expect((await doctor()).code).toBe(1);
+    });
+
+    it("finds the config Vite does at the root of a workspace, and none above that", async () => {
+      const app = join(dir, "apps", "web");
+      await project({
+        "package.json": `{ "workspaces": ["apps/*"] }\n`,
+        "postcss.config.mjs": wiredConfig,
+        "apps/web/package.json": viteScripts,
+        "apps/web/vite.config.ts": "export default { plugins: [] };\n",
+      });
+      const { code, output } = await doctor(app);
+      expect(code).toBe(0);
+      expect(output).toContain('../../postcss.config.mjs runs "tailess/postcss"');
+      await project({ "package.json": "{}\n" });
+      expect((await doctor(app)).code).toBe(1);
+    });
+
+    it("counts a postcss.config.json for Next.js alone", async () => {
+      await project({ "postcss.config.json": wiredJson });
+      const { code, output } = await doctor();
+      expect(code).toBe(2);
+      expect(output).toContain(
+        "postcss.config.json is never read: only Next.js and Angular look for a file of that name.",
+      );
+      await project({ "next.config.mjs": "export default {};\n" });
+      expect((await doctor()).code).toBe(0);
+    });
+
+    const run = `import postcss from "postcss";\nimport load from "postcss-load-config";\n`;
+    it.each([
+      ["a package", { "package.json": `{ "devDependencies": { "postcss-cli": "^11.0.0" } }\n` }],
+      ["a script", { "package.json": `{ "scripts": { "css": "postcss a.css -o b.css" } }\n` }],
+      ["the code in scripts/", { "scripts/css.mjs": run }],
+      [
+        "the code a script runs",
+        {
+          "package.json": `{ "scripts": { "css": "node css/build.mjs" } }\n`,
+          "css/build.mjs": `import config from "../postcss.config.mjs";\n`,
+        },
+      ],
+      ["a Makefile", { Makefile: "css:\n\tnpx postcss a.css -o b.css\n" }],
+    ] satisfies Array<[string, Record<string, string>]>)(
+      "reads it all the same where %s runs PostCSS by itself",
+      async (_, files) => {
+        await project({ "postcss.config.mjs": wiredConfig, ...files });
+        await project({ "nuxt.config.ts": "export default defineNuxtConfig({});\n" });
+        expect((await doctor()).code).toBe(0);
+        await rm(join(dir, "nuxt.config.ts"));
+        await project({ "angular.json": angular() });
+        expect((await doctor()).code).toBe(0);
+      },
+    );
+
+    it.each([
+      ["a Dockerfile that copies it", { Dockerfile: "COPY package.json postcss.config.mjs ./\n" }],
+      [
+        "a linter that skips it",
+        { "eslint.config.js": `export default ["postcss.config.mjs"];\n` },
+      ],
+      [
+        "a test runner that turns PostCSS off",
+        { "vitest.config.ts": "export default { css: { postcss: { plugins: [] } } };\n" },
+      ],
+      ["a test", { "scripts/css.test.mjs": run }],
+      ["a comment", { "scripts/css.mjs": `// import postcss from "postcss";\n` }],
+      [
+        "an install of it",
+        { Makefile: "setup:\n\tnpm i -D @tailwindcss/postcss postcss cssnano\n" },
+      ],
+    ] satisfies Array<[string, Record<string, string>]>)(
+      "takes no word for that from %s",
+      async (_, files) => {
+        await project({ "angular.json": angular(), "postcss.config.mjs": wiredConfig, ...files });
+        expect((await doctor()).code).toBe(1);
+      },
+    );
+  });
+
+  describe("beside webpack or Rspack", () => {
+    const rule = (...loaders: string[]) =>
+      `module.exports = { module: { rules: [{ test: /\\.css$/, use: ["css-loader", ${loaders.join(", ")}] }] } };\n`;
+    const tailwind = '"@tailwindcss/webpack"';
+    const postcss = '"postcss-loader"';
+    const told = (config: string) =>
+      `{ loader: "postcss-loader", options: { postcssOptions: { config: ${config} } } }`;
+
+    it("fails one that compiles Tailwind in a loader and has no postcss-loader", async () => {
+      await project({ "webpack.config.js": rule(tailwind), "postcss.config.js": wiredConfig });
+      const { code, output, body } = await doctor();
+      expect(code).toBe(1);
+      expect(output).toContain(
+        'webpack.config.js compiles Tailwind with @tailwindcss/webpack and runs no "tailess/postcss"',
+      );
+      expect(output).toContain("postcss.config.js is never read: no postcss-loader runs here.");
+      expect(body).toMatchObject({ host: "webpack", compiles: "@tailwindcss/webpack" });
+      expect((await capture(() => runInit(dir, true))).code).toBe(2);
+      expect(await readFile(join(dir, "postcss.config.js"), "utf8")).toBe(wiredConfig);
+    });
+
+    it.each([
+      [
+        "a package here has it",
+        { "package.json": `{ "dependencies": { "postcss-loader": "8" } }\n` },
+      ],
+      ["one of its packages brings it", { "yarn.lock": "postcss-loader@^8.0.0:\n" }],
+      [
+        "a script runs PostCSS",
+        { "package.json": `{ "scripts": { "css": "postcss src -d out" } }\n` },
+      ],
+      [
+        "a module of the config's isn't here",
+        { "webpack.config.js": `require("./missing");\n${rule(tailwind)}` },
+      ],
+    ] satisfies Array<[string, Record<string, string>]>)(
+      "goes by the postcss.config where %s",
+      async (_, files) => {
+        await project({
+          "webpack.config.js": rule(tailwind),
+          "postcss.config.js": wiredConfig,
+          ...files,
+        });
+        const { code, output } = await doctor();
+        expect(code).toBe(0);
+        expect(output).toContain("check --dist");
+      },
+    );
+
+    it("reads the config postcss-loader is told to, and none where it is told so", async () => {
+      await project({
+        "webpack.config.js": rule(told('path.join(__dirname, "etc/postcss.config.js")')),
+        "etc/postcss.config.js": wiredConfig,
+        "postcss.config.js": tailwindOnly,
+      });
+      const named = await doctor();
+      expect(named.code).toBe(0);
+      expect(named.output).toContain(
+        "etc/postcss.config.js, the PostCSS config webpack.config.js names, lists",
+      );
+      await project({ "etc/postcss.config.js": tailwindOnly, "postcss.config.js": wiredConfig });
+      expect((await doctor()).code).toBe(1);
+
+      await project({ "webpack.config.js": rule(told("false")) });
+      const none = await doctor();
+      expect(none.code).toBe(1);
+      expect(none.output).toContain("and no postcss.config is read, so");
+      expect(none.output).toContain(
+        "postcss.config.js is never read: `postcssOptions.config` is false.",
+      );
+    });
+
+    it("fails a rule that has Tailwind's loader run ahead of postcss-loader", async () => {
+      for (const name of ["webpack.config.js", "rspack.config.mjs"]) {
+        await project({ [name]: rule(postcss, tailwind), "postcss.config.js": wiredConfig });
+        const { code, output, body } = await doctor();
+        expect(code, name).toBe(1);
+        expect(output).toContain(
+          `${name} lists @tailwindcss/webpack after postcss-loader, and loaders run from the last`,
+        );
+        expect(output).toContain('use: [..., "@tailwindcss/webpack", "postcss-loader"]');
+        expect(body).toMatchObject({ host: name.split(".")[0], compiles: "@tailwindcss/webpack" });
+        expect((await capture(() => runInit(dir, true))).code).toBe(1);
+        await rm(join(dir, name));
+      }
+    });
+
+    it("passes the other order, and says no more about it", async () => {
+      await project({
+        "webpack.config.js": rule(tailwind, postcss),
+        "postcss.config.js": `module.exports = { plugins: ["tailess/postcss"] };\n`,
+      });
+      const { code, output } = await doctor();
+      expect(code).toBe(0);
+      expect(output).toBe("[tailess] postcss.config.js calls the plugin. Nothing to do.");
+    });
+
+    it.each([
+      ["a condition puts the list together", rule(`dev ? ${postcss} : ${tailwind}`)],
+      [
+        "they are in rules of their own",
+        `module.exports = { module: { rules: [{ use: [${tailwind}] }, { use: [${postcss}] }] } };\n`,
+      ],
+    ])("leaves the order to the build where %s", async (_, config) => {
+      await project({ "webpack.config.js": config, "postcss.config.js": wiredConfig });
+      const { code, output } = await doctor();
+      expect(code).toBe(0);
+      expect(output).toContain("webpack.config.js also loads @tailwindcss/webpack");
+      expect(output).toContain("check --dist");
+    });
+  });
+});

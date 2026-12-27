@@ -204,7 +204,7 @@ function finder(
 }
 
 /** A file that puts nothing on a page: a test, or a declaration of types. */
-const aside = /\/__(?:tests|mocks)__\/|\.(?:test|spec|cy)\.\w+$|\.d\.\w+$/;
+export const aside = /\/__(?:tests|mocks)__\/|\.(?:test|spec|cy)\.\w+$|\.d\.\w+$/;
 /**
  * A file that names modules for a tool. One that is to be loaded has its extension there, and a
  * folder, as in `alias: { "@": "./src" }`, has none.

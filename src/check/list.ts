@@ -22,7 +22,7 @@ import { readPackage, readText, repositoryOf } from "./read.js";
  */
 
 /** One command of a `package.json` script. */
-interface Command {
+export interface Command {
   /** The name of the script. */
   script: string;
   /** The folder of its `package.json`, which is where it runs. */
@@ -51,21 +51,38 @@ function commandsIn(script: string): string[][] {
   return commands;
 }
 
+/** What a `package.json` holds, and the folder it is in. */
+export interface Manifest {
+  dir: string;
+  manifest: Record<string, unknown>;
+}
+
 /**
- * Every command in the scripts of the `package.json` files in `dir` and above it, as far as
- * its repository goes. One above that is another project's.
+ * The `package.json` in `dir` and in each folder above it, as far as its repository goes. One
+ * above that is another project's.
  */
-async function commandsAbove(dir: string): Promise<Command[]> {
-  const found: Command[] = [];
+export async function manifestsAbove(dir: string): Promise<Manifest[]> {
+  const found: Manifest[] = [];
   const top = await repositoryOf(dir);
   for (let at = resolve(dir); ; at = dirname(at)) {
-    const { scripts } = await readPackage(at);
-    for (const [script, text] of Object.entries(scripts ?? {})) {
-      if (typeof text !== "string") continue;
-      for (const words of commandsIn(text)) found.push({ script, dir: at, words });
-    }
+    found.push({ dir: at, manifest: await readPackage(at) });
     if (at === top || dirname(at) === at) return found;
   }
+}
+
+/** Every command in the scripts of a `package.json`. */
+export function commandsOf({ dir, manifest }: Manifest): Command[] {
+  const found: Command[] = [];
+  for (const [script, text] of Object.entries(manifest.scripts ?? {})) {
+    if (typeof text !== "string") continue;
+    for (const words of commandsIn(text)) found.push({ script, dir, words });
+  }
+  return found;
+}
+
+/** Every command in the scripts of the {@link manifestsAbove}. */
+async function commandsAbove(dir: string): Promise<Command[]> {
+  return (await manifestsAbove(dir)).flatMap(commandsOf);
 }
 
 /** A script that runs `tailess emit`. */
@@ -79,10 +96,10 @@ interface Emit {
 }
 
 /** `tailess`, `tailess@latest`, `./node_modules/.bin/tailess`, `…/tailess/dist/cli.js`. */
-const tailessBinary = /(?:^|[\\/])tailess(?:@[^\\/]+|[\\/]dist[\\/]cli\.js)?$/;
+export const tailessBinary = /(?:^|[\\/])tailess(?:@[^\\/]+|[\\/]dist[\\/]cli\.js)?$/;
 
 /** The `tailess emit` each of `commands` runs, where it runs one. */
-function emitsIn(commands: readonly Command[]): Emit[] {
+export function emitsIn(commands: readonly Command[]): Emit[] {
   const found: Emit[] = [];
   for (const { script, dir, words } of commands) {
     const at = words.findIndex((word, i) => tailessBinary.test(word) && words[i + 1] === "emit");
@@ -114,6 +131,28 @@ function writes({ out, dir }: Emit, file: string): boolean {
 const tailwindBinary =
   /(?:^|[\\/])(?:tailwindcss(?:-(?:linux|macos|windows)-[\w.-]+)?|@tailwindcss[\\/]cli)(?:@[^\\/]+)?$/;
 
+/** The files a command has Tailwind's CLI read and write. */
+export interface CliRun {
+  input: string;
+  output?: string;
+}
+
+/** What `command` has Tailwind's CLI do, or `undefined` where it runs something else. */
+export function cliRun({ dir, words }: Command): CliRun | undefined {
+  const at = words.findIndex((word) => tailwindBinary.test(word));
+  if (at === -1 || words.some((word) => word.startsWith("--cwd"))) return undefined;
+  const given = words.slice(at + 1);
+  const file = (flag: RegExp): string | undefined => {
+    const found = given.findIndex((word) => flag.test(word));
+    const path = found === -1 ? undefined : (given[found]?.split("=")[1] ?? given[found + 1]);
+    return path === undefined ? undefined : resolve(dir, path);
+  };
+  const input = file(/^(?:-i|--input)(?:=|$)/);
+  if (input === undefined) return undefined;
+  const output = file(/^(?:-o|--output)(?:=|$)/);
+  return { input, ...(output === undefined ? {} : { output }) };
+}
+
 /**
  * The one of `commands` that compiles `stylesheet` with Tailwind's CLI, if one does.
  *
@@ -121,15 +160,14 @@ const tailwindBinary =
  * stylesheet holds and what Tailwind finds in the source.
  */
 function cliCommand(commands: readonly Command[], stylesheet: string): Command | undefined {
-  return commands.find(({ dir, words }) => {
-    const at = words.findIndex((word) => tailwindBinary.test(word));
-    if (at === -1 || words.some((word) => word.startsWith("--cwd"))) return false;
-    const given = words.slice(at + 1);
-    const flag = given.findIndex((word) => /^(?:-i|--input)(?:=|$)/.test(word));
-    const input = given[flag]?.split("=")[1] ?? given[flag + 1];
-    return flag !== -1 && input !== undefined && relative(resolve(dir, input), stylesheet) === "";
+  return commands.find((command) => {
+    const input = cliRun(command)?.input;
+    return input !== undefined && relative(input, stylesheet) === "";
   });
 }
+
+/** Names what a command writes, which has nothing to say of how it came to be. */
+const outputFlag = /^(?:-[od]|--(?:out|dist|dest)[\w-]*|--dir)(?=$|=)/i;
 
 /**
  * The folders of the files that `package.json` scripts name, in and above those of
@@ -140,7 +178,8 @@ export async function scriptFolders(stylesheets: readonly string[]): Promise<Set
   const folders = new Set<string>();
   for (const stylesheet of stylesheets) {
     for (const { dir, words } of await commandsAbove(dirname(stylesheet))) {
-      for (const word of words) {
+      for (const [i, word] of words.entries()) {
+        if (outputFlag.test(word) || outputFlag.test(words[i - 1] ?? "")) continue;
         const path = word.slice(word.indexOf("=") + 1);
         if (!/[\\/]/.test(path) || path.includes("node_modules")) continue;
         if (/\.\w+$/.test(path)) folders.add(dirname(resolve(dir, path)));
@@ -161,7 +200,7 @@ interface Imported {
  * package's. Another package's stylesheet brings in that package's list, for that
  * package's classes, and none of this one's.
  */
-async function importedBy(sheet: string): Promise<Imported[]> {
+export async function importedBy(sheet: string): Promise<Imported[]> {
   const found: Imported[] = [];
   const seen = new Set([resolve(sheet)]);
   const own = await packageOf(sheet);
@@ -233,14 +272,13 @@ export async function stylesheetsIn(cwd: string): Promise<string[]> {
 }
 
 /**
- * The list `tailess emit` writes, when a Tailwind entry of the package in `cwd` imports one.
+ * The Tailwind entries of the package in `cwd`, and of no other: at a monorepo root, what one
+ * app does says nothing about the rest, which is what `doctor` there would have answered for.
  *
  * Only an entry counts, as in `check`: a component library's `styles.css` imports its own
- * list for a consumer's entry to import in turn. And only this package's: at a monorepo
- * root, one app on the emit route says nothing about the others, which is the question
- * `doctor` there would have answered for all of them.
+ * list for a consumer's entry to import in turn.
  */
-export async function emittedListIn(cwd: string): Promise<EmittedList | undefined> {
+export async function entriesOf(cwd: string): Promise<string[]> {
   const entries: string[] = [];
   for (const sheet of await stylesheetsIn(cwd)) {
     if (await inNestedPackage(cwd, sheet)) continue;
@@ -250,7 +288,7 @@ export async function emittedListIn(cwd: string): Promise<EmittedList | undefine
       entries.push(sheet);
     }
   }
-  return emittedList(entries);
+  return entries;
 }
 
 /**
@@ -288,9 +326,16 @@ export interface AsWritten {
  * build needs it, and a script that hands the stylesheet to Tailwind's CLI. A list that a
  * script writes again before Tailwind runs shows the opposite. What it holds between two
  * builds says nothing about the next one, and neither does a script that may write it.
+ *
+ * `byCli` has those that the CLI compiles for another's sake, which imports them. They come
+ * last: the one a script names is the one to put a list in.
  */
-export async function asWritten(stylesheets: readonly string[]): Promise<AsWritten[]> {
+export async function asWritten(
+  stylesheets: readonly string[],
+  byCli: ReadonlyMap<string, { script: string; dir: string }>,
+): Promise<AsWritten[]> {
   const found: AsWritten[] = [];
+  const imports: AsWritten[] = [];
   for (const stylesheet of stylesheets) {
     const commands = await commandsAbove(dirname(stylesheet));
     const emits = emitsIn(commands);
@@ -301,26 +346,27 @@ export async function asWritten(stylesheets: readonly string[]): Promise<AsWritt
     );
     if (again) continue;
 
-    const own = await packageOf(stylesheet);
+    const home = await packageOf(stylesheet);
     let list: string | undefined;
     for (const { file, css } of imported) {
       // An empty one has nothing but its name to go by, and the README gives it this one.
       const known = holdsList(css) || emits.some((emit) => writes(emit, file));
       if (!known && basename(file) !== "tailess.css") continue;
-      if ((await packageOf(file)) !== own) continue;
+      if ((await packageOf(file)) !== home) continue;
       list = file;
       break;
     }
-    const cli = cliCommand(commands, stylesheet);
+    const own = cliCommand(commands, stylesheet);
+    const cli = own ?? byCli.get(stylesheet);
     if (list === undefined && cli === undefined) continue;
     const at = list;
     const watched = at && emits.find((emit) => writes(emit, at))?.script;
-    found.push({
+    (list === undefined && own === undefined ? imports : found).push({
       stylesheet,
       ...(list === undefined ? {} : { list }),
       ...(watched === undefined ? {} : { watched }),
       ...(cli === undefined ? {} : { script: cli.script, base: cli.dir }),
     });
   }
-  return found;
+  return [...found, ...imports];
 }

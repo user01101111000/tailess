@@ -144,6 +144,17 @@ describe("a list on disk that lacks a class", () => {
       },
     ],
     [
+      "beside a PostCSS config, which Tailwind's CLI never reads",
+      { ...stale, "postcss.config.mjs": postcss("tailess/postcss", "@tailwindcss/postcss") },
+    ],
+    [
+      "beside a webpack config that no module gives the stylesheet to",
+      {
+        ...stale,
+        "webpack.config.js": `module.exports = { module: { rules: [{ use: [{ loader: "postcss-loader", options: { postcssOptions: { plugins: ["tailess/postcss", "@tailwindcss/postcss"] } } }] }] } };\n`,
+      },
+    ],
+    [
       "that is written in full where the stylesheet keeps Tailwind from looking",
       {
         ...stale,
@@ -192,6 +203,19 @@ describe("a list on disk that lacks a class", () => {
     expect(output).toContain(`The "css" script compiles it with Tailwind's CLI`);
     expect(output).toContain(`\n  ${emit}\n`);
     expect(output).toContain(`@import "./tailess.css";`);
+    expect(code).toBe(1);
+  });
+
+  it("names the stylesheet the script does, and not one it imports", async () => {
+    await project({
+      ...stale,
+      "src/app.css": `@import "./base.css";\n`,
+      "src/base.css": bare,
+      "postcss.config.mjs": postcss("tailess/postcss", "@tailwindcss/postcss"),
+    });
+    const { code, output } = await check({ strict: true });
+    expect(output).toContain("have no rule in what src/app.css compiles to on its own");
+    expect(output).not.toContain("src/base.css");
     expect(code).toBe(1);
   });
 
@@ -393,11 +417,15 @@ describe("a class that is not on the list, and has its CSS all the same", () => 
     ],
     [
       "PostCSS runs tailess/postcss",
-      { "postcss.config.mjs": postcss("tailess/postcss", "@tailwindcss/postcss") },
+      {
+        "package.json": scripts({ css: cli, build: "postcss src/app.css -o dist/app.css" }),
+        "postcss.config.mjs": postcss("tailess/postcss", "@tailwindcss/postcss"),
+      },
     ],
     [
-      "webpack runs it from its own config",
+      "webpack runs it from its own config, for a module that imports the stylesheet",
       {
+        "src/main.js": `import "./app.css";\n`,
         "webpack.config.js": `module.exports = { module: { rules: [{ use: [{ loader: "postcss-loader", options: { postcssOptions: { plugins: ["tailess/postcss", "@tailwindcss/postcss"] } } }] }] } };\n`,
       },
     ],
@@ -446,9 +474,13 @@ describe("a class that is not on the list, and has its CSS all the same", () => 
     const cwd = join(dir, "apps", "web");
     await project({
       ...web,
+      "apps/web/src/main.js": `import "./app.css";\n`,
       "postcss.config.mjs": postcss("tailess/postcss", "@tailwindcss/postcss"),
     });
     expect((await check({ strict: true, cwd })).code).toBe(0);
+    // Tailwind's CLI looks for none, above it or beside it.
+    await rm(join(dir, "apps", "web", "src", "main.js"));
+    expect((await check({ strict: true, cwd })).code).toBe(1);
     // What a Vite config at the root builds is not this app.
     await rm(join(dir, "postcss.config.mjs"));
     await project({ "vite.config.ts": vite("tailess(), tailwindcss()") });
