@@ -2,7 +2,8 @@
 import { type Dirent, type FSWatcher, watch } from "node:fs";
 import { lstat, readdir, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
-import { isScannable } from "../extract/collect.js";
+import { isNextOutput, isScannable } from "../extract/collect.js";
+import { once } from "../internal/once.js";
 
 /**
  * What `tailess emit --watch` keeps an eye on: every directory under the roots that the
@@ -262,11 +263,15 @@ export async function watchSources(
       return false;
     };
 
-    /** Watch the folder at `dir`, a real path, and every one below it the scan could read. */
-    const walk = async (dir: string): Promise<void> => {
+    /**
+     * Watch the folder at `dir`, a real path, and every one below it the scan could read:
+     * whatever is in it when it is a root, at the `top`.
+     */
+    const walk = async (dir: string, top = false): Promise<void> => {
       if (!(await open(dir)) || read.has(dir)) return;
       read.add(dir);
       const entries = await readdir(dir, { withFileTypes: true }).catch((): Dirent[] => []);
+      if (!top && isNextOutput(entries)) return;
       await Promise.all(
         entries.map(async (entry) => {
           if (skipped.has(entry.name)) return;
@@ -301,7 +306,7 @@ export async function watchSources(
       const path = resolve(root);
       const file = await lead(path, path, pass, hear);
       if (file !== undefined) files.add(alike(file));
-      else await walk(await realpath(path).catch(() => path));
+      else await walk(await realpath(path).catch(() => path), true);
     }
     for (const dir of watchers.keys()) if (!wanted.has(dir)) drop(dir);
   }
@@ -397,16 +402,6 @@ async function lead(
     enter(to);
   }
   return undefined;
-}
-
-/** `ask`, asking once for each path: thousands of links can lead into one folder. */
-function once<T>(ask: (path: string) => Promise<T>): (path: string) => Promise<T> {
-  const answers = new Map<string, Promise<T>>();
-  return (path) => {
-    const answer = answers.get(path) ?? ask(path);
-    answers.set(path, answer);
-    return answer;
-  };
 }
 
 /**

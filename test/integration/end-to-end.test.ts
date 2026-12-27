@@ -1,12 +1,22 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { dirname, join, relative, sep } from "node:path";
 import tailwindcss from "@tailwindcss/postcss";
-import postcss from "postcss";
+import postcss, { type Result } from "postcss";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearCache } from "../../src/extract/collect.js";
+import { clearCache, defaultExtensions } from "../../src/extract/collect.js";
 import { configure, on, ss } from "../../src/index.js";
 import { clearReported } from "../../src/integration/report.js";
-import tailess from "../../src/postcss/index.js";
+import { createSidecar } from "../../src/integration/sidecar.js";
+import tailess, { type TailessPostcssOptions } from "../../src/postcss/index.js";
 import tailessVite from "../../src/vite/index.js";
 import { missingRules } from "../helpers/css.js";
 
@@ -131,7 +141,8 @@ beforeEach(async () => {
   clearCache();
   // Inside node_modules so that `@import "tailwindcss"` resolves the same way it
   // would in a real project (and so the dir is already gitignored).
-  dir = await mkdtemp(join(process.cwd(), "node_modules", ".tailess-e2e-"));
+  // By its real path, as Tailwind names the stylesheets in it: `node_modules` can be a link.
+  dir = await realpath(await mkdtemp(join(process.cwd(), "node_modules", ".tailess-e2e-")));
   await writeFile(join(dir, "app.tsx"), source);
   await writeFile(join(dir, "card.tsx"), composedSource);
 });
@@ -274,15 +285,107 @@ describe("PostCSS integration (Next.js and any PostCSS setup)", () => {
     expect(css).not.toContain("@source");
   });
 
-  it("registers every scanned file as a dependency", async () => {
+  /** What the bundler is told to watch, by paths in the project: the files, and the folders. */
+  const watched = async (options: TailessPostcssOptions = {}) => {
+    clearCache();
+    const css = `@import "tailwindcss";\n@import "./theme.css";`;
+    const { messages } = await postcss([
+      tailess({ content: [dir], cacheDir: join(dir, ".cache"), ...options }),
+      tailwindcss({ base: dir, optimize: false }),
+    ]).process(css, { from: join(dir, "app.css") });
+    const own = messages.filter((m) => m.plugin === "tailess");
+    const at = (path: string) => relative(dir, path).split(sep).join("/") || ".";
+    return {
+      files: own.filter((m) => m.type === "dependency").map((m) => at(m.file)),
+      folders: own.filter((m) => m.type === "dir-dependency").map((m) => at(m.dir)),
+      globs: new Set(own.filter((m) => m.type === "dir-dependency").map((m) => m.glob)),
+      /** Everyone's, Tailwind's too. It has a file twice that is a source and a stylesheet. */
+      all: [...new Set(messages.filter((m) => m.type === "dependency").map((m) => at(m.file)))],
+    };
+  };
+
+  it("has the bundler watch every file it read, and the folders for those to come", async () => {
     // These are what make the *bundler* rebuild the stylesheet when a source file
     // changes, which is what re-runs this plugin at all.
-    const result = await postcss([
+    await writeFile(join(dir, "theme.css"), "");
+    const { files, folders, globs } = await watched();
+    expect(files).toContain("app.tsx");
+    expect(folders).toEqual(["."]);
+    expect(globs).toEqual(new Set([`**/*.{${defaultExtensions.join(",")}}`]));
+  });
+
+  it("has it watch no folder that it writes to itself", async () => {
+    // webpack, Rspack and Next.js watch all there is below a folder, whatever the glob says.
+    // Given the project's own, with their cache and output in it, they built it without end.
+    await writeFile(join(dir, "theme.css"), "");
+    const outputs = ["node_modules/.cache/webpack/x.js", "dist/main.js", "packages/ui/dist/i.js"];
+    const nextjs = ["www/build-manifest.json", "www/server/page.js", "www/static/chunk.js"];
+    const sources = ["src/page.tsx", "packages/ui/package.json", "packages/ui/src/Button.tsx"];
+    for (const file of [...outputs, ...nextjs, ...sources]) {
+      await mkdir(dirname(join(dir, file)), { recursive: true });
+      await writeFile(join(dir, file), "");
+    }
+    const { files, folders } = await watched();
+    const written = files.filter((file) => /^(?:node_modules|dist|www)\/|\/dist\//.test(file));
+    expect(files).toEqual(expect.arrayContaining(["packages/ui/src/Button.tsx", "src/page.tsx"]));
+    expect(written).toEqual([]);
+    expect(folders).toEqual(["packages/ui/src", "src"]);
+  });
+
+  it("has it watch the file that an import waits for, by its name", async () => {
+    await writeFile(join(dir, "theme.css"), "");
+    await mkdir(join(dir, "node_modules"));
+    const page = `import { Hero } from "./widgets/Hero";\nimport { Card } from "@cards/Card";\n`;
+    await writeFile(join(dir, "app.tsx"), `${page}${source}`);
+    const { files, folders } = await watched();
+    expect(files).toEqual(expect.arrayContaining(["app.tsx", "widgets/Hero.tsx"]));
+    expect(folders).toEqual(["cards"]);
+    // But not where its classes would not be read.
+    expect((await watched({ ignore: ["widgets"] })).files).not.toContain("widgets/Hero.tsx");
+  });
+
+  it("does not have it watch the list, which it wrote during that very build", async () => {
+    // Tailwind reports each stylesheet it reads. The list was one, so every new class had the
+    // stylesheet built twice, the second time to the same CSS.
+    await writeFile(join(dir, "theme.css"), "");
+    const { all } = await watched();
+    expect(all).toContain("theme.css");
+    expect(all.filter((file) => file.endsWith("tailess.css"))).toEqual([]);
+  });
+
+  it("does not have it watch the list by its real path, when the cache is behind a link", async () => {
+    await writeFile(join(dir, "theme.css"), "");
+    await mkdir(join(dir, "real"));
+    await symlink(join(dir, "real"), join(dir, "linked"), "junction");
+    const { all } = await watched({ cacheDir: join(dir, "linked") });
+    expect(await readdir(join(dir, "real", "tailess"))).toHaveLength(1);
+    expect(all).toContain("theme.css");
+    expect(all.filter((file) => file.endsWith("tailess.css"))).toEqual([]);
+  });
+
+  it("loses no message of a plugin that took hold of them before", async () => {
+    const later = {
+      postcssPlugin: "later",
+      prepare: ({ messages }: Result) => ({
+        OnceExit: () => void messages.push({ type: "later" }),
+      }),
+    };
+    const { messages } = await postcss([
       tailess({ content: [dir], cacheDir: join(dir, ".cache") }),
+      tailwindcss({ base: dir, optimize: false }),
+      later,
     ]).process(`@import "tailwindcss";`, { from: join(dir, "app.css") });
-    const files = result.messages.filter((m) => m.type === "dependency").map((m) => m.file);
-    expect(files).toContain(join(dir, "app.tsx"));
-    expect(result.messages.some((m) => m.type === "dir-dependency")).toBe(true);
+    expect(messages.filter(({ type }) => type === "later")).toHaveLength(1);
+  });
+
+  it("leaves the list of another plugin's watched, which is not written here", async () => {
+    // `tailess/vite` beside this one: its own dev server has the list for a dependency.
+    await writeFile(join(dir, "theme.css"), `@import "./other/tailess/tailess.css";`);
+    await createSidecar(join(dir, "other")).refresh(["md:flex"]);
+    const { all } = await watched();
+    expect(all.filter((file) => file.endsWith("tailess.css"))).toEqual([
+      "other/tailess/tailess.css",
+    ]);
   });
 
   it("imports a sidecar stylesheet holding the candidate list", async () => {

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { listFiles } from "../../src/extract/collect.js";
-import { namedIn } from "../../src/extract/modules.js";
+import { namedIn, pathsAsked } from "../../src/extract/modules.js";
 
 const modules = (code: string, file = "a.tsx"): string[] => namedIn(code, file).modules;
 const document = (code: string, file = "a.tsx"): boolean => namedIn(code, file).document;
@@ -177,6 +177,41 @@ describe("the modules a file names", () => {
   });
 });
 
+describe("the paths a file asks for, read without telling a comment from code", () => {
+  it("are those of its imports, each once", () => {
+    const code = [
+      `import { Hero } from "../widgets/Hero";`,
+      `export * from '@/ui/Table';`,
+      `const lazy = import(/* webpackChunkName: "t" */ /* webpackPrefetch: true */ "./Admin Area/T");`,
+      `const again = require( "../widgets/Hero" );`,
+      `const plain = import(\`./plain\`), built = import(\`./\${name}/page\`);`,
+      `import {\n  A,\n} from\n  "./a";`,
+    ];
+    expect(pathsAsked(code.join("\n"))).toEqual([
+      "../widgets/Hero",
+      "@/ui/Table",
+      "./Admin Area/T",
+      "./plain",
+      "./a",
+    ]);
+  });
+
+  it("are no package's name, no address and nothing without classes", () => {
+    const names = ["react", "node:fs/promises", "https://esm.sh/react", "//cdn.example/x.js"];
+    names.push("raw-loader!./Hero", "virtual:pwa/client", "./a.css", "./logo.svg?url", "./b.json");
+    expect(pathsAsked(names.map((name) => `import "${name}";`).join("\n"))).toEqual([]);
+    expect(pathsAsked(`import "./Hero?as=a:b";`)).toEqual(["./Hero?as=a:b"]);
+  });
+
+  it("are found in a time that grows with the file and no faster", () => {
+    for (const text of [`import${" ".repeat(2e5)}x`, `import("${"a/b".repeat(2e5)}'`]) {
+      const before = performance.now();
+      expect(pathsAsked(text)).toEqual([]);
+      expect(performance.now() - before).toBeLessThan(1000);
+    }
+  });
+});
+
 describe("the modules TypeScript's own parser finds", () => {
   /** What `code` imports, types aside. */
   function imported(code: string, file: string): string[] {
@@ -211,6 +246,13 @@ describe("the modules TypeScript's own parser finds", () => {
       const names = imported(code, path);
       count += names.length;
       expect([path, names.filter((name) => !modules.includes(name))]).toEqual([path, []]);
+      // The quick reader has the paths among them, but for those of files without classes.
+      const asked = pathsAsked(code);
+      const missed = names.filter((name) => /^\.\.?\//.test(name) && !asked.includes(name));
+      expect([path, missed.filter((name) => !/\.(?:css|json|svg|png)$/.test(name))]).toEqual([
+        path,
+        [],
+      ]);
     }
     expect(count).toBeGreaterThan(least);
   });

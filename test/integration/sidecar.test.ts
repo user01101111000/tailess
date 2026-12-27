@@ -1,4 +1,14 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Reach } from "../../src/integration/reach.js";
@@ -89,6 +99,21 @@ describe("sidecar", () => {
   it("puts a scoped sidecar in a directory of its own, under the same file name", () => {
     expect(createSidecar(dir, "abc").path).toBe(join(dir, "tailess", "abc", "tailess.css"));
     expect(createSidecar(dir).path).toBe(join(dir, "tailess", "tailess.css"));
+  });
+
+  it("knows its own file by the path it wrote and by the real one, and no other", async () => {
+    // A resolver that follows links, as Tailwind's does, names the file by its real path.
+    await mkdir(join(dir, "real"));
+    await symlink(join(dir, "real"), join(dir, "link"), "junction");
+    const sidecar = createSidecar(join(dir, "link"), "abc");
+    const real = join(await realpath(dir), "real", "tailess", "abc", "tailess.css");
+    expect(sidecar.isAt(sidecar.path)).toBe(true);
+    await sidecar.refresh(["md:flex"]);
+    expect(sidecar.isAt(sidecar.path)).toBe(true);
+    expect(sidecar.isAt(real)).toBe(true);
+    expect(sidecar.isAt(join(dir, "real", "tailess", "tailess.css"))).toBe(false);
+    expect(sidecar.isAt(join(dir, "app.css"))).toBe(false);
+    if (process.platform === "win32") expect(sidecar.isAt(real.toLowerCase())).toBe(true);
   });
 
   it("never leaves a half-written file when refreshes overlap", async () => {

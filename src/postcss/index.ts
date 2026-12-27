@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { join, resolve } from "node:path";
 import { collect } from "../extract/collect.js";
+import { awaitedBy } from "../integration/awaited.js";
 import { isTailwindEntry, isTailwindSpecifier, resolveWithNode } from "../integration/entry.js";
 import { sourceLiterals } from "../integration/inject.js";
 import { explainMisreads, mergeDiagnostics, misreadClasses } from "../integration/merge.js";
@@ -139,6 +140,7 @@ function inject(root: Root, nodes: Array<Rule | AtRule>): void {
 export interface TailessPostcssPlugin {
   postcssPlugin: string;
   Once(root: Root, helpers: Helpers): Promise<void>;
+  OnceExit(root: Root, helpers: Helpers): void;
 }
 
 /**
@@ -410,8 +412,17 @@ const tailessPostcss = Object.assign(
           extensions: options.extensions,
           provenance: sheet !== undefined && namesFiles(sheet),
         });
-        const { files, roots, extensions, diagnostics, keys, configures, prefixes, ownMerge } =
-          scanned;
+        const {
+          files,
+          roots,
+          folders,
+          extensions,
+          diagnostics,
+          keys,
+          configures,
+          prefixes,
+          ownMerge,
+        } = scanned;
         const { classes, others } = await shareOf(sheet, scanned, {
           roots: [process.cwd(), ...roots],
           ignore: options.ignore,
@@ -477,16 +488,19 @@ const tailessPostcss = Object.assign(
         // Per-file `dependency` messages are what make the *bundler* rebuild this
         // stylesheet when a source file changes, which is what re-runs this plugin.
         // (Tailwind picking up the new list is the sidecar's job.)
-        for (const file of [...files, ...others]) {
+        const awaited = await awaitedBy(scanned, options.ignore);
+        for (const file of [...files, ...others, ...awaited.files]) {
           helpers.result.messages.push({ type: "dependency", plugin: "tailess", file, parent });
         }
 
-        // Directory watching covers files created after this run. Scope the glob
-        // to the extensions actually scanned: `**/*` makes the bundler watch every
-        // file under the root — `node_modules` and build output included — which on
-        // a large project costs far more than the scan it is guarding.
+        // Directory watching covers files created after this run. Not the project's own
+        // folder, whatever the glob: webpack, Rspack and Next.js watch all there is below
+        // a folder they are given and leave the glob aside, so what they write to
+        // `node_modules/.cache`, or to a `distDir` of Next.js, had this run again, which
+        // had them write again. Those that keep to it, Parcel and Angular, read each file
+        // that fits it, and those of `node_modules` are thousands.
         const glob = extensions.length > 0 ? `**/*.{${extensions.join(",")}}` : "**/*";
-        for (const dir of roots) {
+        for (const dir of [...folders, ...awaited.folders]) {
           helpers.result.messages.push({
             type: "dir-dependency",
             plugin: "tailess",
@@ -494,6 +508,21 @@ const tailessPostcss = Object.assign(
             glob,
             parent,
           });
+        }
+      },
+
+      // Tailwind has the bundler watch every stylesheet it reads, and so the list, which this
+      // plugin had written during that very build. So webpack and Rspack built the stylesheet
+      // twice for each new class, the second time to the same CSS. Nothing is missed without
+      // that: the list changes when a source file does, and then the messages above have this
+      // plugin run again, which writes it before Tailwind reads it.
+      OnceExit(_root, { result: { messages } }) {
+        const lists = [...sidecars.values()];
+        // In the same array: another plugin can have it at hand and still add to it.
+        for (let at = messages.length - 1; at >= 0; at -= 1) {
+          const { type, file } = messages[at] ?? {};
+          if (type !== "dependency" || typeof file !== "string") continue;
+          if (lists.some((list) => list.isAt(file))) messages.splice(at, 1);
         }
       },
     };

@@ -45,6 +45,30 @@ const pageStart = /<html[\s>]|<!(?:doctype|DOCTYPE)\s+html/;
 const keepsStylesheets =
   /@hotwired\/turbo\b|\bturbolinks\b|\bpersistAssets\s*:\s*true\b|\bcssCodeSplit\s*:\s*false\b/;
 
+/**
+ * A module named where code asks for one: `from "./Hero"`, `require("./Hero")`, or
+ * `import("./Hero")` with comments for webpack before the name.
+ */
+const asked =
+  /(?:\bfrom|\b(?:import|require)(?:\s*\()?)\s*(?:\/\*[^*]*\*\/\s*)*(["'`])([^"'`\r\n]+)\1/g;
+/** The names among those of what holds no classes that tailess could build. */
+const noSource =
+  /\.(?:css|s[ac]ss|less|styl|json|svg|png|jpe?g|gif|webp|avif|ico|woff2?|txt|wasm)(?:\?.*)?$/i;
+/** And what is no path: `https://…`, `node:fs/promises`, `raw-loader!./Hero`. */
+const noPath = /^(?:\/\/|[^?]*[:*"<>|!{}])/;
+
+/**
+ * The modules `code` asks for by a path, as written there: not `from "react"`, which is none.
+ * For the scan to note of every file it reads: a comment is not told from code, which
+ * {@link namedIn} does, and takes thirty times as long for it.
+ */
+export function pathsAsked(code: string): string[] {
+  const names = new Set(Array.from(code.matchAll(asked), ([, , name = ""]) => name));
+  return [...names].filter(
+    (name) => name.includes("/") && !noSource.test(name) && !noPath.test(name),
+  );
+}
+
 /** `path` up to the folder in which it first has one of `wildcards`. */
 export function fixedPart(path: string, wildcards: RegExp): string {
   const at = path.search(wildcards);

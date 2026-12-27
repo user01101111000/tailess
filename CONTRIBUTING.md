@@ -36,7 +36,8 @@ src/
   utils/        # the runtime helpers — ss, cn, on, has, nth, variants, vars…
   internal/     # what they share, not exported: settings.ts is configure(), verify.ts,
                 # rules.ts and late.ts are the checks a browser runs in development.
-                # Some of it serves the build too, and selector.ts and shared.ts only that
+                # Some of it serves the build too, and selector.ts, shared.ts and once.ts
+                # only that
   extract/      # the scanner: scan.ts tokenises, extract.ts enumerates candidates,
                 # diagnose.ts proves what cannot work, collect.ts walks the files,
                 # recipe.ts says where the class values are in a variants() config,
@@ -49,7 +50,8 @@ src/
                 # file an @import names,
                 # share.ts says which classes each of several stylesheets needs, by
                 # what its Tailwind reads (reach.ts) and what its pages import
-                # (pages.ts), sidecar.ts, options.ts and report.ts serve the plugins
+                # (pages.ts), awaited.ts finds the modules that an import names and that
+                # are not there yet, sidecar.ts, options.ts and report.ts serve the plugins
   check/        # the `tailess` binary: run.ts drives it, verify.ts is the comparison,
                 # foreign.ts tells another library's classes from tailess's, dist.ts
                 # reads what a build wrote, list.ts the file `tailess emit` wrote, and

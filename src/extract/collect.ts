@@ -19,7 +19,7 @@ import {
   runningCode,
 } from "./diagnose.js";
 import { type Counts, classesIn, type IsKey, isOwnKey } from "./extract.js";
-import { type Named, namedIn } from "./modules.js";
+import { type Named, namedIn, pathsAsked } from "./modules.js";
 import { type Source, sourceOf } from "./names.js";
 import { helperNames } from "./scan.js";
 
@@ -99,6 +99,20 @@ export const defaultIgnore = [
 const outputDirs = new Set(["dist", "build", "out", "coverage"]);
 
 /**
+ * What is in the folder Next.js builds into. Its `distDir` can give that folder any name, so
+ * no name tells. Next.js 16 has the development build in a `dev` of its own in there.
+ *
+ * `next dev` writes code to it on every compile. Read as the project's own, that code was a
+ * change to the stylesheet, and so the next compile, for as long as the dev server ran.
+ */
+const nextOutput = ["build-manifest.json", "server", "static"];
+
+/** Whether a folder with these in it is one that Next.js builds into; see {@link nextOutput}. */
+export function isNextOutput(entries: readonly Dirent[]): boolean {
+  return nextOutput.every((name) => entries.some((entry) => entry.name === name));
+}
+
+/**
  * The directory names the scan skips at any depth: {@link defaultIgnore} without the
  * position-sensitive {@link outputDirs}, plus the project's own `ignore`. What the scan
  * starts from, and what `tailess emit --watch` leaves unwatched — the two agreeing is what
@@ -142,6 +156,13 @@ export interface CollectResult {
   files: string[];
   /** Absolute roots that were walked. */
   roots: string[];
+  /**
+   * Where to watch for the files that come after the scan: the folders that hold nothing the
+   * scan passes over, at any depth. A folder is not listed when one above it is. What a link
+   * leads to is, since a watcher may not go through it, and so is a root that is not there
+   * yet. The folder of a project is not: `node_modules` is in it, and what a build writes.
+   */
+  folders: string[];
   /**
    * The extensions that were scanned, normalized (lower-case, no leading dot).
    * Callers use it to describe the same file set to a bundler's watcher.
@@ -225,6 +246,11 @@ interface CacheEntry {
   through?: { names: string; diagnostics: Diagnostic[] };
   /** The modules a name standing where a class map can comes from; see `Source.imports`. */
   imports: string[];
+  /**
+   * The modules it asks for by a path, one a line; see {@link askedIn}. In one string of their
+   * own, since each by itself could keep the whole text of the file in memory.
+   */
+  asked: string;
   /** What it says of the page it is part of, once {@link namesIn} was asked. */
   named?: Named;
   /** The file read together with those modules; see {@link readTogether}. */
@@ -271,7 +297,7 @@ const mtimeTick = 2000;
  * this module, so a module-level map left `clearCache()` from `tailess/build` unable to
  * reach the plugin's. The key names this entry shape.
  */
-const cache = shared("tailess.scan-cache.8", () => new Map<string, CacheEntry>());
+const cache = shared("tailess.scan-cache.9", () => new Map<string, CacheEntry>());
 
 /**
  * Scans already running, keyed by their options. A build with many stylesheets asks
@@ -316,7 +342,19 @@ interface Followed {
   /** The folders they lead to, by their real paths, so that each is walked once. */
   folders: Set<string>;
   files: Set<string>;
+  /** What of {@link CollectResult.folders} is behind them. */
+  watch: string[];
 }
+
+/** What {@link walk} says of a folder. */
+interface Walked {
+  /** Whether nothing in it was passed over. */
+  whole: boolean;
+  /** What of {@link CollectResult.folders} it comes to: itself, when it is whole. */
+  watch: string[];
+}
+
+const passedOver: Walked = { whole: false, watch: [] };
 
 /** Recursively collect scannable files under `root`. */
 async function walk(
@@ -327,7 +365,7 @@ async function walk(
   outputs: ReadonlySet<string>,
   top: boolean,
   links: Followed,
-): Promise<void> {
+): Promise<Walked> {
   let entries: Dirent[];
   try {
     entries = await readdir(root, { withFileTypes: true });
@@ -338,28 +376,33 @@ async function walk(
     // `files` non-empty with no classes in it — which is precisely the condition
     // the "content matched no files" warning tests, and the only thing standing
     // between a mistyped `content` and a silently unstyled build.
-    if (!isScannable(root, extensions)) return;
     const info = await stat(root).catch(() => undefined);
-    if (info?.isFile()) found.push(root);
-    return;
+    if (!info?.isFile()) return { whole: true, watch: [root] };
+    if (isScannable(root, extensions)) found.push(root);
+    return passedOver;
   }
+  if (!top && isNextOutput(entries)) return passedOver;
 
   // Where a build writes its output: the top of a root, or a package's own directory.
   const writesOutput = top || entries.some((e) => e.isFile() && e.name === "package.json");
-  const nested: Array<Promise<void>> = [];
+  const nested: Array<Promise<Walked>> = [];
+  const linked: Array<Promise<void>> = [];
+  let whole = true;
   for (const entry of entries) {
     const full = join(root, entry.name);
-    if (entry.isDirectory()) {
-      if (skips(entry.name, writesOutput, ignore, outputs)) continue;
-      nested.push(walk(full, extensions, ignore, found, outputs, false, links));
+    const folder = entry.isDirectory();
+    if (folder || entry.isSymbolicLink()) {
+      if (skips(entry.name, writesOutput, ignore, outputs)) whole = false;
+      else if (folder) nested.push(walk(full, extensions, ignore, found, outputs, false, links));
+      else linked.push(follow(full, root, extensions, ignore, found, outputs, links));
     } else if (entry.isFile() && isScannable(entry.name, extensions)) {
       found.push(full);
-    } else if (entry.isSymbolicLink()) {
-      if (skips(entry.name, writesOutput, ignore, outputs)) continue;
-      nested.push(follow(full, root, extensions, ignore, found, outputs, links));
     }
   }
-  await Promise.all(nested);
+  await Promise.all(linked);
+  const below = await Promise.all(nested);
+  whole &&= below.every((folder) => folder.whole);
+  return { whole, watch: whole ? [root] : below.flatMap((folder) => folder.watch) };
 }
 
 /**
@@ -410,7 +453,9 @@ export function scanReads(
       const writesOutput =
         depth === 0 || (outputDirs.has(name) && existsSync(join(parent, "package.json")));
       if (skips(name, writesOutput, ignore, outputDirs)) return false;
-      parent = join(parent, name);
+      const folder = join(parent, name);
+      if (nextOutput.every((entry) => existsSync(join(folder, entry)))) return false;
+      parent = folder;
     }
     return true;
   });
@@ -445,7 +490,8 @@ async function follow(
     links.folders.add(target);
     const here = await realpath(parent).catch(() => parent);
     if (here === target || here.startsWith(target + sep)) return;
-    await walk(link, extensions, ignore, reached, outputs, false, links);
+    const { watch } = await walk(link, extensions, ignore, reached, outputs, false, links);
+    links.watch.push(...watch);
   }
   for (const file of reached) {
     found.push(file);
@@ -467,6 +513,7 @@ async function scanFile(file: string): Promise<CacheEntry> {
     diagnostics: [],
     links: { fromTailess: [], passes: [], takes: [] },
     mergeCall: false,
+    asked: "",
     imports: [],
   };
   let mtimeMs = 0;
@@ -507,6 +554,7 @@ async function scanFile(file: string): Promise<CacheEntry> {
     diagnostics: diagnosticsIn(source, file),
     links: linksOf(code, file),
     mergeCall: callsConfigureMerge(code, file),
+    asked: pathsAsked(code).join("\n"),
     // Last: reading the calls is what fills it.
     imports: [...source.imports],
   };
@@ -843,6 +891,7 @@ function leadWith(prefixes: Iterable<string>): (cls: string) => string {
 interface Listing {
   files: string[];
   roots: string[];
+  folders: string[];
   extensions: Set<string>;
   links: Followed;
 }
@@ -856,14 +905,30 @@ async function list(options: CollectOptions): Promise<Listing> {
 
   const roots = [...new Set(options.roots.map((p) => resolve(p)))];
   const walked: string[] = [];
-  const links: Followed = { folders: new Set(), files: new Set() };
-  await Promise.all(
+  const links: Followed = { folders: new Set(), files: new Set(), watch: [] };
+  const found = await Promise.all(
     roots.map((root) => walk(root, extensions, ignore, walked, outputDirs, true, links)),
   );
+  const whole = new Set(found.flatMap(({ watch }) => watch));
+  const folders = [...whole].filter((folder) => !isInside(folder, whole));
   // Overlapping roots — `src` and `src/components`, the whole project and one of its
   // folders — reach the same file twice. Read twice, it counted twice and reported every
   // diagnostic in it twice, which is what `check --json` then handed CI.
-  return { files: [...new Set(walked)].sort(), roots, extensions, links };
+  return {
+    files: [...new Set(walked)].sort(),
+    roots,
+    folders: [...new Set([...folders, ...links.watch])].sort(),
+    extensions,
+    links,
+  };
+}
+
+/** Whether `path` is somewhere below one of `folders`. */
+export function isInside(path: string, folders: ReadonlySet<string>): boolean {
+  for (let dir = dirname(path); ; dir = dirname(dir)) {
+    if (folders.has(dir)) return true;
+    if (dirname(dir) === dir) return false;
+  }
 }
 
 /** The files a scan with these options reads. */
@@ -872,7 +937,7 @@ export async function listFiles(options: CollectOptions): Promise<string[]> {
 }
 
 async function run(options: CollectOptions): Promise<CollectResult> {
-  const { files, roots, extensions, links } = await list(options);
+  const { files, roots, folders, extensions, links } = await list(options);
   const classes = new Set<string>();
   const keys = new Set<string>();
   const diagnostics: FileDiagnostic[] = [];
@@ -945,6 +1010,7 @@ async function run(options: CollectOptions): Promise<CollectResult> {
     classes: [...classes].sort(),
     files,
     roots,
+    folders,
     extensions: [...extensions],
     diagnostics,
     keys: [...keys].sort(),
@@ -962,7 +1028,7 @@ async function run(options: CollectOptions): Promise<CollectResult> {
  * for it once, until it changes, and none is for a project that has one stylesheet.
  */
 export async function namesIn(
-  scan: CollectResult,
+  scan: Pick<CollectResult, "files">,
   more: readonly string[],
 ): Promise<Map<string, Named>> {
   const read = async (file: string, entry: CacheEntry): Promise<[string, Named]> => {
@@ -976,6 +1042,17 @@ export async function namesIn(
       ...more.map(async (file) => read(file, await scanFile(file))),
     ]),
   );
+}
+
+/**
+ * The modules that each file of `scan` asks for by a path, as written there. Perhaps only in a
+ * comment, or in a string that reads like code: see {@link pathsAsked}.
+ */
+export function askedIn(scan: CollectResult): Array<[file: string, paths: string[]]> {
+  return scan.files.flatMap((file) => {
+    const asked = cache.get(file)?.asked;
+    return asked ? [[file, asked.split("\n")]] : [];
+  });
 }
 
 /** Opens what runs of a file of the scan's, with the modules it imports a class map from. */
