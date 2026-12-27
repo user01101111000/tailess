@@ -35,6 +35,8 @@ function attempt(label: string) {
 const noRunner = attempt("0.19.0, macOS never got a runner");
 const testFailed = attempt("0.18.0, a macOS test failed");
 const published = attempt("0.18.0, published");
+const outOfTime = attempt("0.30.1, a macOS job ran out of time");
+const replaced = attempt("a Release run that a newer one replaced while it waited");
 
 const workflow = (file: string) =>
   load(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8")) as Record<
@@ -61,6 +63,14 @@ describe("the runs it was written for", () => {
     expect(rerunDecision(testFailed.run, testFailed.jobs)).toMatchObject({
       rerun: false,
       kind: "failed",
+    });
+  });
+
+  it("leaves the run where a macOS job hung until its time limit to a person", () => {
+    expect(rerunDecision(outOfTime.run, outOfTime.jobs)).toMatchObject({
+      rerun: false,
+      kind: "cut-short",
+      open: [{ name: "ci / verify (macos-26-intel, 22)" }],
     });
   });
 
@@ -98,7 +108,7 @@ describe("what it never re-runs", () => {
     expect(rerunDecision(noRunner.run, jobs)).toMatchObject({ rerun: false, kind: "failed" });
   });
 
-  it("a job cancelled after it started: a timeout, or a runner lost mid-job", () => {
+  it("a job cancelled after it started, in a run that failed for it", () => {
     const started = {
       name: "ci / verify (macos-latest, 22)",
       conclusion: "cancelled",
@@ -130,6 +140,59 @@ describe("what it never re-runs", () => {
     for (const conclusion of ["timed_out", "action_required"]) {
       expect(classify(noRunner.run, [{ name: "x", conclusion, steps: [] }]).kind).toBe("failed");
     }
+  });
+});
+
+describe("a run that ended `cancelled`", () => {
+  // GitHub ends a run so for a job that ran out of time too, and only its notes on the jobs tell
+  // that from a cancel. Nobody has cancelled one here with its jobs under way, so what it notes
+  // then is from public runs, microsoft/vscode's 51770041100 and nodejs/node's 52039141502, with
+  // the names changed.
+  const { run } = outOfTime;
+  const [hung] = classify(run, outOfTime.jobs).open as [Job];
+  const started = { name: "ci / package", conclusion: "cancelled", runner_id: 7, steps: [{}, {}] };
+  const byHand = {
+    ...started,
+    notes: ["The run was canceled by @someone.", "The operation was canceled."],
+  };
+  const byNewer = {
+    ...started,
+    notes: [
+      "Canceling since a higher priority waiting request for Release-refs/heads/main exists",
+      "The operation was canceled.",
+    ],
+  };
+  const waiting = { name: "ci / example", conclusion: "cancelled", runner_id: 0, steps: [] };
+
+  it("ran out of time, whatever else had not begun by then", () => {
+    expect(hung.notes).toEqual(["The job has exceeded the maximum execution time of 20m0s"]);
+    expect(classify(run, [hung]).kind).toBe("cut-short");
+    expect(classify(run, [waiting, hung]).kind).toBe("cut-short");
+  });
+
+  it("failed, when a job did so beside the one that ran out of time", () => {
+    const failed = { ...started, conclusion: "failure" };
+    expect(classify({ conclusion: "failure" }, [hung, failed]).kind).toBe("failed");
+  });
+
+  it.each([
+    ["by hand", [byHand, waiting]],
+    ["by hand, after a job had run out of time", [hung, byHand]],
+    ["by a newer run in its concurrency group", [byNewer]],
+  ])("was cancelled %s", (_, jobs) => {
+    expect(classify(run, jobs).kind).toBe("cancelled");
+  });
+
+  it("was replaced by a newer run while it waited, and never had a job", () => {
+    expect(replaced.jobs).toEqual([]);
+    expect(classify(replaced.run, replaced.jobs)).toEqual({ kind: "cancelled", open: [] });
+  });
+
+  it.each([
+    ["GitHub gave no reason", []],
+    ["the reason could not be read", null],
+  ])("counts as cancelled where %s", (_, notes) => {
+    expect(classify(run, [{ ...hung, notes }]).kind).toBe("cancelled");
   });
 });
 
@@ -212,6 +275,16 @@ describe("a version that is not on npm", () => {
       expect(decision).toMatchObject({ retry: false, alarm: "missing" });
     });
 
+    it("when a job ran out of time, without re-running anything", () => {
+      for (const event of ["workflow_run", "schedule"]) {
+        const { run: candidate, jobs } = outOfTime;
+        expect(publishDecision({ ...state, event, candidate, jobs })).toMatchObject({
+          retry: false,
+          alarm: "cut-short",
+        });
+      }
+    });
+
     it("when its run was cancelled", () => {
       const candidate = { ...noRunner.run, conclusion: "cancelled" };
       expect(publishDecision({ ...state, candidate })).toMatchObject({
@@ -292,6 +365,51 @@ describe("the issue", () => {
     expect(body).not.toContain("once an hour");
   });
 
+  /** The issue on a recorded run, or on one with other jobs. */
+  const bodyOf = (run: Run, jobs: Job[]) => {
+    const { kind, open } = classify(run, jobs);
+    return alarmBody({ ...facts, alarm: kind, run, open });
+  };
+
+  it("names the time limit a job was stopped at, and sends nobody looking for who cancelled it", () => {
+    const body = bodyOf(outOfTime.run, outOfTime.jobs);
+    expect(body).toContain(
+      "| ci / verify (macos-26-intel, 22) | stopped at its time limit of 20m0s |",
+    );
+    expect(body).toContain("Nobody cancelled it: a job ran out of time");
+    expect(body).not.toContain("by hand");
+    expect(body).toContain(`gh run rerun ${outOfTime.run.id} --failed --repo`);
+  });
+
+  it("names the limit beside a failed job too", () => {
+    const failed = testFailed.jobs.filter((job) => job.conclusion === "failure");
+    const body = bodyOf(testFailed.run, [...outOfTime.jobs, ...failed]);
+    expect(body).toContain("stopped at its time limit of 20m0s |");
+    expect(body).toContain("| failure |");
+    expect(body).toContain("A job failed, so the watch leaves this to you");
+  });
+
+  it("says a run was replaced, and runs it again whole, since it has no job for `--failed`", () => {
+    const body = bodyOf(replaced.run, replaced.jobs);
+    expect(body).toContain("by hand or by a newer Release run in its concurrency group");
+    expect(body).toContain(`gh run rerun ${replaced.run.id} --repo user01101111000/tailess\n`);
+    expect(body).not.toContain("| Job |");
+  });
+
+  it("owns up to a reason it could not read, and only then", () => {
+    const unread = "GitHub's notes on its jobs could not be read";
+    const jobs = outOfTime.jobs.map(({ notes, ...job }) => ({
+      ...job,
+      ...(notes && { notes: null }),
+    }));
+    const body = bodyOf(outOfTime.run, jobs);
+    expect(body).toContain("| ci / verify (macos-26-intel, 22) | cancelled after it started |");
+    expect(body).toContain(unread);
+    for (const { run, jobs } of [outOfTime, replaced, testFailed]) {
+      expect(bodyOf(run, jobs)).not.toContain(unread);
+    }
+  });
+
   it("mentions nobody when the owner is an organisation, and links the runs when there is none", () => {
     const body = alarmBody({ ...facts, owner: null, alarm: "missing", run: null, open: [] });
     // `tailess@0.19.0` stays; a mention is an @ that starts a word.
@@ -325,7 +443,7 @@ describe("talking to GitHub", () => {
 
   function serve(routes: Route[]) {
     const requests: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
-    const asked = new Map<Route, number>();
+    const answered = new Map<Route, number>();
     vi.stubGlobal("fetch", async (input: string | URL, init: RequestInit = {}) => {
       const url = String(input);
       const method = init.method ?? "GET";
@@ -336,8 +454,8 @@ describe("talking to GitHub", () => {
           verb === method && (typeof pattern === "string" ? pattern === url : pattern.test(url)),
       );
       if (route === undefined) throw new Error(`nothing answers ${method} ${url}`);
-      const nth = asked.get(route) ?? 0;
-      asked.set(route, nth + 1);
+      const nth = answered.get(route) ?? 0;
+      answered.set(route, nth + 1);
       const [status, answer] = route[2](body, nth);
       return new Response(typeof answer === "string" ? answer : JSON.stringify(answer), { status });
     });
@@ -347,7 +465,8 @@ describe("talking to GitHub", () => {
     });
     const posted = (suffix: string) =>
       requests.filter((request) => request.method === "POST" && request.url.endsWith(suffix));
-    return { lines, posted };
+    const asked = (part: string) => requests.filter((request) => request.url.includes(part));
+    return { lines, posted, asked };
   }
 
   afterEach(() => {
@@ -363,15 +482,19 @@ describe("talking to GitHub", () => {
     (run: Run): Answer =>
     () => [200, { status: "queued", run_attempt: run.run_attempt + 1 }];
 
-  describe("the npm job, with 0.19.0 missing from npm", () => {
-    const { run, jobs } = noRunner;
-    const runUrl = `${api}/actions/runs/${run.id}`;
+  describe("the npm job, with a version missing from npm", () => {
+    const { run } = noRunner;
     const opened: Answer = () => [
       201,
       { number: 120, html_url: `https://github.com/${repo}/issues/120` },
     ];
 
-    function serveNpm(candidate: Run, answers: { rerun?: Answer; run?: Answer; issue?: Answer }) {
+    function serveNpm(
+      candidate: Run,
+      answers: { rerun?: Answer; run?: Answer; issue?: Answer; notes?: Answer },
+      { version = "0.19.0", jobs = noRunner.jobs } = {},
+    ) {
+      const runUrl = `${api}/actions/runs/${candidate.id}`;
       const routes: Route[] = [
         [
           "GET",
@@ -381,13 +504,13 @@ describe("talking to GitHub", () => {
             { default_branch: "main", owner: { type: "User", login: "user01101111000" } },
           ],
         ],
+        ["GET", /\/contents\/package\.json\?ref=/, () => [200, { name: "tailess", version }]],
+        ["GET", /\/issues\?creator=/, () => [200, []]],
         [
           "GET",
-          /\/contents\/package\.json\?ref=/,
-          () => [200, { name: "tailess", version: "0.19.0" }],
+          `https://registry.npmjs.org/tailess/${version}`,
+          () => [404, '"version not found"'],
         ],
-        ["GET", /\/issues\?creator=/, () => [200, []]],
-        ["GET", "https://registry.npmjs.org/tailess/0.19.0", () => [404, '"version not found"']],
         ["GET", "https://registry.npmjs.org/tailess/latest", () => [200, { version: "0.18.0" }]],
         [
           "GET",
@@ -414,13 +537,16 @@ describe("talking to GitHub", () => {
       if (answers.rerun) routes.push(["POST", `${runUrl}/rerun-failed-jobs`, answers.rerun]);
       if (answers.run) routes.push(["GET", runUrl, answers.run]);
       if (answers.issue) routes.push(["POST", `${api}/issues`, answers.issue]);
+      if (answers.notes) routes.push(["GET", /\/check-runs\/\d+\/annotations\?/, answers.notes]);
       return serve(routes);
     }
 
     it("re-runs a Release run stuck on a runner, and raises nothing yet", async () => {
-      const { lines, posted } = serveNpm(run, { rerun: () => [201, {}] });
+      const { lines, posted, asked } = serveNpm(run, { rerun: () => [201, {}] });
       expect(await main(["npm"], env)).toBe(0);
       expect(posted("/rerun-failed-jobs")).toHaveLength(1);
+      // A job that never started has nothing to tell.
+      expect(asked("/annotations")).toEqual([]);
       expect(lines).toContainEqual(
         expect.stringMatching(
           new RegExp(`^::notice title=Re-ran Release run #${run.run_number}::`),
@@ -450,6 +576,47 @@ describe("talking to GitHub", () => {
       expect(lines).toContain(
         `Release run #${run.run_number} has moved on to attempt ${run.run_attempt + 1} (queued).`,
       );
+    });
+
+    describe("after a job was cancelled midway", () => {
+      const [hung] = classify(outOfTime.run, outOfTime.jobs).open as [Job];
+      // As the API lists them: the notes are a request of their own.
+      const jobs = outOfTime.jobs.map(({ notes, ...job }) => job as Job);
+      const from = { version: "0.30.1", jobs };
+
+      it("asks GitHub why, and gives the reason in the log and the issue", async () => {
+        const { lines, posted, asked } = serveNpm(
+          outOfTime.run,
+          { issue: opened, notes: () => [200, hung.notes?.map((message) => ({ message }))] },
+          from,
+        );
+        expect(await main(["npm"], env)).toBe(1);
+        expect(asked("/annotations").map((request) => request.url)).toEqual([
+          `${api}/check-runs/${hung.id}/annotations?per_page=100`,
+        ]);
+        expect(lines).toContain(
+          "Release run #130, attempt 1 ended cancelled: ci / verify (macos-26-intel, 22) (stopped at its time limit of 20m0s).",
+        );
+        expect(posted("/issues")[0]?.body?.body).toContain("stopped at its time limit of 20m0s |");
+        expect(posted("/rerun-failed-jobs")).toEqual([]);
+      });
+
+      it("raises the issue all the same when GitHub does not say, and asks once", async () => {
+        const second = { ...(jobs.find((job) => job.id) as Job), id: 2, name: "ci / package" };
+        const { lines, posted, asked } = serveNpm(
+          outOfTime.run,
+          { issue: opened, notes: refused },
+          { ...from, jobs: [...jobs, second] },
+        );
+        expect(await main(["npm"], env)).toBe(1);
+        expect(asked("/annotations")).toHaveLength(1);
+        expect(lines).toContainEqual(
+          expect.stringMatching(/^Could not read why GitHub cancelled a job: GET .* answered 403/),
+        );
+        const body = posted("/issues")[0]?.body?.body;
+        expect(body).toContain("| ci / package | cancelled after it started |");
+        expect(body).toContain("GitHub's notes on its jobs could not be read");
+      });
     });
 
     it("still opens the issue when GitHub will not take the assignee", async () => {
@@ -593,11 +760,13 @@ describe("the workflow that runs it", () => {
     expect(watch.permissions).toEqual({});
     expect(watch.jobs.rerun.permissions).toEqual({
       actions: "write",
+      checks: "read",
       contents: "read",
       "pull-requests": "read",
     });
     expect(watch.jobs.npm.permissions).toEqual({
       actions: "write",
+      checks: "read",
       contents: "read",
       issues: "write",
     });

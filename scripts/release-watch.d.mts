@@ -1,11 +1,14 @@
 // Types for the pure half of release-watch.mjs, so test/release-watch.test.ts can import it.
 
 export interface Job {
+  id?: number;
   name: string;
   conclusion: string | null;
   runner_id?: number | null;
   runner_name?: string | null;
   steps?: unknown[];
+  /** GitHub's notes on a job cancelled after it started; null when they could not be read. */
+  notes?: string[] | null;
 }
 
 export interface Run {

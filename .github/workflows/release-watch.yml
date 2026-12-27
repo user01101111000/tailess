@@ -47,6 +47,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write # re-run the jobs that never started
+      checks: read # GitHub's note on why it cancelled a job
       contents: read
       pull-requests: read # whether the run's pull request is still open
     outputs:
@@ -87,6 +88,7 @@ jobs:
       group: release-watch-npm
     permissions:
       actions: write # re-run a Release that is stuck on a runner
+      checks: read # GitHub's note on why it cancelled a job
       contents: read
       issues: write # raise it, and close it again
     steps:
