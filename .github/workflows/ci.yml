@@ -575,3 +575,32 @@ jobs:
       - name: The stylesheet follows every save while the dev server runs
         run: npm run smoke
         working-directory: examples/${{ matrix.example }}
+
+      # `doctor` and `check --strict` give a postcss.config no credit where Tailwind's CLI
+      # alone compiles the stylesheet, because the CLI reads none. That is Tailwind's to
+      # change, and from that day on they would fail projects that work. So it is tried here,
+      # on whichever release was just installed, and in a folder outside this repository,
+      # whose own files speak of PostCSS.
+      - name: Tailwind's CLI reads no postcss.config
+        if: matrix.example == 'tailwind-cli'
+        run: |
+          mkdir -p "$RUNNER_TEMP/cli/src" && cd "$RUNNER_TEMP/cli"
+          ln -s "$GITHUB_WORKSPACE/examples/tailwind-cli/node_modules" node_modules
+          cp "$GITHUB_WORKSPACE/examples/tailwind-cli/src/card.styles.js" src/
+          echo '{ "type": "module", "scripts": { "css": "tailwindcss -i src/app.css -o dist/app.css" } }' > package.json
+          echo 'export default { plugins: { "tailess/postcss": {}, "@tailwindcss/postcss": {} } };' > postcss.config.mjs
+          echo '@import "tailwindcss";' > src/app.css
+          npm run css
+          grep -qF '.rounded-lg' dist/app.css
+          if grep -qF '.hover\:shadow-md' dist/app.css; then
+            echo "::error::Tailwind's CLI ran tailess/postcss from a postcss.config"
+            exit 1
+          fi
+          for command in "doctor" "check --content src --strict"; do
+            code=0
+            npx tailess $command || code=$?
+            if [ "$code" != 1 ]; then
+              echo "::error::expected exit 1 from tailess $command, got $code"
+              exit 1
+            fi
+          done

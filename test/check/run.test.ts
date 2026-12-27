@@ -2641,6 +2641,204 @@ describe("the unwired-plugin guess", () => {
     });
   });
 
+  describe("beside a PostCSS config that the build never reads", () => {
+    // Real builds, each with "tailess/postcss" listed right in a file that nothing loads. No
+    // variant class had a rule in any of them, and `check --strict` said every one has CSS.
+    const wired = `export default { plugins: { "tailess/postcss": {}, "@tailwindcss/postcss": {} } };\n`;
+    const tailwind = `export default { plugins: { "@tailwindcss/postcss": {} } };\n`;
+    const css = "tailwindcss -i app.css -o dist/app.css";
+    const rule = (...loaders: string[]) =>
+      `module.exports = { module: { rules: [{ use: [${loaders.join(", ")}] }] } };\n`;
+    const angular = `{ "projects": { "app": { "root": "", "architect": { "build": { "builder": "@angular/build:application" } } } } }\n`;
+    const nuxt = `import tailwindcss from "@tailwindcss/vite";\nexport default defineNuxtConfig({ vite: { plugins: [tailwindcss()] } });\n`;
+    const answer = async (files: Record<string, string>, cwd = dir) => {
+      const all = {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        "app.css": `@import "tailwindcss";\n`,
+        "page.js": `import { ss } from "tailess";\nss({ md: "p-4" });\n`,
+        ...files,
+      };
+      for (const [name, text] of Object.entries(all)) {
+        await mkdir(dirname(join(dir, name)), { recursive: true });
+        await writeFile(join(dir, name), text);
+      }
+      const { code, output } = await check({ strict: true, json: true, cwd });
+      return { code, error: (JSON.parse(output) as { error?: string }).error };
+    };
+
+    it.each([
+      [
+        "Tailwind's CLI compiles the stylesheet",
+        "no-list",
+        { "package.json": `{ "scripts": { "css": "${css}" } }`, "postcss.config.mjs": wired },
+      ],
+      [
+        "Vite takes its plugins from its own config",
+        "plugin-unwired",
+        {
+          "vite.config.ts": `import tailwind from "@tailwindcss/postcss";\nexport default { css: { postcss: { plugins: [tailwind()] } } };\n`,
+          "postcss.config.mjs": wired,
+        },
+      ],
+      [
+        "Vite is told of another",
+        "plugin-unwired",
+        {
+          "vite.config.ts": `export default { css: { postcss: "./etc" } };\n`,
+          "etc/postcss.config.mjs": tailwind,
+          "postcss.config.mjs": wired,
+        },
+      ],
+      [
+        "Nuxt looks for none",
+        "plugin-unwired",
+        { "nuxt.config.ts": nuxt, "postcss.config.mjs": wired },
+      ],
+      [
+        "Angular reads another",
+        "plugin-unwired",
+        {
+          "angular.json": angular,
+          ".postcssrc.json": `{ "plugins": { "@tailwindcss/postcss": {} } }\n`,
+          "postcss.config.mjs": wired,
+        },
+      ],
+      [
+        "Angular reads no file of that name",
+        "plugin-unwired",
+        { "angular.json": angular, "postcss.config.mjs": wired },
+      ],
+      [
+        "Angular reads none, whatever is in it",
+        "plugin-unwired",
+        { "angular.json": angular, "postcss.config.mjs": tailwind },
+      ],
+      [
+        "nothing but Next.js and Angular reads one in JSON",
+        "plugin-unwired",
+        {
+          "webpack.config.js": rule('"postcss-loader"'),
+          "postcss.config.json": `{ "plugins": { "tailess/postcss": {}, "@tailwindcss/postcss": {} } }\n`,
+        },
+      ],
+      [
+        "webpack's config names none",
+        "plugin-unwired",
+        {
+          "webpack.config.js": rule(
+            '{ loader: "postcss-loader", options: { postcssOptions: { config: false, plugins: ["autoprefixer"] } } }',
+          ),
+          "postcss.config.js": wired,
+        },
+      ],
+      [
+        "webpack has no postcss-loader",
+        "plugin-unwired",
+        { "webpack.config.js": rule('"@tailwindcss/webpack"'), "postcss.config.js": wired },
+      ],
+      [
+        "webpack runs Tailwind's loader ahead of postcss-loader",
+        "tailwind-before-postcss",
+        {
+          "webpack.config.js": rule('"postcss-loader"', '"@tailwindcss/webpack"'),
+          "postcss.config.js": wired,
+        },
+      ],
+    ] satisfies Array<[string, string, Record<string, string>]>)(
+      "fails where %s",
+      async (_, error, files) => {
+        expect(await answer(files)).toEqual({ code: 1, error });
+      },
+    );
+
+    it.each([
+      [
+        "a page loads the stylesheet, beside a script that gives it to Tailwind's CLI",
+        {
+          "package.json": `{ "scripts": { "css": "${css}" } }`,
+          "postcss.config.mjs": wired,
+          "page.js": `import "./app.css";\nimport { ss } from "tailess";\nss({ md: "p-4" });\n`,
+        },
+      ],
+      [
+        "Vite is told of that one",
+        {
+          "vite.config.ts": `export default { css: { postcss: "./etc" } };\n`,
+          "etc/postcss.config.mjs": wired,
+          "postcss.config.mjs": tailwind,
+        },
+      ],
+      [
+        "a script of the project's runs PostCSS",
+        {
+          "angular.json": angular,
+          "postcss.config.mjs": wired,
+          "tools/css.mjs": `import postcss from "postcss";\n`,
+        },
+      ],
+      [
+        "Nuxt builds with webpack",
+        {
+          "nuxt.config.ts": `export default defineNuxtConfig({ builder: "webpack" });\n`,
+          "postcss.config.mjs": wired,
+        },
+      ],
+      [
+        "webpack runs postcss-loader ahead of Tailwind's",
+        {
+          "webpack.config.js": rule('"@tailwindcss/webpack"', '"postcss-loader"'),
+          "postcss.config.js": `module.exports = { plugins: ["tailess/postcss"] };\n`,
+        },
+      ],
+      [
+        "webpack's config names that one",
+        {
+          "webpack.config.js": rule(
+            '{ loader: "postcss-loader", options: { postcssOptions: { config: "./etc/postcss.config.js" } } }',
+          ),
+          "etc/postcss.config.js": wired,
+          "postcss.config.js": tailwind,
+        },
+      ],
+    ] satisfies Array<[string, Record<string, string>]>)(
+      "passes where %s, which is read",
+      async (_, files) => {
+        expect(await answer(files)).toEqual({ code: 0, error: undefined });
+      },
+    );
+
+    it("says which file that is, and why", async () => {
+      await answer({ "angular.json": angular, "postcss.config.mjs": wired });
+      const { code, output } = await check({ strict: true });
+      expect(code).toBe(1);
+      expect(output).toContain("no build config here calls the plugin");
+      expect(output).toContain("postcss.config.mjs is never read: Angular takes PostCSS plugins");
+    });
+
+    it("says nothing where there is no config, or no telling what reads it", async () => {
+      // An app with no PostCSS config has no styles at all. And a tool that this does not know
+      // may read a file that none of those it knows do.
+      const json = `{ "plugins": { "tailess/postcss": {}, "@tailwindcss/postcss": {} } }\n`;
+      expect((await answer({ "postcss.config.json": json })).code).toBe(0);
+      await rm(join(dir, "postcss.config.json"));
+      expect((await answer({ "angular.json": angular })).code).toBe(0);
+    });
+
+    it("passes a workspace's Vite app that is wired at its root", async () => {
+      const files = (root: string) => ({
+        "package.json": root,
+        "postcss.config.mjs": wired,
+        "web/package.json": viteScripts,
+        "web/vite.config.ts": "export default { plugins: [] };\n",
+        "web/app.css": `@import "tailwindcss";\n`,
+        "web/page.js": `import { ss } from "tailess";\nss({ md: "p-4" });\n`,
+      });
+      const web = join(dir, "web");
+      expect((await answer(files(`{ "workspaces": ["web"] }\n`), web)).code).toBe(0);
+      expect((await answer(files("{}\n"), web)).code).toBe(1);
+    });
+  });
+
   it("passes an entry that imports the list `tailess emit` writes, which needs no plugin", async () => {
     // The route the README gives a bundler plugin that compiles Tailwind before PostCSS.
     // With a Vite config beside it that calls no tailess(), `--strict` failed it, saying

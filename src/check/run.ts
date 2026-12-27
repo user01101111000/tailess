@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -25,15 +25,18 @@ import { writeAtomically } from "../integration/sidecar.js";
 import { packageOf, stylesheetPath } from "../integration/stylesheet.js";
 import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 import { hasRule } from "../internal/selector.js";
+import { buildFiles, buildFolders, namesPlugin, runsEmit } from "./buildfiles.js";
+import { builtByCli } from "./cli.js";
 import { type Built, readBuilt } from "./dist.js";
 import { buildsAny, type Compiled, ownBroken } from "./foreign.js";
 import { type DroppedList, droppedLists } from "./imports.js";
-import { type AsWritten, asWritten, emittedList, scriptFolders } from "./list.js";
-import { projectOf, readPackage, readText } from "./read.js";
+import { type AsWritten, asWritten, emittedList } from "./list.js";
+import { inside, nonCode, readPackage, readText } from "./read.js";
 import { type Command, commands, jsonResult } from "./result.js";
 import {
   findHost,
-  nonCode,
+  type Idle,
+  idleNote,
   parentPostcss,
   readBundler,
   readWiring,
@@ -543,14 +546,8 @@ async function loadCompiler(cwd: string): Promise<Compile> {
 const localImport =
   /^[ \t]*import\b[^;]*?["'](\.[^"'\n]*)["']|\brequire\(\s*["'](\.[^"'\n]*)["']/gm;
 
-/** True when `dir` is `root` or inside it. */
-function inside(root: string, dir: string): boolean {
-  const rel = relative(root, dir);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
 /**
- * True when nothing in the project's root config mentions tailess.
+ * The build config of the project when nothing in it mentions tailess.
  *
  * The plugin not being wired up is the first failure the troubleshooting section
  * lists, and it is the one that unstyles an entire application — yet the check cannot
@@ -571,9 +568,12 @@ function inside(root: string, dir: string): boolean {
  * wired app. With no build config in the working directory, the nearest one above each
  * `--content` root inside it answers instead, which is where a monorepo keeps them.
  */
-async function pluginLooksUnwired(cwd: string, roots: readonly string[]): Promise<boolean> {
+async function pluginLooksUnwired(
+  cwd: string,
+  roots: readonly string[],
+): Promise<Config | undefined> {
   const own = await configIn(cwd);
-  if (own) return !own.wired;
+  if (own) return own.wired ? undefined : own;
   const found: Config[] = [];
   for (const root of roots) {
     for (let dir = root; inside(cwd, dir) && dir !== cwd; dir = dirname(dir)) {
@@ -584,7 +584,7 @@ async function pluginLooksUnwired(cwd: string, roots: readonly string[]): Promis
     }
   }
   // No config at all means this is not a project root worth guessing about.
-  return found.length > 0 && !found.some(({ wired }) => wired);
+  return found.some(({ wired }) => wired) ? undefined : found[0];
 }
 
 /** The build config of one folder, read for the plugin. */
@@ -593,17 +593,18 @@ interface Config {
   wired: boolean;
   /** The files that were read to say so. */
   files: string[];
+  /** A PostCSS config beside them that the build never reads. */
+  idle?: Idle;
 }
 
 /** What the build config in `dir` says of the plugin, or `undefined` where there is none. */
 async function configIn(dir: string): Promise<Config | undefined> {
   const host = await findHost(dir);
-  const own = host.kind === "postcss" ? host : undefined;
-  const bundler = host.kind === "vite" ? undefined : await readBundler(dir, own);
+  const bundler = host.kind === "vite" ? undefined : await readBundler(dir, host);
   if (bundler) {
-    const { file, state } = bundler;
-    const files = own ? [file, own.file] : [file];
-    return { wired: state === "wired" || state === "unknown", files };
+    const { file, state, ...rest } = bundler;
+    const files = host.kind === "postcss" ? [file, host.file] : [file];
+    return { wired: state === "wired" || state === "unknown", files, ...rest };
   }
   if (host.kind === "unknown") return undefined;
   const { state } = await readWiring(host);
@@ -620,40 +621,8 @@ async function configIn(dir: string): Promise<Config | undefined> {
   }
   const files = [host.file];
   if (host.kind === "vite" && host.postcss) files.push(host.postcss.file);
-  return { wired, files };
+  return { wired, files, ...(host.kind === "vite" && host.idle ? { idle: host.idle } : {}) };
 }
-
-/**
- * What speaks of a command and never runs one. Anything else may be how a project is built:
- * a gulpfile, a workflow, a Makefile, the `.csproj` or `mix.exs` of the server beside it.
- */
-const prose = /\.(?:mdx?|markdown|txt|rst|adoc|html?|css|s[ac]ss|less)$/i;
-
-/**
- * `tailess emit`, with a version or by its path, and as `["tailess", "emit"]` or a list in
- * YAML. Or the module that writes a list from code. Not one that goes on to `--watch`, as in
- * a `Procfile.dev`: that runs beside a dev server.
- */
-const runsEmit =
-  /\btailess(?:@[\w.^~-]+|[\\/]dist[\\/]cli\.js)?(?:[ \t]+|["'`]?(?:\s*,|\s+-)\s*["'`]?)emit\b(?![^\n;&|"'`]*--watch\b)|\btailess\/build\b/;
-
-/** One of the plugins, named by whatever builds with the file. */
-const namesPlugin = /\btailess\/(?:vite|postcss)\b/;
-
-/**
- * Where a repository keeps what its CI and its people run, beside the files at its top. A
- * workflow that calls `./scripts/css.sh` doesn't say what is in it.
- */
-const buildFolders = [
-  ".github/workflows",
-  ".circleci",
-  ".gitlab",
-  "bin",
-  "build",
-  "ci",
-  "scripts",
-  "tools",
-];
 
 /**
  * Whether anything may hand Tailwind the list, or write it again, while `entries` are built.
@@ -668,12 +637,7 @@ async function handedOver(
   roots: readonly string[],
   entries: readonly string[],
 ): Promise<boolean> {
-  const top = await projectOf(cwd);
-  const dirs = await scriptFolders(entries);
-  for (const name of buildFolders) for (const dir of [top, cwd]) dirs.add(join(dir, name));
-  for (const from of [cwd, ...roots, ...entries.map((entry) => dirname(entry))]) {
-    for (let dir = from; inside(top, dir); dir = dirname(dir)) dirs.add(dir);
-  }
+  const dirs = await buildFolders(cwd, roots, entries);
   const above = await parentPostcss(cwd);
   if (above) dirs.add(dirname(above.file));
 
@@ -686,14 +650,9 @@ async function handedOver(
     // Its scripts have been read, and what else it holds may run one: wireit, lint-staged.
     const { scripts, ...manifest } = await readPackage(dir);
     if (runsEmit.test(JSON.stringify(manifest))) return true;
-    for (const name of await readdir(dir).catch(() => [])) {
-      const file = join(dir, name);
+    for await (const { file, text } of buildFiles(dir)) {
       // In a config that has been read, an import nothing calls hands over nothing.
-      if (name === "package.json" || prose.test(name) || config?.files.includes(file)) continue;
-      // A lockfile or a bundle, past this size. And a pipe has no end to read to.
-      const info = await stat(file).catch(() => undefined);
-      if (!info?.isFile() || info.size > 1_000_000) continue;
-      const text = (await readText(file)) ?? "";
+      if (config?.files.includes(file)) continue;
       if (runsEmit.test(text) || (builds && namesPlugin.test(text))) return true;
     }
   }
@@ -943,7 +902,9 @@ type Sheet = CompiledSheet & Compiled & { entry: string; compiler: Compiler };
 
 /**
  * Those of `styled` that have their CSS in this check and will have none in the build, where
- * the stylesheets in `written` are all the build has to go by: see {@link asWritten}.
+ * the stylesheets in `written` are all the build has to go by: see {@link asWritten}. And
+ * those of `written` that this goes for, without the ones another build may hand the list to.
+ * One in `byCli` has no other build.
  *
  * The check offers Tailwind every class itself. So a list `tailess emit` wrote last week, or
  * an empty one, passed for a complete one, and every class added since was reported to have
@@ -953,20 +914,29 @@ async function unlisted(
   options: Options,
   roots: readonly string[],
   written: readonly AsWritten[],
+  byCli: ReadonlyMap<string, unknown>,
   styled: readonly string[],
   sheets: readonly Sheet[],
   files: readonly string[],
-): Promise<string[]> {
+): Promise<{ classes: string[]; alone: readonly AsWritten[] }> {
   const { cwd } = options;
-  const alone = new Set(written.map(({ stylesheet }) => stylesheet));
-  let left = styled.filter(
-    (cls) =>
-      !sheets.some(({ entry, css, baseline = css }) =>
-        hasRule(alone.has(entry) ? baseline : css, cls),
-      ),
-  );
-  if (left.length === 0 || (await handedOver(cwd, roots, [...alone]))) return [];
-  for (const { stylesheet, base } of written) {
+  const without = (alone: readonly AsWritten[]): string[] => {
+    const own = new Set(alone.map(({ stylesheet }) => stylesheet));
+    return styled.filter(
+      (cls) =>
+        !sheets.some(({ entry, css, baseline = css }) =>
+          hasRule(own.has(entry) ? baseline : css, cls),
+        ),
+    );
+  };
+  let alone = written;
+  let left = without(alone);
+  const others = written.flatMap(({ stylesheet }) => (byCli.has(stylesheet) ? [] : [stylesheet]));
+  if (left.length > 0 && others.length > 0 && (await handedOver(cwd, roots, others))) {
+    alone = written.filter(({ stylesheet }) => byCli.has(stylesheet));
+    left = without(alone);
+  }
+  for (const { stylesheet, base } of alone) {
     const sheet = sheets.find(({ entry }) => entry === stylesheet);
     if (sheet === undefined || left.length === 0) continue;
     // Where the build runs, which is the folder Tailwind looks for classes in.
@@ -975,7 +945,7 @@ async function unlisted(
     const out = await writtenOut(left, sheet.compiler, root, files, cwd);
     left = left.filter((cls) => !out.has(cls));
   }
-  return left;
+  return { classes: left, alone };
 }
 
 /** The one of `written` to name for a class in `file`: a monorepo's apps have one each. */
@@ -1136,15 +1106,22 @@ async function runCheck(options: Options): Promise<number> {
   // holds is another question, asked once the stylesheets have compiled.
   const emitted = built === undefined && (await emittedList(entries)) !== undefined;
 
+  // Tailwind's CLI runs no plugin, so where it alone compiles the stylesheets no config here
+  // says anything of the build, wired or not. The list each imports is what it has.
+  const byCli = built ? new Map() : await builtByCli(entries, options.cwd, roots);
+  const read = built === undefined && !emitted && entries.some((entry) => !byCli.has(entry));
+
   // What the build wrote answers this for certain, either way: a guess from the config
   // would only fail a build whose output already proves the plugin ran.
-  const unwired = built === undefined && !emitted && (await pluginLooksUnwired(options.cwd, roots));
+  const unwired = read ? await pluginLooksUnwired(options.cwd, roots) : undefined;
   if (unwired) {
+    const where = (file: string): string => posix(relative(options.cwd, file) || file);
     complain(
       "[tailess] no build config here calls the plugin, so it may not be running at " +
         "all — in which case every variant class on the page is unstyled and " +
         "this check cannot see it: it scans your source itself rather than reading what " +
-        'your build produced. Add tailess() to vite.config, or "tailess/postcss" to ' +
+        `your build produced.${idleNote(unwired.idle, where)} ` +
+        'Add tailess() to vite.config, or "tailess/postcss" to ' +
         'postcss.config before "@tailwindcss/postcss". `npx tailess doctor` says which.',
     );
     if (options.strict) {
@@ -1161,8 +1138,7 @@ async function runCheck(options: Options): Promise<number> {
 
   // Positive evidence, unlike the guess above. What the build wrote, when given, settles
   // this as well, and has been read instead.
-  const first =
-    built === undefined && !emitted ? await tailwindFirstNear(options.cwd, roots) : undefined;
+  const first = read ? await tailwindFirstNear(options.cwd, roots) : undefined;
   if (first) {
     const config = posix(relative(options.cwd, first.file) || first.file);
     complain(
@@ -1263,20 +1239,18 @@ async function runCheck(options: Options): Promise<number> {
   const running = await builtBy(scanned, new Set(unwritten), () => true);
   const missing = unwritten.filter((cls) => running.has(cls));
   // And with no build to read, every one the build has to find in a file that lacks it.
-  const written = built || unwired || first ? [] : await asWritten(entries);
-  const lacking = written.length
-    ? await unlisted(options, roots, written, styled, sheets, files)
-    : [];
+  const written = built || unwired || first ? [] : await asWritten(entries, byCli);
+  const lacking = await unlisted(options, roots, written, byCli, styled, sheets, files);
   const late = await guarded(() =>
     ownBroken(
-      lacking.map((candidate) => ({ candidate })),
+      lacking.classes.map((candidate) => ({ candidate })),
       scanned,
       prefixes,
       sheets,
     ),
   );
   const [stale] = late.broken;
-  const at = stale && nearest(written, late.sources.get(stale.candidate)?.[0] ?? "");
+  const at = stale && nearest(lacking.alone, late.sources.get(stale.candidate)?.[0] ?? "");
   // Neither those nor what another library's call only seemed to build have been checked.
   const checked =
     asked.length - (unstyled.length - broken.length) - (unwritten.length - missing.length);

@@ -236,6 +236,24 @@ with a note about [what that misses](#vite). That takes a `vite.config` that a
 `package.json` script runs, or that calls `tailess()`: one kept only for Vitest — beside a
 Next.js app, which reads nothing but its `postcss.config` — is left alone.
 
+A PostCSS config counts only where your build reads it:
+
+- **Tailwind's own CLI** reads none. Where a `package.json` script gives it your entry and no
+  page, module or config names that file, both fail, and print the
+  [`tailess emit`](#tailess-emit--the-stylesheet-as-a-file) command the script needs.
+- **Angular** reads a `postcss.config.json` or a `.postcssrc.json`, and no other kind, unless
+  its build has a `customWebpackConfig` or plugins of your own. It and Next.js are the only
+  ones to read a `postcss.config.json`.
+- **Nuxt** takes the plugins of its own `postcss` key and, on Vite, looks for no file unless
+  `vite.css.postcss` names one.
+- **webpack and Rspack** read one through `postcss-loader`: the one that
+  `postcssOptions.config` names, if it does. With `@tailwindcss/webpack` alone nothing does.
+- **Vite** looks where `css.postcss` says, or else from the project up to the root of its
+  workspace.
+
+Where the project runs PostCSS by itself as well, with `postcss-cli` or in a script's code, the
+config in its folder counts whatever the bundler reads.
+
 `init` edits `vite.config` and `postcss.config` files. For a framework's config, or a JSON
 or YAML one, it writes nothing and exits 2, and `doctor` prints the line to add. Where the
 Vite config is one it cannot edit and Tailwind comes from a `postcss.config`,
@@ -248,12 +266,14 @@ With no Vite or PostCSS config, `doctor` reads a `webpack.config`, `rspack.confi
 it there — a monorepo's root — and its plugins run first. So do those of a `postcss.config`
 beside it: with no Tailwind among them, the bundler's own list is the one that is asked. A
 `next.config` with no `postcss.config` here or above fails, since that is the only place
-Next.js reads PostCSS plugins from. `init` reads those configs and edits none of them;
-`doctor` prints the line.
+Next.js reads PostCSS plugins from, and so does an `angular.json` with neither of Angular's
+two files. `init` reads those configs and edits none of them; `doctor` prints the line.
 
 An `rsbuild.config` that calls `pluginTailwindcss()` fails both, whatever its
 `postcss.config` says, or with none at all: that plugin compiles Tailwind before PostCSS
-runs. `init` leaves it to you to remove — see [Other PostCSS setups](#other-postcss-setups).
+runs. So does a webpack or Rspack `use` that lists `@tailwindcss/webpack` after
+`postcss-loader`, since loaders run from the last to the first. `init` leaves either to you
+— see [Other PostCSS setups](#other-postcss-setups).
 
 A project whose Tailwind entry `@import`s the list
 [`tailess emit`](#tailess-emit--the-stylesheet-as-a-file) writes passes `doctor`, whatever
@@ -358,6 +378,9 @@ module.exports = {
 };
 ```
 
+Tailwind's own CLI runs no PostCSS plugin, and takes
+[the list as a file](#tailess-emit--the-stylesheet-as-a-file) instead.
+
 **Angular and Parcel** take the two entries as JSON, in the file Tailwind's own guide has
 you create: `.postcssrc.json` for Angular, `.postcssrc` for Parcel.
 
@@ -370,7 +393,8 @@ you create: `.postcssrc.json` for Angular, `.postcssrc` for Parcel.
 }
 ```
 
-Angular reads no other kind, so with a `postcss.config.mjs` there neither plugin runs.
+Angular reads no other kind, so with a `postcss.config.mjs` there neither plugin runs, and
+`doctor` says so.
 Parcel does read one, and warns that it cannot cache the result. A call in an Angular
 template is scanned like any other, in the component or in its `.html` file. CI builds
 neither of the two: both were tried by hand, on Angular 22 and Parcel 2.16, in a build and
@@ -390,8 +414,8 @@ under the dev server.
 > Rsbuild's `postcss-loader` runs: `tailess/postcss` is handed finished CSS, and no
 > variant class has a rule. Rsbuild reads `postcss.config.*` on its own, so with the
 > plugin gone `@tailwindcss/postcss` there compiles Tailwind after tailess. A webpack or
-> Rspack config whose `@tailwindcss/webpack` loader runs before `postcss-loader` is the
-> same trap. To keep such a plugin, `@import` the stylesheet
+> Rspack config whose `@tailwindcss/webpack` loader runs before `postcss-loader`, or with
+> none, is the same trap. To keep such a plugin, `@import` the stylesheet
 > [`tailess emit`](#tailess-emit--the-stylesheet-as-a-file) writes instead. The build
 > says "Tailwind compiled this stylesheet before PostCSS ran" when it happens, and
 > `npx tailess check --dist` finds it in what the build wrote.
@@ -2241,9 +2265,10 @@ SvelteKit, whichever adapter it uses. In `.next` it leaves out `.next/dev`, whic
 `--strict` turns the wiring warning — and the [build-time checks](#build-time-checks) —
 into exit `1`, which is what fails a project when there is no build to read. The warning
 goes by the configs `doctor` reads, so a `webpack.config` or `rspack.config` that hands
-postcss-loader `@tailwindcss/postcss` without `tailess/postcss` ahead of it fails as well.
-`--strict` also fails on a config that calls Rsbuild's `pluginTailwindcss()`, which compiles
-Tailwind before PostCSS ([why](#other-postcss-setups)).
+postcss-loader `@tailwindcss/postcss` without `tailess/postcss` ahead of it fails as well,
+and one that lists it where [your build never reads it](#setup) counts for nothing.
+`--strict` also fails on a config that calls Rsbuild's `pluginTailwindcss()`, or has another
+loader compile Tailwind before PostCSS ([why](#other-postcss-setups)).
 
 A build that runs no plugin has only [the list on disk](#tailess-emit--the-stylesheet-as-a-file)
 to go by, and the check reads that too. It names every class your build would have no rule
@@ -2253,7 +2278,8 @@ It says nothing where the class may get its rule after all:
 
 - A script, a workflow or another build file runs `tailess emit`, which writes the list
   again before the build. One with `--watch` doesn't count: it writes beside a dev server.
-- A config wires the plugin in, or imports a module that may.
+- A config wires the plugin in, or imports a module that may. Beside an entry that Tailwind's
+  CLI alone compiles it doesn't count, since the CLI reads none.
 - Tailwind finds the class written in full in one of your files.
 
 With `--dist`, what the build wrote answers all of this instead. This repository's CI runs
@@ -2421,10 +2447,10 @@ stdout when given no `--out`. Two things need it.
 
 **A host with no PostCSS chain.** The plugins cover Vite and anything with a
 `postcss.config`. Tailwind's own CLI, Rspack's native CSS pipeline, Bun's bundler and the
-standalone binary compile Tailwind without ever running one — so run `emit` in the same
-script that builds your CSS. With the `@import` in your entry, `doctor` and
-`check --strict` pass the project without a plugin. A list that no script writes again goes
-out of date with the next class you add, and `check --strict` then
+standalone binary compile Tailwind without ever running one, whatever a `postcss.config`
+beside them says — so run `emit` in the same script that builds your CSS. With the `@import`
+in your entry, `doctor` and `check --strict` pass the project without a plugin. A list that no
+script writes again goes out of date with the next class you add, and `check --strict` then
 [fails on that class](#checking-your-build):
 
 ```json
