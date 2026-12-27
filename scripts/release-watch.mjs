@@ -48,30 +48,52 @@ export function neverStarted(job) {
 }
 
 /**
+ * GitHub's note on a job it stopped at its `timeout-minutes`, and on one that a person or a
+ * newer run in the concurrency group called off. All of them end `cancelled`, and so do their
+ * runs, so nothing but the note tells which it was.
+ */
+const OVER_TIME = /\bexceeded the maximum execution time of ([\w ]+)/;
+const CALLED_OFF = /\bThe run was canceled by\b|\bhigher priority waiting request\b/;
+
+/** What a pattern finds in GitHub's notes on a job, or null. */
+function noted(job, pattern) {
+  for (const note of job.notes ?? []) {
+    const found = pattern.exec(note);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/**
  * What one attempt of a run comes to.
  *
  * - `passed`: the run succeeded.
  * - `no-runner`: every job that did not pass was one GitHub never started, and the run failed
  *   for it. Nothing was verified, so running it again verifies something for the first time.
  *   It is the only kind the watch ever re-runs.
- * - `failed`: a job failed or timed out. Re-running that until it passes is how a flaky or
- *   broken check publishes, so it goes to a person.
- * - `cut-short`: a job was cancelled after it started. That is a timeout or a runner lost
- *   mid-job, and a hang can be a real failure, so it goes to a person too.
+ * - `failed`: a job failed. Re-running that until it passes is how a flaky or broken check
+ *   publishes, so it goes to a person.
+ * - `cut-short`: a job was cancelled after it started, and nobody called the run off. A hang
+ *   that ran into the time limit can be a real failure, so it goes to a person too.
  * - `cancelled`: the run itself was cancelled, by hand or by a newer run in its concurrency
- *   group. GitHub concludes that run `cancelled`, not `failure`.
+ *   group. One replaced while it still waited there has no job at all.
  * - `broken`: it did not succeed, yet no job did anything else: a workflow file GitHub could
  *   not start.
  *
  * @param {{ conclusion: string | null }} run the run, or one attempt of it
- * @param {Array<{ conclusion: string | null, steps?: unknown[], runner_id?: number | null }>} jobs
- *   that attempt's jobs
+ * @param {Array<{ conclusion: string | null, steps?: unknown[], runner_id?: number | null, notes?: string[] | null }>} jobs
+ *   that attempt's jobs, with GitHub's notes on those cancelled after they started
  */
 export function classify(run, jobs) {
   const open = jobs.filter((job) => !SETTLED.has(job.conclusion ?? ""));
   if (run.conclusion === "success") return { kind: "passed", open: [] };
-  if (open.length === 0) return { kind: "broken", open };
+  if (open.length === 0) {
+    return { kind: run.conclusion === "cancelled" ? "cancelled" : "broken", open };
+  }
   if (open.some((job) => job.conclusion !== "cancelled")) return { kind: "failed", open };
+  if (open.some((job) => noted(job, OVER_TIME)) && !open.some((job) => noted(job, CALLED_OFF))) {
+    return { kind: "cut-short", open };
+  }
   if (run.conclusion !== "failure") return { kind: "cancelled", open };
   if (open.every(neverStarted)) return { kind: "no-runner", open };
   return { kind: "cut-short", open };
@@ -80,9 +102,16 @@ export function classify(run, jobs) {
 /** One job's outcome, in the words the issue and the log use. */
 export function describeJob(job) {
   if (neverStarted(job)) return "never got a runner";
+  const limit = noted(job, OVER_TIME);
+  if (limit !== null) return `stopped at its time limit of ${limit[1].trim()}`;
   if (job.conclusion === "cancelled") return "cancelled after it started";
   if (job.conclusion === "timed_out") return "timed out";
   return job.conclusion ?? "unfinished";
+}
+
+/** The jobs that did not pass, each with its outcome. */
+function describeJobs(open) {
+  return open.map((job) => `${job.name} (${describeJob(job)})`).join(", ");
 }
 
 /**
@@ -196,7 +225,7 @@ const WHY = {
   failed:
     "A job failed, so the watch leaves this to you: re-running a failure until it passes is how a flaky or broken check would publish.",
   "cut-short":
-    "A job was cancelled after it started: it ran out of time, or lost its runner mid-job. A hang can be a real failure, so the watch does not re-run it.",
+    "Nobody cancelled it: a job ran out of time, or lost its runner midway, and GitHub stopped it. A hang can be a real failure, so the watch does not re-run it.",
   cancelled:
     "The run was cancelled, by hand or by a newer Release run in its concurrency group, and the watch does not undo a cancel.",
   broken:
@@ -215,7 +244,7 @@ const WHY = {
  *   name: string, version: string, latest: string | null, branch: string, repo: string,
  *   owner: string | null, alarm: string, refused: string | null,
  *   run: { id: number, run_number: number, run_attempt: number, head_sha: string, conclusion: string | null, html_url: string } | null,
- *   open: Array<{ name: string, conclusion: string | null }>,
+ *   open: Array<{ name: string, conclusion: string | null, notes?: string[] | null }>,
  * }} facts
  */
 export function alarmBody({
@@ -262,15 +291,21 @@ export function alarmBody({
       );
     } else {
       lines.push(WHY[alarm] ?? `It ended \`${run.conclusion}\`.`);
+      if (alarm === "cancelled" && open.some((job) => job.notes === null)) {
+        lines.push(
+          "",
+          "GitHub's notes on its jobs could not be read, though, and a job that runs out of time ends the same way.",
+        );
+      }
     }
-    // A run that passed has no failed job for `--failed` to pick, so it goes again whole.
-    const passed = run.conclusion === "success";
+    // One that passed, or never had a job, has none for `--failed` to pick, so it goes again whole.
+    const whole = open.length === 0;
     lines.push(
       "",
-      passed ? "Once you know why, run it again:" : "Once you know why, re-run what did not pass:",
+      whole ? "Once you know why, run it again:" : "Once you know why, re-run what did not pass:",
       "",
       "```sh",
-      `gh run rerun ${run.id}${passed ? "" : " --failed"} --repo ${repo}`,
+      `gh run rerun ${run.id}${whole ? "" : " --failed"} --repo ${repo}`,
       "```",
       "",
       `A re-run checks out that run's own commit, so it publishes ${version} even after \`${branch}\` has moved on.`,
@@ -359,8 +394,24 @@ function connect(env, dryRun) {
           `/repos/${repo}/actions/runs/${id}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
         );
         jobs.push(...result.jobs);
-        if (result.jobs.length < 100 || jobs.length >= result.total_count) return jobs;
+        if (result.jobs.length < 100 || jobs.length >= result.total_count) break;
       }
+      // An alarm without its reason still says what matters, so a note that can't be read stops
+      // nothing. One no is enough: asking on would only wait for the same answer.
+      const stopped = jobs.filter((job) => job.conclusion === "cancelled" && !neverStarted(job));
+      try {
+        for (const job of stopped) {
+          const notes = await request(
+            "GET",
+            `/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`,
+          );
+          job.notes = notes.map((note) => note.message);
+        }
+      } catch (error) {
+        for (const job of stopped) job.notes ??= null;
+        console.log(`Could not read why GitHub cancelled a job: ${error.message}`);
+      }
+      return jobs;
     },
     async manifest(ref) {
       return JSON.parse(
@@ -504,7 +555,7 @@ async function rerun(gh, env) {
   const names = decision.open.map((job) => job.name).join(", ");
 
   if (!decision.rerun) {
-    const listed = decision.open.map((job) => `${job.name} (${describeJob(job)})`).join(", ");
+    const listed = describeJobs(decision.open);
     gh.log(
       decision.kind === "no-runner"
         ? `${label}: GitHub never started ${names}, and the run has had ${attempt} attempts. Not re-running it now.`
@@ -630,6 +681,12 @@ async function npm(gh, env, now) {
   }
 
   const run = found?.run ?? null;
+  if (run !== null) {
+    const listed = describeJobs(decision.open);
+    gh.log(
+      `Release run #${run.run_number}, attempt ${run.run_attempt} ended ${run.conclusion}${listed ? `: ${listed}` : ""}.`,
+    );
+  }
   let refused = null;
   if (decision.retry && run !== null) {
     const result = await rerunFailedJobs(gh, run.id, run.run_attempt);
