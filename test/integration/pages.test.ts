@@ -4,6 +4,7 @@ import { dirname, join, sep } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { namedIn } from "../../src/extract/modules.js";
 import { pagesOf } from "../../src/integration/pages.js";
+import { withPnp } from "../helpers/pnp.js";
 
 let home = "";
 
@@ -441,6 +442,27 @@ describe("the files a stylesheet is used with", () => {
     const scanned = { "node_modules/@scope/admin/dist/index.js": "" };
     const hero = { "src/site/Hero.tsx": `import "@scope/admin";`, ...scanned };
     expect(await used(hero, ["src/site/Hero.tsx"])).toEqual(Object.keys(hero));
+  });
+
+  it("are those of any folder that is linked in node_modules, with no manifest too", async () => {
+    await mkdir(join(home, "packages/bits"), { recursive: true });
+    await symlink(join(home, "packages/bits"), join(home, "node_modules/parts"), "junction");
+    const files = { "src/site/Hero.tsx": `import "parts";`, "packages/bits/Card.tsx": "" };
+    expect(await used(files, ["src/site/Hero.tsx"])).toEqual(Object.keys(files));
+  });
+
+  it("are the same for a package that Yarn's Plug'n'Play has", async () => {
+    withPnp(home, {
+      "@acme/kit": ".yarn/__virtual__/kit-virtual-1/1/packages/design/",
+      preact: "cache/preact.zip/node_modules/preact/",
+    });
+    const files = {
+      "src/site/Hero.tsx": `import { Card } from "@acme/kit"; import "preact/hooks";`,
+      "packages/design/src/Card.tsx": "",
+      "packages/other/src/Other.tsx": "",
+      "src/preact/hooks.ts": "",
+    };
+    expect(await used(files, ["src/site/Hero.tsx"])).toEqual(Object.keys(files).slice(0, 2));
   });
 
   it("are not those of a folder that the project itself is in", async () => {

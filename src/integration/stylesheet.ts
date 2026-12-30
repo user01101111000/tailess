@@ -2,6 +2,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { packageFolder } from "../extract/packages.js";
 
 /** The folder of the package `file` is in: the nearest above it with a `package.json`. */
 export async function packageOf(file: string): Promise<string | undefined> {
@@ -39,23 +40,6 @@ function styleTarget(target: ExportTarget | undefined): string | undefined {
 }
 
 /**
- * The directory of an installed package, found on disk rather than through Node's
- * resolver.
- *
- * `require.resolve("<pkg>/package.json")` goes through the package's `exports` map, and
- * a style-only package — tw-animate-css, which shadcn/ui's stylesheet imports, or a
- * scoped design-token package — has no reason to export its manifest. Tailwind's own
- * resolver does not need it to, so nothing here can either.
- */
-async function packageDir(name: string, base: string): Promise<string | undefined> {
-  for (let dir = base; ; dir = dirname(dir)) {
-    const candidate = join(dir, "node_modules", name);
-    if (await stat(join(candidate, "package.json")).catch(() => undefined)) return candidate;
-    if (dirname(dir) === dir) return undefined;
-  }
-}
-
-/**
  * The file an `@import` in a stylesheet in `base` names, found the way Tailwind's Node host
  * does. It throws when there is no such package.
  *
@@ -76,7 +60,7 @@ export async function stylesheetPath(id: string, base: string): Promise<string> 
   const nameLength = id.startsWith("@") ? 2 : 1;
   const name = segments.slice(0, nameLength).join("/");
   const subpath = segments.slice(nameLength).join("/");
-  const dir = await packageDir(name, base);
+  const dir = packageFolder(name, base);
   if (dir === undefined) throw new Error(`could not resolve "${id}" from ${base}`);
   const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as {
     exports?: ExportTarget;

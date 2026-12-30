@@ -1,3 +1,5 @@
+import { asRunHere } from "../extract/packages.js";
+
 /**
  * The one shape every command answers in under `--json`.
  *
@@ -27,5 +29,5 @@ export function commandIn(argv: readonly string[]): Command {
 
 /** The JSON form of a result. */
 export function jsonResult(command: Command, code: number, body: Record<string, unknown>): string {
-  return JSON.stringify({ tailess: 1, command, ok: code === 0, code, ...body });
+  return asRunHere(JSON.stringify({ tailess: 1, command, ok: code === 0, code, ...body }));
 }

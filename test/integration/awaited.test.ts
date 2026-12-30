@@ -4,6 +4,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type CollectOptions, clearCache, collect } from "../../src/extract/collect.js";
 import { awaitedBy } from "../../src/integration/awaited.js";
+import { withPnp } from "../helpers/pnp.js";
 
 /**
  * What a stylesheet waits for: the modules that an import names before they are saved. The
@@ -184,18 +185,12 @@ describe("an import with nothing to wait for", () => {
     expect(await awaited(files, { roots: ["app"] })).toEqual(nothing);
   });
 
-  it("is any name at all where Yarn's Plug'n'Play has the packages", async () => {
-    // It has no node_modules, so nothing on disk tells `lodash/get` from a folder's alias.
-    Object.defineProperty(process.versions, "pnp", { value: "3", configurable: true });
-    try {
-      const page = `import "lodash-not-here/get";\nimport "@/widgets/Hero";`;
-      expect(await awaited({ "src/page.tsx": page })).toEqual({
-        files: any("widgets/Hero"),
-        folders: [],
-      });
-    } finally {
-      delete (process.versions as Record<string, unknown>).pnp;
-    }
+  it("is one of a package that Yarn's Plug'n'Play has", async () => {
+    withPnp(dir, { lodash: "cache/lodash/" });
+    expect(await awaited({ "src/page.tsx": `import "lodash/get";` })).toEqual(nothing);
+    // Any other name can be an alias for a folder, as it can with node_modules.
+    const page = `import "lodash/get";\nimport "parts/Hero";`;
+    expect((await awaited({ "src/page.tsx": page })).folders).toEqual(["parts"]);
   });
 });
 

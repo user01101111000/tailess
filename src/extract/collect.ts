@@ -21,6 +21,7 @@ import {
 import { type Counts, classesIn, type IsKey, isOwnKey } from "./extract.js";
 import { type Named, namedIn, pathsAsked } from "./modules.js";
 import { type Source, sourceOf } from "./names.js";
+import { packageFolder } from "./packages.js";
 import { helperNames } from "./scan.js";
 
 /** File extensions scanned by default. */
@@ -677,14 +678,13 @@ function installedPackage(
   specifier: string,
 ): { name: string; usesTailess: boolean } | undefined {
   const name = /^(?:@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? "";
-  for (let dir = dirname(from); ; dir = dirname(dir)) {
-    try {
-      const manifest = readFileSync(join(dir, "node_modules", name, "package.json"), "utf8");
-      return { name, usesTailess: /"tailess"\s*:/.test(manifest) };
-    } catch {
-      // Not installed here; perhaps further up.
-    }
-    if (dirname(dir) === dir) return undefined;
+  const folder = packageFolder(name, dirname(from));
+  if (folder === undefined) return undefined;
+  try {
+    const manifest = readFileSync(join(folder, "package.json"), "utf8");
+    return { name, usesTailess: /"tailess"\s*:/.test(manifest) };
+  } catch {
+    return undefined;
   }
 }
 

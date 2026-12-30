@@ -1,7 +1,9 @@
 /// <reference types="node" />
+import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
-import { dirname, join, posix, sep } from "node:path";
+import { join, posix, sep } from "node:path";
 import type { Named } from "../extract/modules.js";
+import { onDisk, packageFolder } from "../extract/packages.js";
 import { remote } from "./entry.js";
 
 /**
@@ -109,11 +111,11 @@ function modulesOf(files: readonly string[], home: string): Modules {
 
 const packageName = /^(?:@[\w.-]+\/)?[\w-][\w.-]*/;
 
-/** A package in `node_modules`. */
+/** An installed package. */
 interface Package {
   /** Its folder, by the path it is found at and by its real one. */
   folders: string[];
-  /** Whether npm put it there. If not, it is a link to a folder of the project's own. */
+  /** Whether it is from npm. If not, it is a folder of the project's own. */
   installed: boolean;
 }
 
@@ -122,16 +124,12 @@ async function packagesOf(names: Iterable<string>, home: string): Promise<Map<st
   const asked = new Set([...names].flatMap((name) => packageName.exec(name)?.[0] ?? []));
   const found = await Promise.all(
     [...asked].map(async (name): Promise<Array<[string, Package]>> => {
-      for (let dir = home; ; dir = dirname(dir)) {
-        const path = join(dir, "node_modules", name);
-        const real = await realpath(path).catch(() => undefined);
-        if (real !== undefined) {
-          const folders = [...new Set([path, real].map(plain))];
-          const installed = real.endsWith(join("node_modules", name));
-          return [[name.toLowerCase(), { folders, installed }]];
-        }
-        if (dirname(dir) === dir) return [];
-      }
+      const path = packageFolder(name, home, existsSync);
+      if (path === undefined) return [];
+      const real = await realpath(onDisk(path)).catch(() => path);
+      const folders = [...new Set([path, real].map(plain))];
+      const installed = real.endsWith(join("node_modules", name));
+      return [[name.toLowerCase(), { folders, installed }]];
     }),
   );
   return new Map(found.flat());

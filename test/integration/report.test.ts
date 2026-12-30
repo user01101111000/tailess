@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FileDiagnostic } from "../../src/extract/collect.js";
-import { clearReported, reportDiagnostics } from "../../src/integration/report.js";
+import { clearReported, reportDiagnostics, warnOnce } from "../../src/integration/report.js";
+import { withPnp } from "../helpers/pnp.js";
 
 /**
  * A dev server rescans on every keystroke. Printing the same problem each time would
@@ -20,6 +21,13 @@ const diagnostic = (message: string, file = join(root, "src", "Card.tsx")): File
   kind: "dead-class",
   message,
   file,
+});
+
+it("prints advice once, with the command that this project runs", () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  withPnp(root);
+  for (let i = 0; i < 2; i += 1) warnOnce("order", "`npx tailess doctor` says what to change.");
+  expect(warn.mock.calls).toEqual([["`yarn tailess doctor` says what to change."]]);
 });
 
 describe("reportDiagnostics", () => {

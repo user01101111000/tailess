@@ -43,7 +43,8 @@ src/
                 # recipe.ts says where the class values are in a variants() config,
                 # names.ts puts a map held in a variable in the place of its name,
                 # language.ts tells comments from code and text in each kind of file,
-                # modules.ts finds what a file imports
+                # modules.ts finds what a file imports, packages.ts where a package is,
+                # in node_modules or in Yarn's Plug'n'Play
   integration/  # inject.ts writes the @source inline(…) prelude, theme.ts reads
                 # @theme / @custom-variant, merge.ts finds the classes tailwind-merge
                 # misreads, entry.ts finds the Tailwind entry and stylesheet.ts the
