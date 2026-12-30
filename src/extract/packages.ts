@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import module from "node:module";
 import { dirname, join, resolve } from "node:path";
 
@@ -46,6 +46,19 @@ export function packageFolder(
     const folder = join(dir, "node_modules", name);
     if (isOne(folder)) return folder;
     if (dirname(dir) === dir) return undefined;
+  }
+}
+
+/** The version of that package, when there is one and its manifest says. */
+export function packageVersion(name: string, from: string): string | undefined {
+  const folder = packageFolder(name, from);
+  if (folder === undefined) return undefined;
+  try {
+    const text = readFileSync(join(folder, "package.json"), "utf8");
+    const { version } = JSON.parse(text) as { version?: unknown };
+    return typeof version === "string" ? version : undefined;
+  } catch {
+    return undefined;
   }
 }
 

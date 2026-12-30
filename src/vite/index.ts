@@ -8,6 +8,7 @@ import {
   scanReads,
   skippedEverywhere,
 } from "../extract/collect.js";
+import { packageVersion } from "../extract/packages.js";
 import { isTailwindEntry, resolveWithNode } from "../integration/entry.js";
 import { afterImports, afterStatements, buildPrelude } from "../integration/inject.js";
 import {
@@ -18,7 +19,12 @@ import {
 } from "../integration/merge.js";
 import { readOptions } from "../integration/options.js";
 import { atRulesIn, namesFiles, readSheet, type Stylesheet } from "../integration/reach.js";
-import { type DiagnosticMode, reportDiagnostics, reportEmptyScan } from "../integration/report.js";
+import {
+  type DiagnosticMode,
+  reportDiagnostics,
+  reportEmptyScan,
+  warnOnce,
+} from "../integration/report.js";
 import { type Share, shareExtensions, shareOf } from "../integration/share.js";
 import {
   createSidecar,
@@ -80,7 +86,11 @@ export interface TailessVitePlugin {
   configResolved(config: {
     root?: string;
     cacheDir?: string;
-    build?: { cssCodeSplit?: boolean };
+    command?: string;
+    build?: { cssCodeSplit?: boolean; watch?: unknown };
+    /** `watch` is `null` for a server that follows no files. */
+    server?: { watch?: unknown };
+    plugins?: readonly { name: string }[];
   }): void;
   configureServer(server: ViteServer): void;
   transform: {
@@ -118,6 +128,22 @@ const debounceMs = 25;
 /** Whether `path` is `base` or somewhere under it; both already `resolve`d. */
 function within(path: string, base: string): boolean {
   return path === base || path.startsWith(base.endsWith(sep) ? base : base + sep);
+}
+
+/**
+ * Whether Tailwind reads a list that is in the stylesheet's own text once, however often that
+ * text changes while it runs.
+ *
+ * `@tailwindcss/vite` does: it compiles a stylesheet again when a file it imports has changed.
+ * So does `@tailwindcss/postcss` before 4.3.3, which is the first to compare the text. Without
+ * a version to go by the answer is no, so that nobody is warned of what works. (An old one has
+ * nothing to miss with `tailess/postcss` in front of it, which cannot be seen from here.)
+ */
+function readsListOnce(plugins: readonly { name: string }[], root: string): boolean {
+  return (
+    plugins.some(({ name }) => name.startsWith("@tailwindcss/vite")) ||
+    /^4\.(?:[0-2]\.|3\.[0-2](?!\d))/.test(packageVersion("@tailwindcss/postcss", root) ?? "")
+  );
 }
 
 /**
@@ -230,7 +256,11 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
   const extensions = normalizeExtensions(options.extensions);
   const shared = normalizeExtensions(shareExtensions(options));
 
-  let warnedAboutSidecar = false;
+  /**
+   * Whether Tailwind would miss a class added to a list in the stylesheet's own text. It is
+   * no loss where nothing is watched, as in a single build: see {@link readsListOnce}.
+   */
+  let missesChanges = false;
 
   /** Scan the source for `sheets`, and report what is wrong in it. */
   async function scan(sheets: Iterable<Stylesheet>): Promise<CollectResult> {
@@ -262,36 +292,29 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
   }
 
   /**
-   * Refresh the sidecar for `sheet`, returning its list, its path, whether the file is
-   * usable, and the files besides the scanned ones that had a say in the list.
+   * Refresh the sidecar for `sheet`, returning its list, its path, why the file could not
+   * be written when it could not, and the files besides the scanned ones that had a say in
+   * the list.
    *
-   * A failed write is reported rather than thrown. It means a locked or read-only
-   * cache directory — transient on Windows, permanent in a sandboxed CI — and
-   * failing the whole CSS transform over it would take the build down when
-   * inlining the list would have worked.
+   * A failed write is not thrown. It means a locked or read-only cache directory —
+   * transient on Windows, permanent in a container whose `node_modules` another user
+   * installed — and failing the whole CSS transform over it would take the build down when
+   * inlining the list works.
    */
   async function refresh(
     sheet: Stylesheet,
     scanned: CollectResult,
-  ): Promise<{ css: string; path: string; wrote: boolean; others: string[] }> {
+  ): Promise<{ css: string; path: string; refused?: string; others: string[] }> {
     const { configures } = scanned;
     const { classes, others } = await share(sheet, scanned);
     const sidecar = sidecarFor(sheet);
     const { path } = sidecar;
     try {
       const { css } = await sidecar.refresh(classes, { configures });
-      return { css, path, wrote: true, others };
+      return { css, path, others };
     } catch (error) {
-      if (!warnedAboutSidecar) {
-        warnedAboutSidecar = true;
-        console.warn(
-          `[tailess] could not write ${path}, so the class list is being ` +
-            "inlined into your stylesheet instead. Builds are unaffected; in dev, a " +
-            "brand-new variant may need a restart to pick up.",
-          error,
-        );
-      }
-      return { css: buildPrelude(classes, { configures }), path, wrote: false, others };
+      const refused = error instanceof Error ? error.message : String(error);
+      return { css: buildPrelude(classes, { configures }), path, refused, others };
     }
   }
 
@@ -309,6 +332,9 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
       cacheDir = config.cacheDir ?? join(root, "node_modules", ".vite");
       sidecars.clear();
       oneFile = config.build?.cssCodeSplit === false;
+      const watches =
+        config.command === "serve" ? config.server?.watch !== null : Boolean(config.build?.watch);
+      missesChanges = watches && readsListOnce(config.plugins ?? [], root);
     },
 
     configureServer(server) {
@@ -440,7 +466,7 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
 
         const scanned = await scan([sheet]);
         const { files, keys, prefixes, ownMerge } = scanned;
-        const { css, path, wrote, others } = await refresh(sheet, scanned);
+        const { css, path, refused, others } = await refresh(sheet, scanned);
 
         reportDiagnostics(
           [
@@ -454,13 +480,26 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         // Watch the sources so `build --watch` retriggers, and so Vite's watcher is
         // listening on them in dev even outside its own module graph.
         for (const dependency of [...files, ...others]) this.addWatchFile(dependency);
-        if (wrote) this.addWatchFile(path);
+        if (refused === undefined) this.addWatchFile(path);
 
-        const specifier = wrote ? importSpecifier(entry, path) : null;
-        // No relative path exists when the two sit on different Windows drives (a
-        // `cacheDir` pointed at another volume), and there is nothing to import if
-        // the write failed. Inline the list instead: still correct, it just loses
-        // the mtime signal that makes Tailwind rebuild in dev.
+        // There is nothing to import if the write failed, and no way to import it from a
+        // network share. Inline the list instead: as good for a build, and in dev without
+        // the file whose change makes Tailwind compile again.
+        const specifier = refused === undefined ? importSpecifier(entry, path) : null;
+        if (specifier === null && missesChanges && options.diagnostics !== "off") {
+          const why = refused ?? `a stylesheet cannot import from a network share, ${path}`;
+          const remedy =
+            refused === undefined
+              ? "Set `cacheDir` in the Vite config to a folder on a drive."
+              : "Make that folder writable, or set `cacheDir` in the Vite config to one that is.";
+          warnOnce(
+            `cache\0${cacheDir}`,
+            `[tailess] Vite's cache folder cannot hold the class list (${why}), so it went ` +
+              "into the stylesheet instead, where Tailwind reads it once: a variant class you " +
+              "add while this runs has no CSS until you save the stylesheet or restart. A " +
+              `build is complete either way. ${remedy}`,
+          );
+        }
         const injection = specifier === null ? css : `@import "${specifier}";\n`;
         // An import goes with the file's own, the one place postcss-import keeps it: see
         // `afterImports`. The inline list carries a rule, so it goes after every leading

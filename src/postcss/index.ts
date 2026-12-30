@@ -82,7 +82,10 @@ interface AtRule {
 interface Root {
   /** Only ever read to spot Tailwind's banner — see {@link ranAfterTailwind}. */
   first?: { type: string; text?: string } | undefined;
-  /** The text this stylesheet was parsed from; see {@link carriesList}. */
+  /**
+   * The text this stylesheet was parsed from, and the file; see {@link carriesList} and
+   * {@link placed}.
+   */
   source?: { input?: { css?: string | undefined } | undefined } | undefined;
   /** Read for the leading statements the injection has to follow; see {@link inject}. */
   nodes: ReadonlyArray<{ type: string; nodes?: unknown }>;
@@ -128,6 +131,20 @@ function inject(root: Root, nodes: Array<Rule | AtRule>): void {
   }
   if (last === -1) root.prepend(...nodes);
   else root.insertAfter(last, nodes);
+}
+
+/**
+ * `node`, said to be from the file `root` is, as a node that was parsed says of itself.
+ *
+ * Other plugins go by it. postcss-import, which a config from Tailwind 3 has after this one,
+ * looks for a relative `@import` that names no file from the working directory: the build of
+ * `src/app.css` failed with "Failed to find '../node_modules/.cache/tailess/tailess.css'".
+ * Vite takes a declaration without one for a broken plugin, and says to report it.
+ */
+function placed<T extends object>(node: T, root: Root): T {
+  // Not in the types above: `source` there, with less in it than PostCSS's own, would keep
+  // the plugin from being an `AcceptedPlugin`.
+  return Object.assign(node, { source: root.source });
 }
 
 /**
@@ -453,9 +470,10 @@ const tailessPostcss = Object.assign(
 
         // Prefer the sidecar: it is a build dependency Tailwind tracks, so a
         // rewritten list always takes effect. Falling back to inlining keeps things
-        // working when we can't express the path (no `from`, another drive, an
-        // unwritable cache dir) — correct for builds, at the cost of needing a dev
-        // restart to see a brand-new class.
+        // working when no import leads to it (no `from`, a cache dir that is unwritable or
+        // on a network share). Nothing is lost by it, in dev either, so it is not reported:
+        // Tailwind's PostCSS plugin compiles again when a file named by an earlier plugin
+        // has changed, and the messages below name every source the list comes from.
         const sidecar = sidecarFor(sheet);
         const specifier = from === undefined ? null : importSpecifier(from, sidecar.path);
         let inline = specifier === null;
@@ -463,22 +481,22 @@ const tailessPostcss = Object.assign(
         if (specifier !== null) {
           try {
             await sidecar.refresh(classes, { configures });
-            inject(root, [helpers.postcss.atRule({ name: "import", params: `"${specifier}"` })]);
+            const params = `"${specifier}"`;
+            inject(root, [placed(helpers.postcss.atRule({ name: "import", params }), root)]);
           } catch {
             inline = true;
           }
         }
 
         if (inline) {
-          const marker = helpers.postcss.rule({ selector: ":root" });
-          marker.append(helpers.postcss.decl({ prop: "--tailess", value: "1" }));
-          if (configures) {
-            marker.append(helpers.postcss.decl({ prop: configureProperty, value: "1" }));
+          const marker = placed(helpers.postcss.rule({ selector: ":root" }), root);
+          for (const prop of configures ? [markerProperty, configureProperty] : [markerProperty]) {
+            marker.append(placed(helpers.postcss.decl({ prop, value: "1" }), root));
           }
           inject(root, [
             marker,
             ...sourceLiterals(classes).map((chunk) =>
-              helpers.postcss.atRule({ name: "source", params: `inline(${chunk})` }),
+              placed(helpers.postcss.atRule({ name: "source", params: `inline(${chunk})` }), root),
             ),
           ]);
         }
@@ -486,8 +504,8 @@ const tailessPostcss = Object.assign(
         const parent = from ?? "";
 
         // Per-file `dependency` messages are what make the *bundler* rebuild this
-        // stylesheet when a source file changes, which is what re-runs this plugin.
-        // (Tailwind picking up the new list is the sidecar's job.)
+        // stylesheet when a source file changes, which is what re-runs this plugin. They
+        // have Tailwind compile again as well, which is all that an inlined list goes by.
         const awaited = await awaitedBy(scanned, options.ignore);
         for (const file of [...files, ...others, ...awaited.files]) {
           helpers.result.messages.push({ type: "dependency", plugin: "tailess", file, parent });

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { asRunHere, onDisk, packageFolder } from "../../src/extract/packages.js";
+import { asRunHere, onDisk, packageFolder, packageVersion } from "../../src/extract/packages.js";
 import { withPnp } from "../helpers/pnp.js";
 
 /**
@@ -36,6 +36,23 @@ describe("the folder of a package", () => {
     expect(packageFolder("ui", from)).toBe(join(dir, "node_modules/ui"));
     expect(packageFolder("ui", from, existsSync)).toBe(join(dir, "app/node_modules/ui"));
     expect(packageFolder("other", from)).toBeUndefined();
+  });
+
+  it("has the manifest that says which version it is", async () => {
+    const manifests = {
+      ui: '{ "version": "4.3.2" }',
+      none: "{}",
+      odd: '{ "version": 4 }',
+      torn: "{",
+    };
+    for (const [name, text] of Object.entries(manifests)) {
+      await put(`node_modules/${name}/package.json`);
+      await writeFile(join(dir, "node_modules", name, "package.json"), text);
+    }
+    expect(packageVersion("ui", join(dir, "app/src"))).toBe("4.3.2");
+    for (const name of ["none", "odd", "torn", "other"]) {
+      expect(packageVersion(name, dir)).toBeUndefined();
+    }
   });
 
   it("is where Plug'n'Play says", () => {

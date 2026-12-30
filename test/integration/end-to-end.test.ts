@@ -17,7 +17,7 @@ import { configure, on, ss } from "../../src/index.js";
 import { clearReported } from "../../src/integration/report.js";
 import { createSidecar } from "../../src/integration/sidecar.js";
 import tailess, { type TailessPostcssOptions } from "../../src/postcss/index.js";
-import tailessVite from "../../src/vite/index.js";
+import tailessVite, { type TailessViteOptions } from "../../src/vite/index.js";
 import { missingRules } from "../helpers/css.js";
 
 /**
@@ -433,6 +433,75 @@ describe("PostCSS integration (Next.js and any PostCSS setup)", () => {
     expect(result.css).toMatch(/--tailess:\s*1/);
   });
 
+  it("loses nothing when its cache cannot be written, in dev either, so it says nothing", async () => {
+    // Tailwind's plugin compiles again when a file an earlier one named has changed, and
+    // this one names the sources. So the list is as good in the stylesheet itself.
+    const blocked = join(dir, "blocked");
+    await writeFile(blocked, "not a directory");
+    clearReported();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const build = async () => {
+        clearCache();
+        const { css } = await postcss([
+          tailess({ content: [dir], cacheDir: blocked }),
+          tailwindcss({ base: dir, optimize: false }),
+        ]).process(`@import "tailwindcss";`, { from: join(dir, "app.css") });
+        return css;
+      };
+      expect(missingRules(await build(), expected)).toEqual([]);
+      // As a dev server does it: the same process, after a save, then after a new file.
+      await writeFile(
+        join(dir, "app.tsx"),
+        `${source}\nexport const more = ss({ lg: "italic" });\n`,
+      );
+      expect(missingRules(await build(), [...expected, "lg:italic"])).toEqual([]);
+      await writeFile(
+        join(dir, "late.tsx"),
+        `import { ss } from "tailess";\nexport const late = ss({ xl: "underline" });\n`,
+      );
+      expect(missingRules(await build(), [...expected, "lg:italic", "xl:underline"])).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("says of each line it adds which file it is in, as other plugins expect", async () => {
+    // postcss-import after it looks for a relative `@import` that names no file from the
+    // working directory: "Failed to find '../node_modules/.cache/tailess/tailess.css'".
+    const from = join(dir, "src", "app.css");
+    await writeFile(join(dir, "blocked"), "not a directory");
+    await writeFile(
+      join(dir, "set.ts"),
+      `import { configure } from "tailess";\nconfigure({ keys: ["tall"] });\n`,
+    );
+    for (const [name, added] of [
+      [".cache", 1],
+      ["blocked", 4],
+    ] as const) {
+      const seen: Array<{ css: string; file: string | undefined }> = [];
+      const root = await postcss([
+        tailess({ content: [dir], cacheDir: join(dir, name) }),
+        {
+          postcssPlugin: "after",
+          Once(root) {
+            root.walk((node) => {
+              seen.push({ css: node.toString(), file: node.source?.input.file });
+            });
+          },
+        },
+      ]).process(`@import "tailwindcss";`, { from });
+      expect(seen.length, root.css).toBeGreaterThanOrEqual(1 + added);
+      expect(seen.filter(({ file }) => file !== from)).toEqual([]);
+      const specifier = /@import "([^"]*tailess\.css)"/.exec(root.css)?.[1];
+      expect(specifier !== undefined).toBe(name === ".cache");
+      if (specifier) {
+        expect(await readFile(join(dirname(from), specifier), "utf8")).toContain("@source inline(");
+      }
+    }
+  });
+
   it("leaves stylesheets Tailwind does not compile untouched", async () => {
     const plain = `.a{color:red}`;
     const result = await postcss([
@@ -718,37 +787,159 @@ describe("Vite integration", () => {
     expect(await sidecarOf(second?.code ?? "")).toContain("@source inline(");
   });
 
-  it("inlines the list rather than failing the build when the sidecar can't be written", async () => {
-    // A locked or read-only cache directory — transient on Windows, permanent in
-    // some sandboxed CI. Throwing here would take down the whole CSS transform over
-    // something inlining handles fine, so this path has to degrade, not fail.
-    const blocked = join(dir, "blocked");
-    await writeFile(blocked, "not a directory");
+  describe("whose cache folder cannot be written", () => {
+    // A locked or read-only cache directory — transient on Windows, permanent in a
+    // container whose `node_modules` another user installed. Throwing would take down the
+    // whole CSS transform over something inlining handles, so this path has to degrade.
+    const compiler = [
+      { name: "@tailwindcss/vite:scan" },
+      { name: "@tailwindcss/vite:generate:serve" },
+    ];
+    type Config = Parameters<ReturnType<typeof tailessVite>["configResolved"]>[0];
 
-    const plugin = tailessVite({ content: [dir] });
-    plugin.configResolved({ root: dir, cacheDir: blocked });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    /** Tailwind's PostCSS plugin in this project: CI runs these tests with the oldest one too. */
+    async function installed(version: string | undefined) {
+      const folder = join(dir, "node_modules/@tailwindcss/postcss");
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, "package.json"), JSON.stringify({ version }));
+    }
 
-    const result = await plugin.transform.handler.call(
-      { addWatchFile: () => {} },
-      `@import "tailwindcss";`,
-      entryId(),
-    );
+    /** The entry's code under `config`, transformed `times` over, and what was printed. */
+    async function inlined(config: Config, options: TailessViteOptions = {}, times = 1) {
+      const blocked = join(dir, "blocked");
+      await writeFile(blocked, "not a directory");
+      const plugin = tailessVite({ content: [dir], ...options });
+      plugin.configResolved({ root: dir, cacheDir: blocked, ...config });
+      const watched: string[] = [];
+      const call = { addWatchFile: (file: string) => watched.push(file) };
+      clearReported();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        let code = "";
+        for (let n = 0; n < times; n += 1) {
+          const result = await plugin.transform.handler.call(
+            call,
+            `@import "tailwindcss";`,
+            entryId(),
+          );
+          code = result?.code ?? "";
+        }
+        return { code, watched, said: warn.mock.calls };
+      } finally {
+        warn.mockRestore();
+      }
+    }
 
-    // No `@import` of a sidecar that does not exist — the list is inlined instead.
-    expect(result?.code).not.toMatch(/@import "[^"]*tailess\.css"/);
-    expect(result?.code).toContain("@source inline(");
-    expect(result?.code).toMatch(/--tailess:\s*1/);
-    expect(result?.code.startsWith(`@import "tailwindcss";\n`)).toBe(true);
-    expect(warn).toHaveBeenCalled();
+    it("puts the list in the stylesheet, which gives a build every class, and says nothing", async () => {
+      const { code, watched, said } = await inlined({ command: "build", plugins: compiler });
+      // No `@import` of a sidecar that does not exist.
+      expect(code).not.toMatch(/@import "[^"]*tailess\.css"/);
+      expect(code).toContain("@source inline(");
+      expect(code).toMatch(/--tailess:\s*1/);
+      expect(code.startsWith(`@import "tailwindcss";\n`)).toBe(true);
+      expect(watched.some((file) => file.endsWith("tailess.css"))).toBe(false);
+      expect(said).toEqual([]);
 
-    // And the inlined CSS still compiles to every rule.
-    const compiled = await postcss([tailwindcss({ base: dir, optimize: false })]).process(
-      result?.code ?? "",
-      { from: entryId() },
-    );
-    expect(missingRules(compiled.css, expected)).toEqual([]);
-    warn.mockRestore();
+      const compiled = await postcss([tailwindcss({ base: dir, optimize: false })]).process(code, {
+        from: entryId(),
+      });
+      expect(missingRules(compiled.css, expected)).toEqual([]);
+    });
+
+    it.each<[string, Config]>([
+      ["a dev server", { command: "serve", plugins: compiler }],
+      [
+        "a dev server with options for its watcher",
+        { command: "serve", server: { watch: {} }, plugins: compiler },
+      ],
+      ["build --watch", { command: "build", build: { watch: {} }, plugins: compiler }],
+    ])("says once, in %s, what a class added later will miss, and why", async (_, config) => {
+      // `@tailwindcss/vite` compiles again when a file the stylesheet imports changes, not
+      // when its text does: every class added while the server ran went without CSS.
+      const { said } = await inlined(config, {}, 2);
+      expect(said).toHaveLength(1);
+      // One line: the error it came from has a stack trace, which tells the reader nothing.
+      expect(said[0]).toHaveLength(1);
+      const text = String(said[0]?.[0]);
+      expect(text).not.toContain("\n");
+      expect(text).toMatch(/cannot hold the class list \(E[A-Z]+: .*mkdir .*blocked/);
+      expect(text).toContain("has no CSS until you save the stylesheet or restart");
+      expect(text).toMatch(/Make that folder writable, or set `cacheDir` in the Vite config/);
+    });
+
+    it.each<[string, Config, TailessViteOptions?]>([
+      [
+        "a server that follows no files",
+        { command: "serve", server: { watch: null }, plugins: compiler },
+      ],
+      [
+        "a build that is told not to watch",
+        { command: "build", build: { watch: null }, plugins: compiler },
+      ],
+      ["Tailwind compiled through PostCSS", { command: "serve", plugins: [{ name: "vite:css" }] }],
+      ["a host that names no plugins", { command: "serve" }],
+      ['diagnostics: "off"', { command: "serve", plugins: compiler }, { diagnostics: "off" }],
+    ])("says nothing with %s", async (_, config, options) => {
+      await installed("4.3.3");
+      const { code, said } = await inlined(config, options);
+      expect(code).toContain("@source inline(");
+      expect(said).toEqual([]);
+    });
+
+    it.each<[string | undefined, number]>([
+      // The first to compile a stylesheet again when its text has changed is 4.3.3.
+      ["4.1.0", 1],
+      ["4.2.2", 1],
+      ["4.3.2", 1],
+      ["4.3.3", 0],
+      ["4.3.20", 0],
+      ["4.10.0", 0],
+      ["5.0.0", 0],
+      ["0.0.0-insiders.d8c4df8", 0],
+      [undefined, 0],
+    ])("goes by the version of @tailwindcss/postcss: %s, %i time(s)", async (version, times) => {
+      await installed(version);
+      const plugins = [{ name: "vite:css" }];
+      expect((await inlined({ command: "serve", plugins })).said).toHaveLength(times);
+      expect((await inlined({ command: "build", plugins })).said).toEqual([]);
+    });
+
+    it.runIf(process.platform === "win32")("says so of a folder no import leads to", async () => {
+      // As on a network share: a path that begins with `//` once it is written in CSS.
+      const cacheDir = `\\\\?\\${join(dir, "fine")}`;
+      const { code, said } = await inlined({ command: "serve", plugins: compiler, cacheDir });
+      expect(code).toContain("@source inline(");
+      expect(said).toHaveLength(1);
+      const text = String(said[0]?.[0]);
+      expect(text).toContain("(a stylesheet cannot import from a network share, ");
+      // It can be written, so that is no advice.
+      expect(text).toMatch(/way\. Set `cacheDir` in the Vite config to a folder on a drive\.$/);
+      // Written there all the same: it is the import that leads nowhere.
+      const written = await readdir(join(dir, "fine", "tailess"), { recursive: true });
+      expect(written.filter((file) => file.endsWith("tailess.css"))).toHaveLength(1);
+    });
+
+    it("says it of each folder, and nothing of one that can be written", async () => {
+      const config = { command: "serve", plugins: compiler };
+      const folders = [join(dir, "one"), join(dir, "two"), join(dir, "fine")];
+      for (const path of folders.slice(0, 2)) await writeFile(path, "not a directory");
+      clearReported();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        for (const cacheDir of folders) {
+          const plugin = tailessVite({ content: [dir] });
+          plugin.configResolved({ root: dir, cacheDir, ...config });
+          const call = { addWatchFile: () => {} };
+          await plugin.transform.handler.call(call, `@import "tailwindcss";`, entryId());
+        }
+        const said = warn.mock.calls.map(([text]) => String(text));
+        expect(said).toHaveLength(2);
+        expect(said[0]).toContain(folders[0]);
+        expect(said[1]).toContain(folders[1]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 
   it("says nothing about a breakpoint the project declared a key for", async () => {
@@ -916,13 +1107,23 @@ describe("a stylesheet the Vite plugin got to first, through PostCSS", () => {
   const postcssPlugin = () => tailess({ content: [dir], cacheDir: join(dir, ".cache") });
   const compiler = () => tailwindcss({ base: dir, optimize: false });
 
-  /** The CSS a real Vite build of `entry()` emits, with Tailwind compiled through PostCSS. */
-  const viteBuild = async (plugins: { vite: unknown[]; postcss: unknown[] }) => {
-    const { build } = await import("vite");
+  /**
+   * The CSS a real Vite build of `entry()` emits, with Tailwind compiled through PostCSS.
+   * What Vite warns about goes to `said`.
+   */
+  const viteBuild = async (
+    plugins: { vite: unknown[]; postcss: unknown[] },
+    said: string[] = [],
+  ) => {
+    const { build, createLogger } = await import("vite");
+    const customLogger = createLogger("silent");
+    customLogger.warn = (text) => said.push(text);
+    customLogger.warnOnce = (text) => said.push(text);
     const output = await build({
       root: dir,
       configFile: false,
       logLevel: "silent",
+      customLogger,
       css: { postcss: { plugins: plugins.postcss as never[] } },
       plugins: plugins.vite as never[],
       build: { write: false, rollupOptions: { input: entry() } },
@@ -962,6 +1163,23 @@ describe("a stylesheet the Vite plugin got to first, through PostCSS", () => {
     expect(missingRules(alone.css, ["lg:p-6", "xl:hover:underline"])).toHaveLength(2);
     const both = await postcss([postcssPlugin(), compiler()]).process(narrow, { from: entry() });
     expect(missingRules(both.css, expected)).toEqual([]);
+  });
+
+  it("gives Vite no reason to report a broken plugin when its cache cannot be written", async () => {
+    // Vite prints that "a PostCSS plugin did not pass the `from` option" for a declaration
+    // that does not say which file it is in: the marker, once the list went in with it.
+    await writeFile(join(dir, "blocked"), "not a directory");
+    await writeFile(entry(), `@import "tailwindcss";\n`);
+    const said: string[] = [];
+    const css = await viteBuild(
+      {
+        vite: [],
+        postcss: [tailess({ content: [dir], cacheDir: join(dir, "blocked") }), compiler()],
+      },
+      said,
+    );
+    expect(missingRules(css, expected)).toEqual([]);
+    expect(said).toEqual([]);
   });
 
   it("says nothing about the order when listed after Tailwind's", async () => {
