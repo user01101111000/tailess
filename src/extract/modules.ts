@@ -1,4 +1,4 @@
-import { runningCode } from "./diagnose.js";
+import { runningCode } from "./language.js";
 import { argumentText, extractStrings, skipTrivia, skipTypes } from "./scan.js";
 
 /** What a file says of the page it is part of. */

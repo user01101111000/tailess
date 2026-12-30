@@ -682,6 +682,18 @@ describe("a map in a file that is not all code", () => {
     }
   });
 
+  it("is found past a bracket in the text that has no partner", () => {
+    reads(
+      ["md:p-8"],
+      [
+        // It ends with the block it is in, and so does that block: this `box` is the last one.
+        `const A = () => { const box = { md: "p-1" }; return <p>:(</p>; }; ${box} <p className={ss(box)} />;`,
+        `const a = () => { return <p>:(</p>; }, box = { md: "p-8" }; <p className={ss(box)} />;`,
+        `function A() { const a = <p>:)</p>, box = { md: "p-8" }; return <p className={ss(box)} />; }`,
+      ],
+    );
+  });
+
   it("is none in a comment", () => {
     for (const [file, code] of [
       ["a.tsx", `${head}const A = <p>http://x.io</p>; // ${box}\nss(box);`],

@@ -44,7 +44,8 @@ src/
                 # names.ts puts a map held in a variable in the place of its name,
                 # language.ts tells comments from code and text in each kind of file,
                 # modules.ts finds what a file imports, packages.ts where a package is,
-                # in node_modules or in Yarn's Plug'n'Play
+                # in node_modules or in Yarn's Plug'n'Play, and read.ts reads the files,
+                # a few at a time
   integration/  # inject.ts writes the @source inline(…) prelude, theme.ts reads
                 # @theme / @custom-variant, merge.ts finds the classes tailwind-merge
                 # misreads, entry.ts finds the Tailwind entry and stylesheet.ts the

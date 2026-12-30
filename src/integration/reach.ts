@@ -1,8 +1,9 @@
 /// <reference types="node" />
-import { readdir, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fixedPart } from "../extract/modules.js";
 import { onDisk } from "../extract/packages.js";
+import { readFolder } from "../extract/read.js";
 import { type ImportResolver, maxDepth, readStylesheet, remote, resolveWithNode } from "./entry.js";
 import { stylesheetPath } from "./stylesheet.js";
 
@@ -248,7 +249,7 @@ async function located(reach: Reach, base: string): Promise<Reach> {
   const folders = await real(reach.in);
   const links = await Promise.all(
     folders.map(async (folder) => {
-      const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+      const entries = (await readFolder(folder)) ?? [];
       return entries.flatMap((entry) => (entry.isSymbolicLink() ? join(folder, entry.name) : []));
     }),
   );

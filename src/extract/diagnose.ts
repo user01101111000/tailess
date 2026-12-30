@@ -1456,12 +1456,6 @@ function ownCalls(masked: string, through?: ReadonlySet<string>): Counts | undef
   return ({ name, receiver }) => (receiver === "" ? bare.has(name) : receivers.has(receiver));
 }
 
-/** `code` with what does not run blanked: a comment, or a README's code fence. */
-export function runningCode(code: string, file: string): string {
-  const inert = inertCode(code, file);
-  return code.replace(/[^\n]/g, (char, at: number) => (inert[at] === 1 ? " " : char));
-}
-
 /**
  * The calls in a file that are tailess's as far as anyone can tell, for a gate that has
  * found a class without a rule and has to know whose it is. `handsOn` says whether a module
@@ -1675,12 +1669,19 @@ export function linksOf(source: string, file?: string): Links {
 }
 
 /**
+ * Whether `code` can call `configure`: tested on the raw text, before paying to mask it.
+ * Between the name and its `(` the masked text may have had a comment. Nearly every file has
+ * no such call, a component that imports `ss` and a library with a `configure` key among them.
+ */
+const mayConfigure = (code: string): boolean => /\bconfigure\s*[(/]/.test(code);
+
+/**
  * True when `source` calls `configure({ …, merge: … })`, wherever `configure` came from.
  * `collect` counts it when the name came through a barrel, which {@link configuresMerge}
  * cannot see from one file.
  */
 export function callsConfigureMerge(source: string, file?: string): boolean {
-  if (!source.includes("configure")) return false;
+  if (!mayConfigure(source)) return false;
   return configureMerge.test(maskFile(source, file)) || mergeKeyed(source, file);
 }
 
@@ -1717,7 +1718,7 @@ function mergeKeyed(source: string, file: string | undefined): boolean {
  */
 export function configuresMerge(source: string, file?: string): boolean {
   const code = source.startsWith("﻿") ? source.slice(1) : source;
-  if (!code.includes("tailess")) return false;
+  if (!code.includes("tailess") || !mayConfigure(code)) return false;
   const masked = maskFile(code, file);
   return anyTailessImport.test(masked) && (configureMerge.test(masked) || mergeKeyed(code, file));
 }
@@ -1827,7 +1828,7 @@ function configureCalls(
  */
 export function configuresRender(source: string, file?: string): boolean {
   const code = source.startsWith("﻿") ? source.slice(1) : source;
-  if (!code.includes("configure")) return false;
+  if (!mayConfigure(code)) return false;
   const blank = maskFile(code, file, true);
   const calls = configureCalls(code, blank, file).filter((call) => call.own);
   for (const { open } of calls) {
@@ -1856,7 +1857,7 @@ export function configuredPrefixes(
 ): { own: string[]; bare: string[] } {
   const found = { own: [] as string[], bare: [] as string[] };
   const code = source.startsWith("﻿") ? source.slice(1) : source;
-  if (!code.includes("configure") || !code.includes("prefix")) return found;
+  if (!mayConfigure(code) || !code.includes("prefix")) return found;
   const blank = maskFile(code, file, true);
   for (const { own, bare, open } of configureCalls(code, blank, file)) {
     if (!own && !bare) continue;
@@ -1896,6 +1897,7 @@ const propertyName = /(?:^|[\s;,{])(?:"([^"\n]+)"|'([^'\n]+)'|([A-Za-z_$][\w$]*)
 export function declaredKeys(source: string, file?: string): string[] {
   const code = source.startsWith("﻿") ? source.slice(1) : source;
   if (!code.includes("tailess")) return [];
+  if (!mayConfigure(code) && !code.includes("CustomKeys")) return [];
   const masked = maskFile(code, file);
   const keys = new Set<string>();
   if (anyTailessImport.test(masked)) {

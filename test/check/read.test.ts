@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { projectOf, readPackage, readText, repositoryOf } from "../../src/check/read.js";
+import { projectOf, readPackage, repositoryOf } from "../../src/check/read.js";
+import { readText } from "../../src/extract/read.js";
 import { packageOf } from "../../src/integration/stylesheet.js";
 
 /** Outside this repository, where nothing above the folder is one. */

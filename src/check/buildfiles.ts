@@ -1,8 +1,9 @@
 /// <reference types="node" />
 import { readdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { readText } from "../extract/read.js";
 import { scriptFolders } from "./list.js";
-import { inside, projectOf, readText } from "./read.js";
+import { inside, projectOf } from "./read.js";
 
 /**
  * The files that may say how a project's CSS is built, beside the configs that `doctor` reads

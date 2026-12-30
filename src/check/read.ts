@@ -5,15 +5,6 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 /** Reading a project's own files, for the modules that judge them. */
 
-/** The text of `file`, or `undefined` when there is none to read. */
-export async function readText(file: string): Promise<string | undefined> {
-  try {
-    return await readFile(file, "utf8");
-  } catch {
-    return undefined;
-  }
-}
-
 /** `package.json` in `dir`, parsed, or an empty object. */
 export async function readPackage(dir: string): Promise<Record<string, unknown>> {
   try {

@@ -1,4 +1,4 @@
-import { isSpace, regexAfter, regexEnd, skipComment, skipString } from "./scan.js";
+import { blanking, isSpace, regexAfter, regexEnd, skipComment, skipString } from "./scan.js";
 
 /**
  * What in a file is code, by the language the file is written in.
@@ -624,12 +624,27 @@ function spanEnd(text: string, from: number, ticks: number): number {
   return -1;
 }
 
-/** The last reading. Whoever scans a file asks about it five times in a row. */
-let lastRead: { code: string; file: string | undefined; parts: readonly Part[] } | undefined;
+/** A file taken apart, and what {@link maskFile} has made of it so far. */
+interface Reading {
+  code: string;
+  file: string | undefined;
+  /** What in it is a comment, a string, a template or a regular expression. */
+  parts: readonly Part[];
+  masked: Map<string, string>;
+}
 
-/** What in a file is a comment, a string, a template or a regular expression. */
-function partsOf(code: string, file: string | undefined): readonly Part[] {
-  if (lastRead?.code === code && lastRead.file === file) return lastRead.parts;
+/**
+ * The last reading. Whoever scans a file asks about it several times in a row, without a
+ * pause. Then it is let go of: a dev server would have the last file in memory for as long as
+ * it runs, and with all of them read at once that is as a rule the largest.
+ */
+let lastRead: Reading | undefined;
+const forget = (): void => {
+  lastRead = undefined;
+};
+
+function readingOf(code: string, file: string | undefined): Reading {
+  if (lastRead?.code === code && lastRead.file === file) return lastRead;
   const language = languageOf(code, file);
   const parts: Part[] = [];
   const reader: Reader = {
@@ -644,8 +659,9 @@ function partsOf(code: string, file: string | undefined): readonly Part[] {
   };
   if (language === "script" || language === "jsx") readCode(reader, 0, "end");
   else readPage(reader);
-  lastRead = { code, file, parts };
-  return parts;
+  lastRead = { code, file, parts, masked: new Map() };
+  queueMicrotask(forget);
+  return lastRead;
 }
 
 /**
@@ -659,8 +675,19 @@ function partsOf(code: string, file: string | undefined): readonly Part[] {
  */
 export function inertCode(code: string, file?: string): Uint8Array {
   const out = new Uint8Array(code.length);
-  for (const [kind, from, to] of partsOf(code, file)) if (kind === "comment") out.fill(1, from, to);
+  for (const [kind, from, to] of readingOf(code, file).parts) {
+    if (kind === "comment") out.fill(1, from, to);
+  }
   return out;
+}
+
+/** `code` with what does not run blanked: a comment, or a README's code fence. */
+export function runningCode(code: string, file: string): string {
+  const out = blanking(code);
+  for (const [kind, from, to] of readingOf(code, file).parts) {
+    if (kind === "comment") out.blank(from, to);
+  }
+  return out.text();
 }
 
 /**
@@ -677,19 +704,21 @@ export function maskFile(
   alsoStrings = false,
   holes = false,
 ): string {
-  const out = code.split("");
-  const blank = (from: number, to: number) => {
-    for (let k = from; k < to; k += 1) if (code[k] !== "\n" && code[k] !== "\r") out[k] = " ";
-  };
+  const { parts, masked } = readingOf(code, file);
+  const key = `${alsoStrings} ${holes}`;
+  const known = masked.get(key);
+  if (known !== undefined) return known;
+  const out = blanking(code);
   // Backwards, since a template is found after what its holes have in them: each is blanked,
   // then its holes are put back, and then what is to be blanked in those.
-  for (const [kind, from, to] of [...partsOf(code, file)].reverse()) {
-    if (kind === "comment") blank(from, to);
-    else if (kind === "regex") blank(from + 1, code.lastIndexOf("/", to - 1));
-    else if (kind === "template" || (kind === "string" && alsoStrings)) blank(from + 1, to - 1);
-    else if (kind === "hole" && holes) {
-      for (let k = from; k < to; k += 1) out[k] = code[k] as string;
-    }
+  for (let n = parts.length - 1; n >= 0; n -= 1) {
+    const [kind, from, to] = parts[n] as Part;
+    if (kind === "comment") out.blank(from, to);
+    else if (kind === "regex") out.blank(from + 1, code.lastIndexOf("/", to - 1));
+    else if (kind === "template" || (kind === "string" && alsoStrings)) out.blank(from + 1, to - 1);
+    else if (kind === "hole" && holes) out.restore(from, to);
   }
-  return out.join("");
+  const text = out.text();
+  masked.set(key, text);
+  return text;
 }

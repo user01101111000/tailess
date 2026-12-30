@@ -1,7 +1,7 @@
 /// <reference types="node" />
-import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, resolve } from "node:path";
+import { readText } from "../extract/read.js";
 
 /**
  * A stylesheet is worth injecting into only if Tailwind can emit utilities there —
@@ -112,7 +112,7 @@ export function importSpecifiers(css: string): string[] {
 export async function readStylesheet(path: string): Promise<string | undefined> {
   const candidates = /\.[a-z]+$/i.test(path) ? [path] : [path, `${path}.css`];
   for (const candidate of candidates) {
-    const content = await readFile(candidate, "utf8").catch(() => undefined);
+    const content = await readText(candidate);
     if (content !== undefined) return content;
   }
   return undefined;
