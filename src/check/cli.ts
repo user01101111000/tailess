@@ -3,6 +3,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { defaultExtensions, listFiles } from "../extract/collect.js";
 import { runningCode } from "../extract/language.js";
 import { readText } from "../extract/read.js";
+import { withoutComments } from "../integration/css.js";
 import { aside } from "../integration/pages.js";
 import { packageOf } from "../integration/stylesheet.js";
 import { buildFiles, buildFolders, namesPlugin, runsEmit } from "./buildfiles.js";
@@ -152,7 +153,7 @@ const alsoRead = (
 /** `text` without its comments, which load nothing. Other languages' are left in. */
 const running = (text: string, file: string): string =>
   /\.(?:[ps]?css|less)$/.test(file)
-    ? text.replace(/\/\*[\s\S]*?\*\//g, "")
+    ? withoutComments(text)
     : /\.(?:[cm]?[jt]sx?|mdx|html|vue|svelte|astro)$/.test(file)
       ? runningCode(text, file)
       : text;

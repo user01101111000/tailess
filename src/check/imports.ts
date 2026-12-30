@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { withoutComments } from "../integration/css.js";
 import { maxDepth } from "../integration/entry.js";
 
 /**
@@ -152,7 +153,7 @@ export function importsIn(css: string): Import[] {
   let blocker: Statement | undefined;
   for (const statement of topLevelStatements(css)) {
     if (statement.name === "import") {
-      const match = importTarget.exec(statement.prelude.replace(/\/\*[\s\S]*?\*\//g, " "));
+      const match = importTarget.exec(withoutComments(statement.prelude));
       const specifier = match?.[2] ?? match?.[4];
       if (specifier) {
         const after = blocker && (blocker.name ? `@${blocker.name}` : "a style rule");

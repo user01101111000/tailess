@@ -48,8 +48,9 @@ src/
                 # a few at a time
   integration/  # inject.ts writes the @source inline(…) prelude, theme.ts reads
                 # @theme / @custom-variant, merge.ts finds the classes tailwind-merge
-                # misreads, entry.ts finds the Tailwind entry and stylesheet.ts the
-                # file an @import names,
+                # misreads, notes.ts makes findings of those two, css.ts tells the
+                # at-rules of a stylesheet from its comments and strings, entry.ts finds
+                # the Tailwind entry and stylesheet.ts the file an @import names,
                 # share.ts says which classes each of several stylesheets needs, by
                 # what its Tailwind reads (reach.ts) and what its pages import
                 # (pages.ts), awaited.ts finds the modules that an import names and that
@@ -219,7 +220,7 @@ project actually promises:
 | The key set | Keys are only ever **added**. One is removed only if Tailwind removes the variant. |
 | `tailess/vite`, `tailess/postcss` and their options | Same as the helpers. The plugin's *shape* — a default export that is the creator itself — never changes; a named export there breaks every string-named PostCSS config. |
 | `tailess check` exit codes | `0`, `1` and `2` mean what the README says and will not be renumbered. New failures reuse the existing three. |
-| `tailess/build` | Newer and narrower. Expect it to grow; anything removed gets a minor and a note. |
+| `tailess/build` | Same as the helpers. It can grow, and so can what it returns: a result gains a field, a diagnostic's `kind` a value. A name goes in only when a caller outside this repository needs it, since taking one back is a breaking change. |
 | Anything reachable only through `dist/` internals | Not a surface. It may change in a patch. |
 
 **Deprecation.** A helper on the way out keeps working for at least one minor, with a

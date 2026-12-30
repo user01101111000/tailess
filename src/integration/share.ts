@@ -2,10 +2,11 @@
 import { dirname, join, relative } from "node:path";
 import { type CollectResult, defaultExtensions, listFiles, namesIn } from "../extract/collect.js";
 import { onDisk } from "../extract/packages.js";
-import { isTailwindEntry, readStylesheet, resolveWithNode } from "./entry.js";
+import { readText } from "../extract/read.js";
+import { atRulesIn } from "./css.js";
+import { isTailwindEntry } from "./entry.js";
 import { type Pages, pagesOf } from "./pages.js";
 import {
-  atRulesIn,
   namesFiles,
   readerOf,
   readSheet,
@@ -55,8 +56,8 @@ const isStylesheet = (file: string): boolean => file.endsWith(".css");
 async function entriesAmong(files: readonly string[]): Promise<string[]> {
   const entries = await Promise.all(
     files.filter(isStylesheet).map(async (file) => {
-      const css = (await readStylesheet(file)) ?? "";
-      return (await isTailwindEntry(css, file, undefined, undefined, resolveWithNode)) ? file : [];
+      const css = (await readText(file)) ?? "";
+      return (await isTailwindEntry(css, file)) ? file : [];
     }),
   );
   return entries.flat();
@@ -105,7 +106,7 @@ async function lookAround(scan: CollectResult, project: Project, home: string): 
   }
   const sheets = await Promise.all(
     entries.map(async (file): Promise<Entry> => {
-      const css = (await readStylesheet(file)) ?? "";
+      const css = (await readText(file)) ?? "";
       const { reach, imports } = await readSheet(file, atRulesIn(css));
       if (reach === undefined) return { file, imports };
       // What Tailwind finds by itself is in the package, wherever else tailess is told to look.

@@ -33,14 +33,14 @@ const continuesName = (ch: string): boolean =>
   /[\w-]/.test(ch) || (ch.codePointAt(0) as number) >= 0x80;
 
 /**
- * True if `css` contains a rule for `cls`.
+ * True if `css` contains a rule for `cls`, spelled as Tailwind spells it.
  *
  * The match has to end where the selector does. A plain `includes` says `xl` resolves
  * because `.xl\:text-2xl` starts the same way, and says `md:p-4` resolves because
  * `.md\:p-40` does — the first reports a healthy build, the second hides a broken one.
  * A backslash counts as a continuation too, since that is how the next `:` is escaped.
  */
-export function hasRule(css: string, cls: string): boolean {
+export function hasSelector(css: string, cls: string): boolean {
   const selector = selectorFor(cls);
   let at = css.indexOf(selector);
   while (at !== -1) {
@@ -61,7 +61,7 @@ const invalid = (code: number): boolean =>
 /**
  * Every class name a selector in `css` names, with its escapes undone.
  *
- * {@link hasRule} looks for the spelling Tailwind writes. What a build wrote may have
+ * {@link hasSelector} looks for the spelling Tailwind writes. What a build wrote may have
  * passed through its own minifier, which can spell the same class another way: `\3a `
  * is the colon `\:` is, to a browser, and a class it finds one way and not the other
  * would be reported missing from a working build. So a build's CSS is asked both ways,
@@ -124,4 +124,36 @@ export function classesIn(css: string): Set<string> {
     i = j;
   }
   return found;
+}
+
+/** Whether a class has a rule in `css`, asked both ways: see {@link classesIn}. */
+export function rulesOf(css: string): (cls: string) => boolean {
+  // Read once, and only when a class is not found the way Tailwind spells it.
+  let names: Set<string> | undefined;
+  return (cls) => {
+    if (hasSelector(css, cls)) return true;
+    names ??= classesIn(css);
+    return names.has(cls);
+  };
+}
+
+/** The stylesheets {@link hasRule} was asked about last: as many as one build may write. */
+const asked = new Map<string, (cls: string) => boolean>();
+const maxAsked = 16;
+
+/**
+ * Whether the stylesheet `css` has a rule for the class `cls`.
+ *
+ * It is made to be asked of the CSS a build wrote, once for each class. A minifier spells some
+ * classes its own way. For `2xl:flex`, Tailwind writes `.\32 xl\:flex` and esbuild
+ * `.\32xl\:flex`, and both are found.
+ */
+export function hasRule(css: string, cls: string): boolean {
+  let has = asked.get(css);
+  if (has === undefined) {
+    if (asked.size === maxAsked) asked.clear();
+    has = rulesOf(css);
+    asked.set(css, has);
+  }
+  return has(cls);
 }

@@ -1403,9 +1403,8 @@ Every exported type, grouped by what it is for. A test holds this list to what
 
 The plugin option types are on their own entries: `TailessViteOptions` from
 `tailess/vite`, `TailessPostcssOptions` from `tailess/postcss`, and `CollectOptions`,
-`CollectResult`, `FileDiagnostic`, `Diagnostic`, `DiagnosticMode`, `CollectedTheme`,
-`BreakpointDecl`, `ThemeDecl`, `UtilityDecl` and `Misread` from
-[`tailess/build`](#tailessbuild--the-scanner-as-a-library).
+`CollectResult`, `Diagnostic`, `FileDiagnostic`, `DiagnosticMode`, `EntryOptions` and
+`PreludeOptions` from [`tailess/build`](#tailessbuild--the-scanner-as-a-library).
 
 ## Styles in their own file
 
@@ -2393,47 +2392,63 @@ plugin counts as generated rather than missing.
 
 ## `tailess/build` — the scanner, as a library
 
-Everything here that is not the runtime rests on one question — *which classes can this
-source build at runtime?* — and the two plugins and the binary were the only ways to ask.
-A webpack or rspack loader, an esbuild plugin, an Astro or Nuxt module, an editor
-extension, a lint rule, your own CI script: all of them need the same answer.
+The two plugins and the `tailess` command rest on one question: *which classes can this
+source build at runtime?* This entry answers it for what they do not cover: a webpack or
+Rspack loader, an esbuild plugin, an editor extension, a lint rule, your own CI script.
 
-```ts
-import { collect, buildPrelude, diagnose, themeDiagnostics } from "tailess/build";
+Say Tailwind runs as a webpack loader, with no PostCSS that `tailess/postcss` could join.
+A loader of your own hands it the classes. Loaders run from the last one in `use` to the
+first, so this one goes after Tailwind's:
 
-const { classes, files, diagnostics } = await collect({ roots: ["src"] });
-const css = buildPrelude(classes);   // the @source inline(...) Tailwind needs
+```js
+// tailess-loader.mjs
+import { buildPrelude, collect, diagnoseStylesheet, isTailwindEntry } from "tailess/build";
+
+export default async function tailess(css) {
+  const file = this.resourcePath;
+  if (!(await isTailwindEntry(css, file))) return css;
+
+  const scan = await collect({ roots: [this.rootContext] });
+  for (const path of scan.files) this.addDependency(path);
+  for (const path of scan.folders) this.addContextDependency(path);
+  for (const found of await diagnoseStylesheet(css, file, scan)) {
+    this.emitWarning(new Error(`${found.file}: ${found.message}`));
+  }
+  return `${css}\n${buildPrelude(scan.classes, scan)}`;
+}
 ```
 
-It is Node-only — it walks the file system — which is why it is a subpath rather than
-part of `tailess` itself: the runtime pulls in no Node types at all, and that stays true.
-Hand `diagnose` a file's path along with its code, since what is a comment depends on the
-language the file is in. The rest of what it exports, which a test holds to
-`src/build.ts`:
+All of it runs in Node.js, and none of it belongs in the browser:
 
 | | |
 | --- | --- |
-| **Source files** | `extractClasses` `isScannable` `normalizeExtensions` `defaultExtensions` `defaultIgnore` `clearCache` |
-| **Stylesheets** | `isTailwindEntry` `isTailwindSpecifier` `hasUtilitiesAtRule` `importSpecifiers` `tailwindPrefixIn` |
-| **The theme in them** | `collectTheme` `collectBreakpoints` `breakpointsIn` `customVariantsIn` `hasJsConfig` |
-| **The marker** the browser check looks for | `markerRule` `markerProperty` |
-| **Printing** what `diagnose` found | `reportDiagnostics` `clearReported` |
-| **Compiled CSS** | `hasRule` `selectorFor` |
-| **The merge note** | `misreadClasses` `mergeDiagnostics` `explainMisreads` |
+| `collect({ roots })` | Reads a project. Returns its `classes`, its `diagnostics`, and what a dev server should watch: `files`, the ones it read, and `folders`, where new ones can appear. |
+| `isTailwindEntry(css, file)` | Whether Tailwind puts its utilities in this stylesheet. In any other, the classes can stay behind as text. |
+| `buildPrelude(classes, scan)` | The CSS that hands them to Tailwind. It goes at the end of the stylesheet: there is a rule in it, and CSS ignores an `@import` that follows one. |
+| `diagnoseStylesheet(css, file, scan)` | All that the plugins report: what the scan found, and what takes the stylesheet to know. |
+| `reportDiagnostics(found, root, mode)` | Prints findings the way the plugins do, each once. With `"error"` it throws after the last. |
+| `extractClasses(code, file)` | The classes of one file, such as the one open in an editor. |
+| `diagnose(code, file)` | The findings in one file. |
+| `hasRule(css, cls)` | Whether the CSS that a build wrote has a rule for a class, minified or not. |
+| `defaultExtensions` | The `extensions` that `collect` reads when you give it none. |
+| `clearCache()` | Forgets the files `collect` has read. It reads one again by itself when the file changes, so this only gives the memory back. |
 
-`extractClasses(code)` and `diagnose(code, file)` see one file and nothing around it. A
-[map imported from another one](#a-map-in-a-variable) takes `collect`, which reads the two
-together.
-
-For a dev server, `collect` also returns what to watch: `files`, the ones it read, and
-`folders`, where new ones can appear. The project's own folder is not among those once
-`node_modules` or a build's output is in it, since many bundlers watch everything below a
-folder they are given.
-
-The merge note is three calls: `misreadClasses(theme.tokens, theme.utilities)` on what
-`collectTheme` read, `mergeDiagnostics(misread, ownMerge)` with the `ownMerge` that
-`collect` returns, and `explainMisreads(diagnostics, misread)` over the scan's findings, so
-a class dropped for one the CSS says is of another kind is told so.
+- **An `@import` through an alias** is one only your bundler can follow. Give
+  `isTailwindEntry` its resolver as `{ resolve }`, a function that takes what the `@import`
+  names and the file it stands in, and returns the path of a file.
+- **A class you add while a dev server runs** gets its CSS with Tailwind 4.3.4 or later.
+  Tailwind's own loaders before it look at the date of the stylesheet and not at its text,
+  so they read the list again when you save the stylesheet. The two plugins hand the list
+  over in a file, which every version reads again.
+- **`folders` leaves out the project's own folder** once `node_modules` or a build's output
+  is in it, since many bundlers watch everything below a folder they are given. An output
+  folder that is not called `dist`, `build` or `out` is taken for source. Name it in
+  `ignore`, or [each build starts the next](#troubleshooting).
+- **`extractClasses` and `diagnose` see one file** and nothing around it. A
+  [map imported from another one](#a-map-in-a-variable) takes `collect`, which reads the two
+  together.
+- **Leave room for more.** What these return can gain a field, and a finding's `kind` a value
+  that you do not know yet.
 
 ## `tailess emit` — the stylesheet, as a file
 
@@ -2936,7 +2951,7 @@ tailess is `0.x`, which on its own promises nothing. What it does promise
   called out at the top of its changelog entry with the line to change. Fixes are patches.
 - Keys are only ever added. One goes away only if Tailwind removes the variant.
 - `tailess check` keeps its exit codes: `0`, `1` and `2` mean what this README says.
-- `tailess/build` is newer and may grow; anything removed from it gets a minor and a note.
+- `tailess/build` keeps the promise the helpers do. It can grow, and so can what it returns.
 - Anything reachable only through `dist/` internals is not a surface, and may change in a
   patch.
 

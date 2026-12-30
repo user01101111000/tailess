@@ -2,9 +2,10 @@
 import { join, resolve } from "node:path";
 import { collect } from "../extract/collect.js";
 import { awaitedBy } from "../integration/awaited.js";
-import { isTailwindEntry, isTailwindSpecifier, resolveWithNode } from "../integration/entry.js";
+import { isTailwindEntry } from "../integration/entry.js";
 import { sourceLiterals } from "../integration/inject.js";
-import { explainMisreads, mergeDiagnostics, misreadClasses } from "../integration/merge.js";
+import { explainMisreads } from "../integration/merge.js";
+import { readTheme, themeNotes } from "../integration/notes.js";
 import { readOptions } from "../integration/options.js";
 import { namesFiles, readSheet, type Stylesheet } from "../integration/reach.js";
 import {
@@ -21,7 +22,6 @@ import {
   type Sidecar,
   sidecarScope,
 } from "../integration/sidecar.js";
-import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 import { configureProperty, markerProperty } from "../internal/marker.js";
 
 /**
@@ -161,36 +161,16 @@ export interface TailessPostcssPlugin {
 }
 
 /**
- * True if Tailwind will emit utilities into this stylesheet. Reads the AST rather
- * than stringifying it, then defers to {@link isTailwindEntry} to follow relative
- * `@import`s when Tailwind isn't imported here directly.
+ * True if Tailwind will emit utilities into this stylesheet: {@link isTailwindEntry}, handed
+ * the at-rules that decide it. Those are few, and a stylesheet can be megabytes to write out.
  */
 async function isTailwindStylesheet(root: Root, from: string | undefined): Promise<boolean> {
-  const imports: string[] = [];
-  let direct = false;
-
-  root.walkAtRules((rule) => {
-    // PostCSS reports the name as written, and an at-rule name is ASCII
-    // case-insensitive in CSS — `@Import "tailwindcss"` is the same rule.
-    const name = rule.name.toLowerCase();
-    if (name === "import") {
-      const specifier = /["']([^"']+)["']/.exec(rule.params)?.[1];
-      if (specifier) {
-        if (isTailwindSpecifier(specifier)) direct = true;
-        else imports.push(specifier);
-      }
-    } else if (name === "tailwind" && /^\s*(?:utilities|all)\b/i.test(rule.params)) {
-      direct = true;
-    }
-    return direct ? false : undefined;
+  let css = "";
+  root.walkAtRules(({ name, params }) => {
+    if (/^(?:import|tailwind)$/i.test(name)) css += `@${name} ${params};\n`;
+    return undefined;
   });
-
-  if (direct) return true;
-  if (imports.length === 0) return false;
-
-  // Hand the shared resolver just the import list to follow.
-  const css = imports.map((specifier) => `@import "${specifier}";`).join("\n");
-  return isTailwindEntry(css, from, undefined, undefined, resolveWithNode);
+  return css !== "" && isTailwindEntry(css, from);
 }
 
 /**
@@ -419,8 +399,7 @@ const tailessPostcss = Object.assign(
         // invisible to the source scan — and three of the four ways it can are
         // silent. This is the one place the CSS itself is in hand. Read before the scan,
         // whose dead-class findings it explains: see `explainMisreads`.
-        const theme = await collectTheme(themeSource(root), from);
-        const misread = misreadClasses(theme.tokens, theme.utilities);
+        const theme = await readTheme(themeSource(root), from);
 
         const sheet = await sheetOf(root, from);
         const scanned = await collect({
@@ -429,17 +408,7 @@ const tailessPostcss = Object.assign(
           extensions: options.extensions,
           provenance: sheet !== undefined && namesFiles(sheet),
         });
-        const {
-          files,
-          roots,
-          folders,
-          extensions,
-          diagnostics,
-          keys,
-          configures,
-          prefixes,
-          ownMerge,
-        } = scanned;
+        const { files, roots, folders, extensions, diagnostics, configures } = scanned;
         const { classes, others } = await shareOf(sheet, scanned, {
           roots: [process.cwd(), ...roots],
           ignore: options.ignore,
@@ -447,7 +416,7 @@ const tailessPostcss = Object.assign(
         });
 
         reportDiagnostics(
-          explainMisreads(diagnostics, misread),
+          explainMisreads(diagnostics, theme.misread),
           process.cwd(),
           options.diagnostics,
         );
@@ -460,10 +429,7 @@ const tailessPostcss = Object.assign(
         }
 
         reportDiagnostics(
-          [
-            ...themeDiagnostics(theme.breakpoints, theme.variants, theme.prefix, keys, prefixes),
-            ...mergeDiagnostics(misread, ownMerge),
-          ].map((d) => ({ ...d, file: from ?? "your stylesheet" })),
+          themeNotes(theme, from ?? "your stylesheet", scanned),
           process.cwd(),
           options.diagnostics,
         );

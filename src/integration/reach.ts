@@ -1,31 +1,12 @@
 /// <reference types="node" />
 import { realpath } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fixedPart } from "../extract/modules.js";
 import { onDisk } from "../extract/packages.js";
 import { readFolder } from "../extract/read.js";
-import { type ImportResolver, maxDepth, readStylesheet, remote, resolveWithNode } from "./entry.js";
-import { stylesheetPath } from "./stylesheet.js";
-
-/** An at-rule: its name, and what stands before its `;` or its block. */
-export interface AtRule {
-  name: string;
-  params: string;
-}
-
-const quoted = String.raw`"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'`;
-const commentOrQuoted = new RegExp(String.raw`/\*[\s\S]*?\*/|${quoted}`, "g");
-const quotedOrAtRule = new RegExp(String.raw`${quoted}|@([\w-]+)((?:${quoted}|[^;{}"'])*)`, "g");
-
-/** The at-rules of `css`, in order. A wildcard in quotes, `"../src/**"`, opens no comment. */
-export function atRulesIn(css: string): AtRule[] {
-  const code = css.replace(commentOrQuoted, (found) => (found.startsWith("/*") ? " " : found));
-  const rules: AtRule[] = [];
-  for (const [, name, params = ""] of code.matchAll(quotedOrAtRule)) {
-    if (name !== undefined) rules.push({ name, params: params.trim() });
-  }
-  return rules;
-}
+import { type AtRule, atRulesIn, isReference } from "./css.js";
+import { maxDepth } from "./entry.js";
+import { type ImportResolver, readImport, remote } from "./stylesheet.js";
 
 /** The files a stylesheet's Tailwind reads, as absolute paths. */
 export interface Reach {
@@ -114,7 +95,7 @@ const packagePlugin = /^["'](?:@[\w.-]+\/)?[\w-][\w.-]*["'/]/;
 export async function readSheet(
   file: string,
   rules: readonly AtRule[],
-  resolveImport: ImportResolver = resolveWithNode,
+  resolveImport?: ImportResolver,
 ): Promise<Stylesheet> {
   const reach: Reach = { all: false, in: [], out: [] };
   const imports = new Set<string>();
@@ -158,10 +139,10 @@ export async function readSheet(
       } else if (name === "import" || name === "reference") {
         const [all = "", double, single, bare] = imported.exec(params) ?? [];
         const specifier = double ?? single ?? bare ?? "";
-        if (specifier === "" || (remote.test(specifier) && !isAbsolute(specifier))) continue;
+        if (specifier === "" || remote.test(specifier)) continue;
         const options = params.slice(all.length);
         const part = tailwind.exec(specifier);
-        const emits = live && name === "import" && !/\breference\b/.test(options);
+        const emits = live && name === "import" && !isReference(options);
         if (part) {
           if (emits && part[1] === undefined) utilities(source(options));
           continue;
@@ -188,32 +169,6 @@ export async function readSheet(
   // All of `node_modules` is more than can be looked through for links: see `located`.
   if (reach.in.some((folder) => basename(folder) === "node_modules")) known = false;
   return { file, reach: known && settled ? reach : undefined, imports: [...imports] };
-}
-
-/** Find and read what the `@import` of `specifier` in the stylesheet `from` names. */
-async function readImport(
-  specifier: string,
-  from: string,
-  resolveImport: ImportResolver,
-): Promise<{ file: string; css: string } | undefined> {
-  const base = dirname(from);
-  const beside = async () => resolve(base, specifier);
-  const places = specifier.startsWith(".")
-    ? [beside]
-    : [
-        () => resolveImport(specifier, from),
-        () => stylesheetPath(specifier, base),
-        // `@import "theme.css"` is the file beside, to Vite.
-        beside,
-      ];
-  for (const place of places) {
-    const file = await place().catch(() => undefined);
-    // A bundler's resolver answers with the JavaScript a package has under the same name.
-    if (file === undefined || /\.[cm]?[jt]sx?$/.test(file)) continue;
-    const css = await readStylesheet(file);
-    if (css !== undefined) return { file, css };
-  }
-  return undefined;
 }
 
 /** Whether a stylesheet may do without a class: one that names no files never does. */

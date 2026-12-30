@@ -369,36 +369,39 @@ function bucketTokens(argText: string | undefined): string[] {
 }
 
 /**
- * Enumerate every Tailwind class a tailess call site *could* produce, so they can
- * be handed to Tailwind's scanner — which only ever sees literal class strings and
+ * Enumerate every Tailwind class a tailess call site in one file *could* produce, so they
+ * can be handed to Tailwind's scanner — which only ever sees literal class strings and
  * therefore misses the prefixes tailess builds at runtime.
  *
  * The result deliberately over-approximates: both branches of a ternary and every
  * entry of a conditional object are emitted, since either may appear at runtime.
  * A few extra unused candidates cost nothing; a missing one costs you the style.
  *
- * Except where the extra one is a variant. What a helper builds a variant from is read
- * from the parts its argument can be ({@link valueStrings}), not every literal in it: a
- * condition's `"touch"` in `on(mode === "touch" ? "active" : "hover", …)` made
- * `touch:underline`, a class whose utility resolves on its own, so `check` reported the
- * variant as one with no rule — and failed code that works.
- *
- * A map or a recipe's config held in a variable of the file is read as if it stood in the
- * call (`names.ts`). Values that aren't statically knowable — a class in a variable, an
- * interpolated template, a parameter, an import, which takes the other file to read —
- * cannot be recovered and are skipped.
+ * Values that aren't statically knowable — a class in a variable, an interpolated template,
+ * a parameter — cannot be recovered and are skipped. So is a map that the file imports, which
+ * takes the other file to read: `collect` does.
  *
  * @param code Source text of a file (ts/tsx/js/jsx/vue/svelte/…).
+ * @param file Its path, which says what language that is. Without it, the code has to.
  * @returns Sorted, de-duplicated, `@source inline`-safe class names.
  */
-export function extractClasses(code: string): string[] {
-  return classesIn(sourceOf(code));
+export function extractClasses(code: string, file?: string): string[] {
+  return classesIn(sourceOf(code, file));
 }
 
 /**
  * {@link extractClasses}, for a file that may be read together with what it imports, and
  * reading only the calls `counts` accepts: what those alone build, so a class stacked by a
  * nested call takes both of them.
+ *
+ * It finds more than there is, except where the extra one is a variant. What a helper builds
+ * a variant from is read from the parts its argument can be ({@link valueStrings}), not every
+ * literal in it: a condition's `"touch"` in `on(mode === "touch" ? "active" : "hover", …)` made
+ * `touch:underline`, a class whose utility resolves on its own, so `check` reported the
+ * variant as one with no rule — and failed code that works.
+ *
+ * A map or a recipe's config held in a variable of the file is read as if it stood in the
+ * call (`names.ts`).
  */
 export function classesIn(
   source: Source,

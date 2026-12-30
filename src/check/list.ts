@@ -2,14 +2,9 @@
 import { basename, dirname, isAbsolute, normalize, relative, resolve, sep } from "node:path";
 import { collect } from "../extract/collect.js";
 import { readText } from "../extract/read.js";
-import {
-  importSpecifiers,
-  isTailwindEntry,
-  maxDepth,
-  remote,
-  resolveWithNode,
-} from "../integration/entry.js";
-import { packageOf } from "../integration/stylesheet.js";
+import { importRulesIn } from "../integration/css.js";
+import { isTailwindEntry, maxDepth } from "../integration/entry.js";
+import { packageOf, remote } from "../integration/stylesheet.js";
 import { markerProperty } from "../internal/marker.js";
 import { readPackage, repositoryOf } from "./read.js";
 
@@ -206,7 +201,7 @@ export async function importedBy(sheet: string): Promise<Imported[]> {
   const seen = new Set([resolve(sheet)]);
   const own = await packageOf(sheet);
   const follow = async (from: string, css: string, depth: number): Promise<void> => {
-    for (const specifier of importSpecifiers(css.replace(/\/\*[\s\S]*?\*\//g, ""))) {
+    for (const { specifier } of importRulesIn(css)) {
       // A URL is never a file `emit` wrote. Anything else is tried beside the stylesheet,
       // which is where a package name fails to be found, too.
       if (remote.test(specifier)) continue;
@@ -285,9 +280,7 @@ export async function entriesOf(cwd: string): Promise<string[]> {
     if (await inNestedPackage(cwd, sheet)) continue;
     const css = await readText(sheet);
     if (css === undefined) continue;
-    if (await isTailwindEntry(css, sheet, undefined, undefined, resolveWithNode)) {
-      entries.push(sheet);
-    }
+    if (await isTailwindEntry(css, sheet)) entries.push(sheet);
   }
   return entries;
 }

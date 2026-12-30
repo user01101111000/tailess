@@ -1820,6 +1820,49 @@ describe("stylesheets imported from packages", () => {
     const { code } = await check();
     expect(code).toBe(0);
   });
+
+  it("compiles one whose Tailwind comes from a package, with what it adds itself", async () => {
+    // It was not known for an entry, so a breakpoint of its own was nobody's, and the class a
+    // build styles failed the gate.
+    const exports = { ".": { style: "./tw.css", default: "./index.js" } };
+    await pkg("@acme/tailwind", { exports }, "tw.css", `@import "tailwindcss";`);
+    const css = `@import "@acme/tailwind";\n@theme { --breakpoint-3xl: 120rem; }`;
+    const found = await verdict({ "a.tsx": `withPrefix("3xl", "p-4")` }, css);
+    expect(found).toMatchObject({ code: 0, broken: {}, checked: 1 });
+  });
+
+  it("finds the file beside that an import names without a dot, as Vite does", async () => {
+    // Tailwind's own resolver looks for a package called `base.css`, and the gate gave up on a
+    // project that builds.
+    const tree = {
+      "a.tsx": `withPrefix("3xl", "p-4") + withPrefix("tall", "p-6")`,
+      "base.css": `@import "tailwindcss";\n@import "styles/tall";`,
+      "styles/tall.css": "@custom-variant tall (@media (min-height: 60rem));",
+    };
+    const css = `@import "base.css";\n@theme { --breakpoint-3xl: 120rem; }`;
+    expect(await verdict(tree, css)).toMatchObject({ code: 0, broken: {}, checked: 2 });
+    // The same where Tailwind has no Node host to ask, as in Bun.
+    await pkg("@tailwindcss/node", { main: "./index.js" }, "index.js", "module.exports = {};");
+    expect(await verdict(tree, css)).toMatchObject({ code: 0, broken: {}, checked: 2 });
+  });
+
+  it("leaves the stylesheet of a package to Tailwind's own resolver", async () => {
+    // That one goes by the `style` condition, where Node goes by `default`.
+    const exports = { "./theme.css": { style: "./own.css", default: "./other.css" } };
+    await pkg("@acme/theme", { exports }, "other.css", "");
+    await pkg("@acme/theme", { exports }, "own.css", "@theme { --breakpoint-3xl: 120rem; }");
+    const css = `@import "tailwindcss";\n@import "@acme/theme/theme.css";`;
+    const found = await verdict({ "a.tsx": `withPrefix("3xl", "p-4")` }, css);
+    expect(found).toMatchObject({ code: 0, broken: {}, checked: 1 });
+  });
+
+  it("says which import it could not find", async () => {
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4" })`);
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";\n@import "missing.css";`);
+    await expect(check()).rejects.toThrow("Can't resolve 'missing.css'");
+    await pkg("@tailwindcss/node", { main: "./index.js" }, "index.js", "module.exports = {};");
+    await expect(check()).rejects.toThrow('could not resolve "missing.css"');
+  });
 });
 
 describe("tailess emit", () => {

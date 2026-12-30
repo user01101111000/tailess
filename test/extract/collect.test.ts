@@ -165,6 +165,35 @@ describe("collect", () => {
     expect((await collect({ roots: [dir], extensions: ["txt"] })).classes).toEqual(["md:skipped"]);
   });
 
+  it("takes any kind of list, and a string for a list of one", async () => {
+    // Each of these passes the compiler. An iterator was read twice, so the scan got nothing
+    // of it, and a string was read as its letters: no file is a `t`, and no class was found.
+    await mkdir(join(dir, "vendor"));
+    await writeFile(join(dir, "a.tsx"), `ss({ md: "p-1" })`);
+    await writeFile(join(dir, "b.vue"), `<i :class="ss({ md: 'p-2' })" />`);
+    await writeFile(join(dir, "vendor", "c.tsx"), `ss({ md: "p-3" })`);
+    const classes = async (options: Omit<Parameters<typeof collect>[0], "roots">) =>
+      (await collect({ roots: [dir], ...options })).classes;
+
+    const tsx = ["md:p-1", "md:p-3"];
+    for (const extensions of [["tsx"], new Set(["tsx"]), new Set(["tsx"]).values(), "tsx"]) {
+      expect(await classes({ extensions }), String(extensions)).toEqual(tsx);
+    }
+    const kept = ["md:p-1", "md:p-2"];
+    for (const ignore of [
+      ["vendor"],
+      new Set(["vendor"]),
+      new Set(["vendor"]).values(),
+      "vendor",
+    ]) {
+      expect(await classes({ ignore }), String(ignore)).toEqual(kept);
+    }
+    for (const roots of [[dir], new Set([dir]), new Set([dir]).values(), dir]) {
+      expect((await collect({ roots })).classes, String(roots)).toHaveLength(3);
+      expect(await listFiles({ roots: dir })).toHaveLength(3);
+    }
+  });
+
   it("accepts a single file as a root", async () => {
     const file = join(dir, "only.tsx");
     await writeFile(file, `ss({ lg: "grid" })`);

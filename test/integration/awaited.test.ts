@@ -39,7 +39,7 @@ async function awaited(
   { roots = ["."], ...options }: Partial<CollectOptions> = {},
 ): Promise<{ files: string[]; folders: string[] }> {
   await put({ "package.json": "{}", "node_modules/react/index.js": "", ...files });
-  const scan = await collect({ roots: roots.map((root) => join(dir, root)), ...options });
+  const scan = await collect({ roots: [...roots].map((root) => join(dir, root)), ...options });
   const found = await awaitedBy(scan, options.ignore);
   return { files: named(found.files), folders: named(found.folders) };
 }

@@ -12,7 +12,7 @@ import {
   utilityList,
 } from "../../src/check/verify.js";
 import { extractClasses } from "../../src/extract/extract.js";
-import { classesIn, hasRule } from "../../src/internal/selector.js";
+import { classesIn, hasSelector } from "../../src/internal/selector.js";
 
 /**
  * `tailess check` exists because everything else proves the *bridge* and nothing
@@ -215,21 +215,21 @@ describe("asking whether a stylesheet has a rule for a class", () => {
     // Both directions of the same mistake. Reading a longer class as a shorter one
     // reports a healthy build; reading a shorter one as present hides a broken class,
     // which is the failure this whole package is about.
-    expect(hasRule(".xl\\:text-2xl { font-size: 1.5rem }", "xl")).toBe(false);
-    expect(hasRule(".md\\:p-40 { padding: 10rem }", "md:p-4")).toBe(false);
-    expect(hasRule(".p-40 { padding: 10rem }", "p-4")).toBe(false);
+    expect(hasSelector(".xl\\:text-2xl { font-size: 1.5rem }", "xl")).toBe(false);
+    expect(hasSelector(".md\\:p-40 { padding: 10rem }", "md:p-4")).toBe(false);
+    expect(hasSelector(".p-40 { padding: 10rem }", "p-4")).toBe(false);
   });
 
   it("finds the class when it really is there", () => {
-    expect(hasRule(".xl\\:text-2xl { font-size: 1.5rem }", "xl:text-2xl")).toBe(true);
+    expect(hasSelector(".xl\\:text-2xl { font-size: 1.5rem }", "xl:text-2xl")).toBe(true);
     // Whatever follows the selector — a compound selector, a combinator, a comma or
     // the brace — ends the class name.
-    expect(hasRule(".p-4.flex { }", "p-4")).toBe(true);
-    expect(hasRule(".p-4 > * { }", "p-4")).toBe(true);
-    expect(hasRule(".p-40, .p-4 { }", "p-4")).toBe(true);
-    expect(hasRule(".p-4:hover { }", "p-4")).toBe(true);
+    expect(hasSelector(".p-4.flex { }", "p-4")).toBe(true);
+    expect(hasSelector(".p-4 > * { }", "p-4")).toBe(true);
+    expect(hasSelector(".p-40, .p-4 { }", "p-4")).toBe(true);
+    expect(hasSelector(".p-4:hover { }", "p-4")).toBe(true);
     // A leading digit is a hex escape, trailing space and all.
-    expect(hasRule(".\\32 xl\\:flex { }", "2xl:flex")).toBe(true);
+    expect(hasSelector(".\\32 xl\\:flex { }", "2xl:flex")).toBe(true);
   });
 
   it("finds a class with characters outside ASCII, which Tailwind leaves bare", async () => {
@@ -246,9 +246,9 @@ describe("asking whether a stylesheet has a rule for a class", () => {
       "after:content-['🎉']",
     ];
     const css = await build(`@import "tailwindcss";`, classes);
-    expect(classes.filter((cls) => !hasRule(css, cls))).toEqual([]);
+    expect(classes.filter((cls) => !hasSelector(css, cls))).toEqual([]);
     // And a longer name is still a longer name when it continues past ASCII.
-    expect(hasRule(".geö { }", "ge")).toBe(false);
+    expect(hasSelector(".geö { }", "ge")).toBe(false);
   });
 });
 
@@ -335,11 +335,11 @@ describe("reading the class names a build's CSS has rules for", () => {
     expect([...classesIn(css)]).toEqual(["a", "b"]);
   });
 
-  it("agrees with hasRule on the compiler's own output", async () => {
+  it("agrees with hasSelector on the compiler's own output", async () => {
     const classes = ["md:p-4", "2xl:flex", "md:w-1/2", "w-[var(--w)]", "has-[[lang='日本']]:p-5"];
     const css = await build(`@import "tailwindcss";`, classes);
     const found = classesIn(css);
     expect(classes.filter((cls) => !found.has(cls))).toEqual([]);
-    expect(classes.filter((cls) => !hasRule(css, cls))).toEqual([]);
+    expect(classes.filter((cls) => !hasSelector(css, cls))).toEqual([]);
   });
 });
