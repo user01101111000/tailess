@@ -140,9 +140,9 @@ describe.runIf(built)("built plugin entry points", () => {
     }
   });
 
-  it("shares the scanner cache between the CommonJS entries", async () => {
-    // Each CommonJS entry bundles its own copy of the scanner, so clearCache() from
-    // tailess/build did not reach the PostCSS plugin's cache.
+  it("shares the scanner cache between the ES module and CommonJS builds", async () => {
+    // Each build has the scanner once, so clearCache() from the ES module's tailess/build
+    // would not reach the cache of a PostCSS plugin that a config names by string.
     const { mkdtemp, readFile, rm, utimes, writeFile } = await import("node:fs/promises");
     const { join } = await import("node:path");
     const dir = await mkdtemp(
@@ -152,7 +152,7 @@ describe.runIf(built)("built plugin entry points", () => {
       const file = join(dir, "a.tsx");
       const old = new Date(Date.now() - 60_000);
       const plugin = require(dist("postcss/index.cjs"));
-      const build = require(dist("build.cjs"));
+      const build = await import(pathToFileURL(dist("build.js")).href);
       /** The candidate list the plugin wrote, read from the sidecar the entry imports. */
       const run = async () => {
         const { css } = await postcss([

@@ -1,48 +1,67 @@
-import { defineConfig } from "tsup";
+import { existsSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { defineConfig, type Options } from "tsup";
 
-const shared = {
-  format: ["esm", "cjs"] as const,
+/** What the app imports. Built on its own, so nothing the build half needs decides how it is cut. */
+const runtime = { index: "src/index.ts" };
+
+/** What runs in the user's build. */
+const plugins = {
+  build: "src/build.ts",
+  "postcss/index": "src/postcss/index.ts",
+  "vite/index": "src/vite/index.ts",
+};
+
+/**
+ * Every module is in the package once per format, in a chunk that the entries share, and
+ * `test/package.test.ts` keeps it so. The scanner is most of the code. With each
+ * CommonJS entry and the CLI holding a copy of their own, it was in there five times.
+ */
+const shared: Options = {
   tsconfig: "tsconfig.build.json",
-  sourcemap: true,
   treeshake: true,
+  // Not minified, for whoever reads a stack trace: Node prints the line that threw, and in a
+  // minified file that is the whole file.
   minify: false,
+  // For the same reason nobody needs source maps here. They hold a copy of the source, its
+  // comments too, and were a third of what npm installs.
+  sourcemap: false,
   // Keep the `node:` prefix the source is written with. tsup strips it by default
   // for pre-Node-14 compatibility, turning `node:fs/promises` into bare
   // `fs/promises` — which Node still resolves, but which reads as an npm package to
   // bundlers and to non-Node runtimes.
   removeNodeProtocol: false,
+  outExtension: ({ format }) => ({ js: format === "cjs" ? ".cjs" : ".js" }),
 };
 
-export default defineConfig([
-  {
-    ...shared,
-    entry: {
-      index: "src/index.ts",
-      build: "src/build.ts",
-      "postcss/index": "src/postcss/index.ts",
-      "vite/index": "src/vite/index.ts",
+/**
+ * Delete the last build. A chunk is named after what is in it, so an old one would stay behind.
+ *
+ * Not with tsup's `clean`: the builds below run side by side, and one would delete what another
+ * has just written. The folders stay, since a dev server may be watching them, and Windows sends
+ * it events without end for one that is gone.
+ */
+function empty(folder: string): void {
+  if (!existsSync(folder)) return;
+  for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) rmSync(join(entry.parentPath, entry.name));
+  }
+}
+
+export default defineConfig(() => {
+  empty("dist");
+
+  return [
+    {
+      ...shared,
+      entry: runtime,
+      format: ["esm", "cjs"],
+      // The declarations of every entry, in both formats, from one run of the compiler.
+      dts: { entry: { ...runtime, ...plugins } },
     },
-    format: ["esm", "cjs"],
-    dts: true,
-    clean: true,
-    outExtension({ format }) {
-      return { js: format === "cjs" ? ".cjs" : ".js" };
-    },
-  },
-  {
-    ...shared,
-    // The CLI is ESM only and has no types worth emitting: `bin` names one file and
-    // nothing imports it. Building the CJS copy and its sourcemap too added 175 kB to
-    // the tarball that nothing could ever load.
-    entry: { cli: "src/cli.ts" },
-    format: ["esm"],
-    dts: false,
-    // No sourcemap either: standing alone it cannot share the library chunks, so its
-    // map is larger than the code, and a stack trace from a CLI points at a file the
-    // user is not going to debug.
-    sourcemap: false,
-    // `clean` belongs to the first config; running it here would delete what that one
-    // just wrote. The shebang is already the first line of `src/cli.ts`; tsup keeps it.
-    clean: false,
-  },
-]);
+    // The CLI is an ES module only: `bin` names one file, and nothing imports it.
+    { ...shared, entry: { ...plugins, cli: "src/cli.ts" }, format: ["esm"] },
+    // tsup shares chunks between CommonJS entries only when it is asked to.
+    { ...shared, entry: plugins, format: ["cjs"], splitting: true },
+  ];
+});

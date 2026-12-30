@@ -148,6 +148,12 @@ skips itself when there is none, so running the suite first leaves the check gua
 string-named PostCSS entry green by never executing. CI builds first for the same reason,
 and that suite now fails loudly rather than skipping when it finds no build there.
 
+**Adding an entry, or a file to the package?** What npm installs shows nowhere in this
+repository. It had grown to three times its size before anybody looked. `tsup.config.ts` puts
+every module in it once per format, in chunks that the entries share, and
+`test/package.test.ts` holds it to that: a second copy of the scanner, a source map, a file
+that nothing loads or anything but `dist/` under `files` fails there.
+
 **Touching `src/vite`, `src/postcss` or `src/integration`?** The suites call the plugins'
 hooks directly, and a production build scans the source once, so neither shows that a save
 reaches the stylesheet while a dev server runs. `scripts/hmr-smoke.mjs` does: it starts one,
