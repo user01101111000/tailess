@@ -5,6 +5,7 @@ import tailwindcss from "@tailwindcss/postcss";
 import postcss from "postcss";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { atRulesIn, namesFiles, readerOf, readSheet } from "../../src/integration/reach.js";
+import { withPnp } from "../helpers/pnp.js";
 
 /**
  * What `readSheet` makes of a stylesheet, held against the files Tailwind goes on to read for
@@ -281,6 +282,26 @@ describe("a stylesheet names the files its Tailwind reads", () => {
     // Left out by the way through the link, which is not the way it may be found.
     const not = `${automatic}@source not "../node_modules/@acme/ui";`;
     expect(await told(not, packages)).toEqual(packages);
+  });
+
+  it("finds a package that Yarn's Plug'n'Play has, and its files where they are", async () => {
+    const styles = {
+      "packages/theme/package.json": `{ "exports": { "./own": { "style": "./css/own.css" } } }`,
+      "packages/theme/css/own.css": `@source "../parts";\n`,
+    };
+    const virtual = ".yarn/__virtual__/theme-virtual-1/1/";
+    const files = ["packages/other/parts/Card.tsx", "packages/theme/parts/Card.tsx"];
+    await write({ ...styles, ...Object.fromEntries(files.map((file) => [file, "p-4"])) });
+    await write(Object.fromEntries(Object.entries(styles).map(([to, css]) => [virtual + to, css])));
+    withPnp(dir, { "@acme/theme": `${virtual}packages/theme/` });
+    const css = `${none}@import "@acme/theme/own";`;
+    expect((await sheetOf(css)).imports).toEqual([join(dir, "packages/theme/css/own.css")]);
+    expect(await told(css, files)).toEqual(files.slice(1));
+    // For a stylesheet in the package itself as well, whose own folder counts too.
+    const rules = atRulesIn(`${none}@import "./css/own.css";`);
+    const { reach } = await readSheet(join(dir, virtual, "packages/theme/app.css"), rules);
+    const folders = ["packages/theme/parts", "packages/parts"].map((folder) => join(dir, folder));
+    expect(reach).toEqual({ all: false, in: folders, out: [] });
   });
 
   it("lists the stylesheets it imports", async () => {

@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { dirname, join, relative } from "node:path";
 import { type CollectResult, defaultExtensions, listFiles, namesIn } from "../extract/collect.js";
+import { onDisk } from "../extract/packages.js";
 import { isTailwindEntry, readStylesheet, resolveWithNode } from "./entry.js";
 import { type Pages, pagesOf } from "./pages.js";
 import {
@@ -154,13 +155,14 @@ export async function shareOf(
   const { classes, files, sources, linked } = scan;
   const whole: Share = { classes, others: [] };
   if (!sheet?.reach || !namesFiles(sheet) || !sources) return whole;
-  const home = await packageOf(sheet.file);
+  const own = onDisk(sheet.file);
+  const home = await packageOf(own);
   if (home === undefined) return whole;
   const around = await aroundOf(scan, project, home);
-  const others = around.sheets.filter(({ file }) => !same(file, sheet.file));
+  const others = around.sheets.filter(({ file }) => !same(file, own));
 
   const { placeOf } = around;
-  const base = dirname(sheet.file);
+  const base = dirname(own);
   const reads = await readerOf(sheet.reach, base);
   /** The files that only others read, by what those others are. */
   const left = new Map<string, Entry[]>();
@@ -174,19 +176,19 @@ export async function shareOf(
   if (left.size === 0) return whole;
 
   const pages = await around.pages();
-  const apart = new Set(others.filter(({ file }) => pages.apart(sheet.file, file)));
+  const apart = new Set(others.filter(({ file }) => pages.apart(own, file)));
   // One that may be beside this stylesheet has what it reads on the same pages.
   if (others.some((other) => !apart.has(other) && other.reads === undefined)) return whole;
   const all = [...files, ...around.unscanned];
   // That a file is not for this stylesheet, it says itself with `@source not`, and another one
   // by reading it, unless that reads the files of this one's pages as well.
   const leavesOut = await readerOf({ all: false, in: sheet.reach.out, out: [] }, base);
-  const leading = all.filter(pages.leadingTo(sheet.file)).map(placeOf);
+  const leading = all.filter(pages.leadingTo(own)).map(placeOf);
   const naming = [...apart].filter(({ reads }) => reads && !leading.some(reads));
   const isForeign = (place: string): boolean =>
     leavesOut(place) || naming.some((other) => other.reads?.(place));
   const isUsed = pages.usedWith(
-    sheet.file,
+    own,
     all.filter((file) => reads(placeOf(file))),
     all.filter((file) => isForeign(placeOf(file))),
   );

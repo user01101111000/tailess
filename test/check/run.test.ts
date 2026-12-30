@@ -1,11 +1,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commandIn, jsonResult } from "../../src/check/result.js";
 import { help, parse, run, version } from "../../src/check/run.js";
 import { clearCache } from "../../src/extract/collect.js";
 import { clearReported } from "../../src/integration/report.js";
+import { withPnp } from "../helpers/pnp.js";
 
 /**
  * The gate itself, run against real project directories and the real Tailwind
@@ -869,6 +871,30 @@ describe("a Tailwind older than the plugins can drive", () => {
     // Thrown, like every "nothing could be checked" failure: the binary turns it into
     // exit 2 and prints the message.
     await expect(check()).rejects.toThrow(/tailwindcss 4\.1 or later.*4\.0\.17/);
+  });
+});
+
+describe("a Tailwind that is not to be found", () => {
+  beforeEach(async () => {
+    // Outside of this repository, which has one.
+    await rm(dir, { recursive: true });
+    dir = await mkdtemp(join(tmpdir(), "tailess-cli-"));
+    await mkdir(join(dir, "app"));
+    await writeFile(join(dir, "app/a.tsx"), `ss({ md: "p-4" })`);
+    await writeFile(join(dir, "app/a.css"), `@import "tailwindcss";`);
+  });
+
+  it("is not installed", async () => {
+    await expect(check()).rejects.toThrow("tailwindcss is not installed here");
+    // Nor is it where the project's Plug'n'Play has none.
+    await writeFile(join(dir, ".pnp.cjs"), "");
+    withPnp(dir);
+    await expect(check()).rejects.toThrow("tailwindcss is not installed here");
+  });
+
+  it("may be in Yarn's Plug'n'Play, which npx leaves out", async () => {
+    await writeFile(join(dir, ".pnp.cjs"), "");
+    await expect(check({ cwd: join(dir, "app") })).rejects.toThrow("Run `yarn tailess check`");
   });
 });
 
@@ -2379,6 +2405,14 @@ describe("the unwired-plugin guess", () => {
     expect(unwired.output).toContain("may not be running");
   });
 
+  it("names the command that runs with Yarn's Plug'n'Play", async () => {
+    await writeFile(join(dir, "vite.config.ts"), `export default { plugins: [tailwindcss()] };\n`);
+    await writeFile(join(dir, "a.tsx"), `import { ss } from "tailess";\nss({ md: "p-4" });`);
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";`);
+    withPnp(dir);
+    expect((await check()).output).toContain("`yarn tailess doctor` says which.");
+  });
+
   it("abstains when the config builds its plugin list somewhere it cannot follow", async () => {
     // `vite.base.js` is not a `*.config.*`, so the heuristic could not see the wiring and
     // concluded there was none — failing a correctly wired monorepo or preset under
@@ -2913,6 +2947,16 @@ describe("the JSON contract, on the paths that throw", () => {
       message: "boom",
     });
     expect(JSON.parse(jsonResult("emit", 0, { files: 3 }))).toMatchObject({ ok: true, code: 0 });
+  });
+
+  it("names the commands that run with Yarn's Plug'n'Play, as the help does", async () => {
+    withPnp(dir);
+    vi.resetModules();
+    const { help } = await import("../../src/check/run.js");
+    for (const text of [help, jsonResult("doctor", 1, { edit: "`npx tailess emit`" })]) {
+      expect(text).toContain("yarn tailess emit");
+      expect(text).not.toContain("npx");
+    }
   });
 });
 

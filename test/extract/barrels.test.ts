@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { builtByTailess, clearCache, collect } from "../../src/extract/collect.js";
+import { withPnp } from "../helpers/pnp.js";
 
 /**
  * The build-time checks for a project that reaches the helpers through a barrel of its own,
@@ -308,6 +309,18 @@ describe("whose a class without a rule is, by the module its helper came from", 
       "src/Card.tsx": uses("simple-ss"),
     };
     expect(await ours(tree)).toEqual([]);
+  });
+
+  it("tells the two apart where Yarn's Plug'n'Play has them", async () => {
+    const tree = {
+      "cache/ui/package.json": manifest("@acme/ui", { tailess: "^0.27.0" }),
+      "cache/simple-ss/package.json": manifest("simple-ss", {}),
+      "src/Card.tsx": uses("@acme/ui"),
+      "src/Row.tsx": uses("simple-ss"),
+    };
+    withPnp(dir, { "@acme/ui": "cache/ui/", "simple-ss": "cache/simple-ss/" });
+    expect(await ours(tree)).toEqual(["src/Card.tsx"]);
+    expect(await ours({ ...tree, "lib/ui.ts": barrel })).toEqual(["src/Card.tsx"]);
   });
 
   it("takes a folder's index for one by the folder alone", async () => {

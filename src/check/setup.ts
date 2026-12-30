@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { asRunHere } from "../extract/packages.js";
 import { closing, maskLiterals } from "../extract/scan.js";
 import { packageOf } from "../integration/stylesheet.js";
 import { builtByCli, type CliBuild, runsPostcss } from "./cli.js";
@@ -1878,8 +1879,8 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
   const where = (file: string) => (relative(cwd, file) || file).split(sep).join("/");
   const say = (message: string, error = false) => {
     if (json) return;
-    if (error) console.error(message);
-    else console.log(message);
+    if (error) console.error(asRunHere(message));
+    else console.log(asRunHere(message));
   };
   const done = (code: number, body: Record<string, unknown>): number => {
     if (json) console.log(jsonResult("doctor", code, body));
@@ -2266,8 +2267,8 @@ export async function runInit(cwd: string, write: boolean, json = false): Promis
   const where = (file: string) => (relative(cwd, file) || file).split(sep).join("/");
   const say = (message: string, error = false) => {
     if (json) return;
-    if (error) console.error(message);
-    else console.log(message);
+    if (error) console.error(asRunHere(message));
+    else console.log(asRunHere(message));
   };
   const done = (code: number, body: Record<string, unknown>): number => {
     if (json) console.log(jsonResult("init", code, body));

@@ -10,6 +10,7 @@ import {
   scanReads,
   skippedEverywhere,
 } from "../extract/collect.js";
+import { packageFolder } from "../extract/packages.js";
 import { once } from "../internal/once.js";
 import { under } from "./reach.js";
 
@@ -108,14 +109,9 @@ export async function awaitedBy(scan: CollectResult, ignore?: Iterable<string>):
 
   /** Whether `path`, written in a file of the folder `from`, names an installed package. */
   const isPackage = (path: string, from: string): boolean => {
-    // Yarn's Plug'n'Play has no `node_modules` to find it in, so any name can be one.
-    if (process.versions.pnp) return true;
     const name = /^(?:@[^/]+\/)?[^/]+/.exec(path)?.[0] ?? path;
-    for (let dir = from; !installed.has(name); dir = dirname(dir)) {
-      if (isThere(join(dir, "node_modules", name))) installed.add(name);
-      else if (dirname(dir) === dir) return false;
-    }
-    return true;
+    if (!installed.has(name) && packageFolder(name, from, isThere)) installed.add(name);
+    return installed.has(name);
   };
 
   /** Whether `path`, which is no relative one, leads to a module of the scan or a package. */

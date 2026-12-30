@@ -225,6 +225,9 @@ printing it. `doctor` is the same reading without the edit, and is worth a CI st
 missing plugin is the one failure nothing else reports, because the build succeeds and
 the class attributes are correct while nothing on the page has styles.
 
+With Yarn's Plug'n'Play, write `yarn tailess` in place of `npx tailess` here and below.
+npx does not load it, so `npx tailess check` cannot find your project's Tailwind.
+
 Both read the file your build loads: `vite.config.*` in Vite's own order, the `vite` key of
 an Astro, Nuxt or SolidStart config, and a PostCSS config wherever postcss-load-config
 looks for one — `package.json` and every `.postcssrc` spelling included. They follow a

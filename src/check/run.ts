@@ -1,4 +1,5 @@
 /// <reference types="node" />
+import { existsSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -10,6 +11,7 @@ import {
   normalizeExtensions,
   skippedEverywhere,
 } from "../extract/collect.js";
+import { asRunHere } from "../extract/packages.js";
 import { maskLiterals } from "../extract/scan.js";
 import { buildPrelude } from "../integration/inject.js";
 import {
@@ -258,7 +260,7 @@ export function parse(argv: readonly string[]): Options | "help" | "version" {
   };
 }
 
-export const help = `tailess — prove every class tailess builds has CSS behind it.
+export const help = asRunHere(`tailess — prove every class tailess builds has CSS behind it.
 
   npx tailess check [options]     compile the project and verify every class
   npx tailess doctor              say whether the plugin is wired up, and how
@@ -299,7 +301,7 @@ Exit codes:
   1  a class reaches the element with no rule behind it — every one of them, where
      the CSS has a Tailwind prefix() that no configure({ prefix }) names
   2  nothing could be checked — no stylesheet that generates utilities, no files
-     scanned, no CSS under --dist, or a bad option`;
+     scanned, no CSS under --dist, or a bad option`);
 
 /**
  * The package's own version, for `--version`.
@@ -503,6 +505,15 @@ async function writtenOut(
   return found(words);
 }
 
+/** Whether the project has its packages in Yarn's Plug'n'Play, and this runs without it. */
+function outsidePnp(cwd: string): boolean {
+  if (process.versions.pnp) return false;
+  for (let dir = cwd; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".pnp.cjs"))) return true;
+    if (dirname(dir) === dir) return false;
+  }
+}
+
 /**
  * Load Tailwind from the project being checked, not from tailess' own tree.
  *
@@ -517,7 +528,12 @@ async function loadCompiler(cwd: string): Promise<Compile> {
   try {
     entry = req.resolve("tailwindcss");
   } catch {
-    throw new Error("tailwindcss is not installed here, so there is nothing to compile against");
+    throw new Error(
+      outsidePnp(cwd)
+        ? "tailwindcss cannot be found: this project keeps its packages in Yarn's Plug'n'Play, " +
+            "which npx does not load. Run `yarn tailess check` instead."
+        : "tailwindcss is not installed here, so there is nothing to compile against",
+    );
   }
   const version = await tailwindVersion(dirname(entry));
   if (version !== undefined && olderThanFloor(version)) {
@@ -963,10 +979,10 @@ async function runCheck(options: Options): Promise<number> {
   const roots = rootsFor(options);
   const quiet = options.json;
   const say = (message: string): void => {
-    if (!quiet) console.log(message);
+    if (!quiet) console.log(asRunHere(message));
   };
   const complain = (message: string): void => {
-    if (!quiet) console.error(message);
+    if (!quiet) console.error(asRunHere(message));
   };
   /** Print the JSON form, if that is what was asked for, and hand back the exit code. */
   const finish = (code: number, body: Record<string, unknown>): number => {

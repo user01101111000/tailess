@@ -13,6 +13,7 @@ import {
   wired,
   wiring,
 } from "../../src/check/setup.js";
+import { withPnp } from "../helpers/pnp.js";
 
 /**
  * Setup is the one failure nothing else catches. Wiring the plugin is four hand-edited
@@ -870,6 +871,18 @@ describe("tailess doctor", () => {
     expect(output).toContain(
       'plugins: [require("tailess/postcss")(), require("@tailwindcss/postcss")()]',
     );
+  });
+
+  it("names the command that runs with Yarn's Plug'n'Play, and so does init", async () => {
+    await writeFile(join(dir, "vite.config.ts"), `export default { plugins: [tailwindcss()] };`);
+    withPnp(dir);
+    expect((await capture(() => runDoctor(dir))).output).toContain("Run `yarn tailess init`");
+    await rm(join(dir, "vite.config.ts"));
+    await writeFile(
+      join(dir, "postcss.config.cjs"),
+      `module.exports = { plugins: [require("@tailwindcss/postcss")(), require("tailess/postcss")()] };\n`,
+    );
+    expect((await capture(() => runInit(dir, false))).output).toContain("`yarn tailess doctor`");
   });
 
   it("fails a PostCSS config that imports tailess and never lists it", async () => {

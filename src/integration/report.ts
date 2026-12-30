@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { relative } from "node:path";
 import type { FileDiagnostic } from "../extract/collect.js";
+import { asRunHere } from "../extract/packages.js";
 import { shared } from "../internal/shared.js";
 
 /**
@@ -21,7 +22,7 @@ export function clearReported(): void {
 export function warnOnce(key: string, message: string): void {
   if (reported.has(key)) return;
   reported.add(key);
-  console.warn(message);
+  console.warn(asRunHere(message));
 }
 
 /**

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clearCache, collect } from "../../src/extract/collect.js";
 import { atRulesIn, readSheet } from "../../src/integration/reach.js";
 import { entriesIn, shareOf } from "../../src/integration/share.js";
+import { withPnp } from "../helpers/pnp.js";
 
 let dir = "";
 
@@ -266,6 +267,32 @@ describe("a stylesheet on pages of its own", () => {
     const roots = ["src", dirname(found)];
     expect((await share("src/admin/admin.css", { roots })).files).toContain(found);
     expect((await share("src/site/site.css", { roots })).files).not.toContain(found);
+  });
+
+  it("may import a package that Yarn's Plug'n'Play has", async () => {
+    await project({
+      ...twoPages,
+      "src/site/site.css": `@import "anim";\n${reads("./", "../shared")}`,
+      "cache/anim/package.json": `{ "exports": { "style": "./anim.css" } }`,
+      "cache/anim/anim.css": "",
+    });
+    withPnp(dir, { anim: "cache/anim/" });
+    const { files } = await share("src/site/site.css");
+    expect(files).toEqual(all.filter((file) => !file.startsWith("src/admin/")));
+  });
+
+  it("may be in one, which has a path of its own there", async () => {
+    await project(twoPages);
+    withPnp(dir);
+    const scan = await collect({ roots: [dir], provenance: true });
+    const from = async (folder: string) => {
+      const rules = atRulesIn(twoPages["src/site/site.css"] as string);
+      const sheet = await readSheet(join(dir, folder, "src/site/site.css"), rules);
+      return shareOf(sheet, scan, { roots: [dir] });
+    };
+    const found = await from(".yarn/__virtual__/app-virtual-1/1");
+    expect(found).toEqual(await from("."));
+    expect(found.classes).not.toContain(`md:${classOf("src/admin/Table.tsx")}`);
   });
 
   it("may be a component's own", async () => {

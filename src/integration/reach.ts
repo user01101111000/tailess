@@ -2,6 +2,7 @@
 import { readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fixedPart } from "../extract/modules.js";
+import { onDisk } from "../extract/packages.js";
 import { type ImportResolver, maxDepth, readStylesheet, remote, resolveWithNode } from "./entry.js";
 import { stylesheetPath } from "./stylesheet.js";
 
@@ -127,10 +128,10 @@ export async function readSheet(
     live: boolean,
     depth: number,
   ): Promise<void> => {
-    const base = dirname(from);
+    const base = dirname(onDisk(from));
     // postcss-import may put a file in the place of its `@import` before Tailwind sees it. The
     // paths in it are then taken from the folder of the stylesheet itself.
-    const bases = [...new Set([base, dirname(file)])];
+    const bases = [...new Set([base, dirname(onDisk(file))])];
     const utilities = (told: string[] | undefined): void => {
       if (settled || !live) return;
       settled = true;
@@ -167,8 +168,8 @@ export async function readSheet(
         const next = await readImport(specifier, from, resolveImport);
         if (next === undefined || depth === 0) {
           known = false;
-        } else if (!imports.has(next.file)) {
-          imports.add(next.file);
+        } else if (!imports.has(onDisk(next.file))) {
+          imports.add(onDisk(next.file));
           await follow(next.file, atRulesIn(next.css), source(options), emits, depth - 1);
         }
       } else if (
