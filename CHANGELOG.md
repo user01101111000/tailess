@@ -1,5 +1,21 @@
 # tailess
 
+## 0.32.1
+
+### Patch Changes
+
+- [#180](https://github.com/user01101111000/tailess/pull/180) [`8b73838`](https://github.com/user01101111000/tailess/commit/8b73838d0bb240d7d3573cb39025cf1457971c43) Thanks [@user01101111000](https://github.com/user01101111000)! - The package is a third of the size it was: 1.1 MB unpacked and 306 kB to download, where 0.32.0
+  was 3 MB and 821 kB.
+  
+  - Each CommonJS entry and the CLI had a scanner of its own. The entries of one format share it
+    now.
+  - There are no source maps any more. The code is not minified, so a stack trace or a debugger
+    shows it readable as it is.
+  - The changelog is no longer in it. It is
+    [on GitHub](https://github.com/user01101111000/tailess/blob/main/CHANGELOG.md).
+  
+  Nothing changes in how you import or set up tailess, and your app's own bundle stays as it was.
+
 ## 0.32.0
 
 ### Minor Changes
