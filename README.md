@@ -2887,8 +2887,8 @@ pipeline, so your theme values resolve exactly as they do for classes written by
 0.9 changed two things, and **TypeScript catches both** — neither can turn into a style that
 quietly stops appearing. It left the rest alone: every existing `ss({ … })` call, `cn`, and
 all eight other helpers. What later versions changed is in the
-[changelog](./CHANGELOG.md), and the oldest Tailwind and Node they take are under
-[Requirements](#requirements).
+[changelog](https://github.com/user01101111000/tailess/blob/main/CHANGELOG.md),
+and the oldest Tailwind and Node they take are under [Requirements](#requirements).
 
 **1. A `clsx` dictionary as a bucket value now goes in an array,** because a bare object
 is a nested map:
@@ -2926,7 +2926,8 @@ tailess is `0.x`, which on its own promises nothing. What it does promise
 - Anything reachable only through `dist/` internals is not a surface, and may change in a
   patch.
 
-Every release, and the reason for each change in it, is in [CHANGELOG.md](./CHANGELOG.md).
+Every release, and the reason for each change in it, is in the
+[changelog](https://github.com/user01101111000/tailess/blob/main/CHANGELOG.md).
 
 ## Contributing
 
@@ -2953,6 +2954,6 @@ npm test
 
 <br>
 
-[npm](https://www.npmjs.com/package/tailess) · [Issues](https://github.com/user01101111000/tailess/issues) · [Contributing](https://github.com/user01101111000/tailess/blob/main/CONTRIBUTING.md) · [Changelog](./CHANGELOG.md)
+[npm](https://www.npmjs.com/package/tailess) · [Issues](https://github.com/user01101111000/tailess/issues) · [Contributing](https://github.com/user01101111000/tailess/blob/main/CONTRIBUTING.md) · [Changelog](https://github.com/user01101111000/tailess/blob/main/CHANGELOG.md)
 
 </div>

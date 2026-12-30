@@ -293,7 +293,7 @@ const mtimeTick = 2000;
  * this we'd re-read and re-parse the whole project on every keystroke.
  *
  * Process-level on purpose: the Vite and PostCSS integrations share it when they run in
- * the same process — and so do the CommonJS entries, which each bundle their own copy of
+ * the same process — and so do the ES module build and the CommonJS one, which each have
  * this module, so a module-level map left `clearCache()` from `tailess/build` unable to
  * reach the plugin's. The key names this entry shape.
  */

@@ -7,8 +7,8 @@ import { shared } from "../internal/shared.js";
  * Problems already printed, so a dev server that rescans on every keystroke reports
  * each one once rather than on every rebuild.
  *
- * Process-level, like the extraction cache, so the two integrations — and each CommonJS
- * entry's own copy of this module — share it when they run in the same process.
+ * Process-level, like the extraction cache, so the two integrations — and the ES module
+ * build and the CommonJS one — share it when they run in the same process.
  */
 const reported = shared("tailess.reported.1", () => new Set<string>());
 
