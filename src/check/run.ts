@@ -12,6 +12,7 @@ import {
   skippedEverywhere,
 } from "../extract/collect.js";
 import { asRunHere } from "../extract/packages.js";
+import { readText } from "../extract/read.js";
 import { maskLiterals } from "../extract/scan.js";
 import { buildPrelude } from "../integration/inject.js";
 import {
@@ -33,7 +34,7 @@ import { type Built, readBuilt } from "./dist.js";
 import { buildsAny, type Compiled, ownBroken } from "./foreign.js";
 import { type DroppedList, droppedLists } from "./imports.js";
 import { type AsWritten, asWritten, emittedList } from "./list.js";
-import { inside, nonCode, readPackage, readText } from "./read.js";
+import { inside, nonCode, readPackage } from "./read.js";
 import { type Command, commands, jsonResult } from "./result.js";
 import {
   findHost,

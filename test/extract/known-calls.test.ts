@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { knownCalls, runningCode } from "../../src/extract/diagnose.js";
+import { knownCalls } from "../../src/extract/diagnose.js";
+import { runningCode } from "../../src/extract/language.js";
 import { scanCalls } from "../../src/extract/scan.js";
 
 /**

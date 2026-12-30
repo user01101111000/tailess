@@ -168,7 +168,7 @@ interface Brackets {
   closes: number[];
   parents: number[];
   /** Which one is at an index, for an opening and a closing bracket alike. */
-  at: Map<number, number>;
+  at(i: number): number | undefined;
 }
 
 /**
@@ -943,11 +943,20 @@ function bindingsOf(source: Source, name: string): Binding[] {
 function wordsOf(source: Source): Map<string, number[]> {
   const { memo } = source;
   if (memo.words) return memo.words;
+  const blank = blankOf(source);
   const words = new Map<string, number[]>();
-  for (const { 0: word, index } of blankOf(source).matchAll(/[\p{ID_Continue}$]+/gu)) {
-    const seen = words.get(word);
-    if (seen) seen.push(index);
-    else words.set(word, [index]);
+  // With `test`, which makes no object: a minified library has 600,000 words.
+  const gap = /[^\p{ID_Continue}$]*/uy;
+  const word = /[\p{ID_Continue}$]+/uy;
+  while (gap.test(blank)) {
+    const at = gap.lastIndex;
+    word.lastIndex = at;
+    if (!word.test(blank)) break;
+    gap.lastIndex = word.lastIndex;
+    const name = blank.slice(at, word.lastIndex);
+    const seen = words.get(name);
+    if (seen) seen.push(at);
+    else words.set(name, [at]);
   }
   memo.words = words;
   return words;
@@ -1067,13 +1076,13 @@ function bracketsOf(source: Source): Brackets {
   const { memo } = source;
   if (memo.brackets) return memo.brackets;
   const blank = blankOf(source);
-  const brackets: Brackets = { opens: [], closes: [], parents: [], at: new Map() };
-  const { opens, closes, parents, at } = brackets;
+  const opens: number[] = [];
+  const closes: number[] = [];
+  const parents: number[] = [];
   const around: number[] = [];
   for (let i = 0; i < blank.length; i += 1) {
     const c = blank[i] as string;
     if (c === "(" || c === "[" || c === "{") {
-      at.set(i, opens.length);
       parents.push(around.at(-1) ?? -1);
       around.push(opens.length);
       opens.push(i);
@@ -1084,16 +1093,24 @@ function bracketsOf(source: Source): Brackets {
       let k = around.length - 1;
       while (k >= 0 && opened(k) !== open && (c === "}" || opened(k) !== "{")) k -= 1;
       if (k < 0 || opened(k) !== open) continue;
-      at.set(i, around[k] as number);
-      for (const left of around.splice(k)) closes[left] = i;
+      while (around.length > k) closes[around.pop() as number] = i;
     }
   }
-  memo.brackets = brackets;
-  return brackets;
+  const at = (i: number): number | undefined => {
+    if (!"([{}])".includes(blank[i] ?? " ")) return undefined;
+    let k = lastOpened(opens, i + 1);
+    if (opens[k] === i) return k;
+    while (k !== -1 && (closes[k] as number) < i) k = parents[k] as number;
+    // It closes what was left open inside its own as well, and its own is around all of that.
+    while (closes[k] === i && closes[parents[k] as number] === i) k = parents[k] as number;
+    return closes[k] === i ? k : undefined;
+  };
+  memo.brackets = { opens, closes, parents, at };
+  return memo.brackets;
 }
 
-/** The innermost bracket around `i`, or -1. */
-function enclosing({ opens, closes, parents }: Brackets, i: number): number {
+/** The last bracket that opens before `i`, or -1. */
+function lastOpened(opens: readonly number[], i: number): number {
   let low = 0;
   let high = opens.length;
   while (low < high) {
@@ -1101,7 +1118,12 @@ function enclosing({ opens, closes, parents }: Brackets, i: number): number {
     if ((opens[middle] as number) < i) low = middle + 1;
     else high = middle;
   }
-  let k = low - 1;
+  return low - 1;
+}
+
+/** The innermost bracket around `i`, or -1. */
+function enclosing({ opens, closes, parents }: Brackets, i: number): number {
+  let k = lastOpened(opens, i);
   while (k !== -1 && (closes[k] as number) <= i) k = parents[k] as number;
   return k;
 }
@@ -1136,7 +1158,7 @@ function expressionEnd(source: Source, from: number): number {
       continue;
     }
     if (isSpace(c)) continue;
-    const bracket = at.get(i);
+    const bracket = at(i);
     if (bracket !== undefined) {
       if (opens[bracket] !== i) return i;
       i = closes[bracket] as number;
@@ -1144,7 +1166,7 @@ function expressionEnd(source: Source, from: number): number {
     // A template goes over as many lines as it likes. The code in it is in brackets.
     if (c === "`") {
       for (i += 1; i < blank.length && blank[i] !== "`"; i += 1) {
-        i = closes[at.get(i) ?? -1] ?? i;
+        i = closes[at(i) ?? -1] ?? i;
       }
     }
     last = i + 1;
@@ -1162,10 +1184,10 @@ function statementEnd(source: Source, from: number): number {
   for (let i = after(blank, from); ; ) {
     const head = /^(?:if|for|while)\b(?:\s*await)?\s*\(/.exec(blank.slice(i, i + 40));
     if (head) {
-      i = after(blank, (closes[at.get(i + head[0].length - 1) as number] as number) + 1);
+      i = after(blank, (closes[at(i + head[0].length - 1) as number] as number) + 1);
       continue;
     }
-    let to = blank[i] === "{" ? (closes[at.get(i) as number] as number) : expressionEnd(source, i);
+    let to = blank[i] === "{" ? (closes[at(i) as number] as number) : expressionEnd(source, i);
     while (blank[to] === ",") to = expressionEnd(source, to + 1);
     // Past the end of the block it is in, an `else` is that one's.
     if (blank[i] !== "{" && blank[to] === "}") return to;
@@ -1201,7 +1223,7 @@ function afterType(source: Source, from: number): number {
       // type with these two outside its brackets is `T extends string ? A : B`.
       if ((c === "?" || c === ":") && !/\bextends\b/.test(blank.slice(from, i))) return -1;
     }
-    const bracket = at.get(i);
+    const bracket = at(i);
     if (bracket !== undefined) {
       if (opens[bracket] !== i) return -1;
       const next = after(blank, (closes[bracket] as number) + 1);
@@ -1265,7 +1287,7 @@ function functionEnd(source: Source, k: number): number {
   if (called && !named && blank.slice(closes[k], next).includes("\n")) {
     if (!holdsMethods(source, parents[k] as number)) return -1;
   }
-  return closes[at.get(next) as number] as number;
+  return closes[at(next) as number] as number;
 }
 
 /** Whether a method can stand in the bracket `k`: a class or an object, and no block. */
@@ -1292,7 +1314,7 @@ function isClass(source: Source, k: number): boolean {
     if (word && !wordCharacter.test(blank[i - 1] ?? " ")) return true;
     // The one `}` that a head can have in it is in a type: `extends Component<{ … }>`.
     if (";([{".includes(c) || (c === "}" && angles === 0)) return false;
-    if (")]}".includes(c)) i = opens[at.get(i) ?? -1] ?? i;
+    if (")]}".includes(c)) i = opens[at(i) ?? -1] ?? i;
     else if (c === "<") angles -= 1;
     else if (c === ">" && blank[i - 1] !== "=") angles += 1;
   }
@@ -1310,7 +1332,7 @@ function arrowEnd(source: Source, from: number): number {
   const brackets = bracketsOf(source);
   const { closes, at } = brackets;
   const start = after(blank, from);
-  if (blank[start] === "{") return closes[at.get(start) as number] as number;
+  if (blank[start] === "{") return closes[at(start) as number] as number;
   const around = closes[enclosing(brackets, from)] ?? -1;
   // One without a partner is text as well: `<p>:(</p>`.
   return /[)\]]/.test(blank[around] ?? "") ? around : expressionEnd(source, start);
@@ -1353,7 +1375,7 @@ function isBlock(source: Source, k: number): boolean {
   const open = opens[k] as number;
   if (blank[open] !== "{") return true;
   const left = before(blank, open);
-  const head = at.get(left);
+  const head = at(left);
   const start = before(blank, opens[head ?? -1] ?? 0);
   // `if (…) {`, `catch (e) {`, and in code without semicolons `run()` with a `{` below it.
   if (blank[left] === ")") {
@@ -1375,7 +1397,7 @@ function listKeyword(source: Source, i: number): number {
   const { opens, at } = bracketsOf(source);
   // Bounded, since in prose the walk would go back to the start of the file.
   for (let j = i - 1, steps = 0; j >= 0 && steps < 2000; j -= 1, steps += 1) {
-    const bracket = at.get(j);
+    const bracket = at(j);
     if (bracket !== undefined) {
       if (opens[bracket] === j) return -1;
       j = opens[bracket] as number;
@@ -1537,7 +1559,7 @@ function keyBefore(source: Source, i: number): string | null | undefined {
   const quoted = last === '"' || last === "'";
   let start = end + 1 - wordEnding(blank, end).length;
   if (quoted) start = blank.lastIndexOf(last, end - 1);
-  else if (last === "]") start = opens[at.get(end) ?? -1] ?? start;
+  else if (last === "]") start = opens[at(end) ?? -1] ?? start;
   if (start > end || !"{,".includes(blank[before(blank, start)] ?? " ")) return undefined;
   if (last === "]") return null;
   return quoted ? source.code.slice(start + 1, end) : blank.slice(start, end + 1);

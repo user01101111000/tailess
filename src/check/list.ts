@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { basename, dirname, isAbsolute, normalize, relative, resolve, sep } from "node:path";
 import { collect } from "../extract/collect.js";
+import { readText } from "../extract/read.js";
 import {
   importSpecifiers,
   isTailwindEntry,
@@ -10,7 +11,7 @@ import {
 } from "../integration/entry.js";
 import { packageOf } from "../integration/stylesheet.js";
 import { markerProperty } from "../internal/marker.js";
-import { readPackage, readText, repositoryOf } from "./read.js";
+import { readPackage, repositoryOf } from "./read.js";
 
 /**
  * The list `tailess emit` writes to a file, for a build that runs no plugin: Tailwind's own

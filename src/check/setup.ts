@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { asRunHere } from "../extract/packages.js";
+import { readText } from "../extract/read.js";
 import { closing, maskLiterals } from "../extract/scan.js";
 import { packageOf } from "../integration/stylesheet.js";
 import { builtByCli, type CliBuild, runsPostcss } from "./cli.js";
@@ -16,7 +17,7 @@ import {
   entriesOf,
   manifestsAbove,
 } from "./list.js";
-import { inside, localModules, projectOf, readPackage, readText, resolveLocal } from "./read.js";
+import { inside, localModules, projectOf, readPackage, resolveLocal } from "./read.js";
 import { jsonResult } from "./result.js";
 
 /**

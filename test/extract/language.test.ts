@@ -1,8 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
-import { inertCode, maskFile } from "../../src/extract/language.js";
+import { describe, expect, it, vi } from "vitest";
+import { inertCode, maskFile, runningCode } from "../../src/extract/language.js";
 
 /**
  * What is a comment, in each language a file can be written in. Every line here was settled
@@ -243,6 +243,46 @@ describe("masking a file", () => {
 
   it("keeps every line where it was", () => {
     expect(maskFile("a; /* b\r\nc */\n`d\ne`;", "a.ts")).toBe("a;     \r\n    \n` \n `;");
+  });
+
+  it("goes by the kind of file, also for the next one with the same text", () => {
+    expect(maskFile("a // b", "a.md")).toBe("a // b");
+    expect(maskFile("a // b", "a.ts")).toBe("a     ");
+  });
+
+  // The text is held as one byte for each character, or as two where one is not enough.
+  it.each([
+    ["one byte", "\u00fc\u00ff"],
+    ["two bytes", "\u0100\u2028"],
+    ["an emoji", "\u{1f600}"],
+    ["half an emoji", "\ud83d"],
+  ])("blanks what it should and nothing else, with characters of %s", (_, char) => {
+    const put = (text: string) =>
+      text.replaceAll("#", char).replaceAll("_", " ".repeat(char.length));
+    const code = put('a#("#") // #\r\n`# $' + '{b#("#")}`;');
+    expect(maskFile(code, "a.ts")).toBe(put('a#("#")    _\r\n`_    _  _   `;'));
+    expect(maskFile(code, "a.ts", true, true)).toBe(put('a#("_")    _\r\n`_  {b#("_")}`;'));
+    expect(runningCode(code, "a.ts")).toBe(put('a#("#")    _\r\n`# $' + '{b#("#")}`;'));
+  });
+
+  it("is done once however often a scan asks, and is not kept after that", async () => {
+    const code = "a(); // the only comment";
+    const copies = vi.spyOn(Buffer, "from");
+    const made = () => copies.mock.calls.filter(([text]) => Object.is(text, code)).length;
+    try {
+      const first = maskFile(code, "a.ts");
+      expect(maskFile(code, "a.ts")).toBe(first);
+      expect(made()).toBe(1);
+      // The strings are blanked in this one, so it is another text.
+      maskFile(code, "a.ts", true);
+      expect(made()).toBe(2);
+      // On to the next file. A dev server would have the last one in memory all day.
+      await Promise.resolve();
+      expect(maskFile(code, "a.ts")).toBe(first);
+      expect(made()).toBe(3);
+    } finally {
+      copies.mockRestore();
+    }
   });
 });
 

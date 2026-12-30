@@ -1,7 +1,8 @@
 /// <reference types="node" />
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { defaultExtensions, listFiles } from "../extract/collect.js";
-import { runningCode } from "../extract/diagnose.js";
+import { runningCode } from "../extract/language.js";
+import { readText } from "../extract/read.js";
 import { aside } from "../integration/pages.js";
 import { packageOf } from "../integration/stylesheet.js";
 import { buildFiles, buildFolders, namesPlugin, runsEmit } from "./buildfiles.js";
@@ -15,7 +16,7 @@ import {
   manifestsAbove,
   tailessBinary,
 } from "./list.js";
-import { inside, localModules, readText, resolveLocal } from "./read.js";
+import { inside, localModules, resolveLocal } from "./read.js";
 
 /**
  * The stylesheets that Tailwind's CLI compiles and nothing else does.

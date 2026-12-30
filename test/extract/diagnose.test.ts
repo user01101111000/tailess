@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  callsConfigureMerge,
   configuredPrefixes,
+  configuresMerge,
   configuresRender,
   declaredKeys,
   diagnose,
@@ -1873,6 +1875,22 @@ describe("keys a project declares for its own CSS", () => {
   it("ignores a CustomKeys that does not add to tailess's types", () => {
     expect(declaredKeys(lines("// tailess", `interface CustomKeys { "3xl": true }`))).toEqual([]);
   });
+});
+
+describe("a call of configure()", () => {
+  // It is looked for in the text as it is, before that is read for what in it is a comment.
+  it.each(["configure({", "configure\n  ({", "configure /* once */ ({", "configure // once\n  ({"])(
+    "is found written as %j",
+    (call) => {
+      const source = `import { configure } from "tailess";
+${call} prefix: "tw", keys: ["3xl"], merge: m });`;
+      expect(configuresRender(source)).toBe(true);
+      expect(configuredPrefixes(source).own).toEqual(["tw"]);
+      expect(declaredKeys(source)).toEqual(["3xl"]);
+      expect(configuresMerge(source)).toBe(true);
+      expect(callsConfigureMerge(source)).toBe(true);
+    },
+  );
 });
 
 describe("configuresRender", () => {

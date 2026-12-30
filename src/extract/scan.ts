@@ -374,6 +374,51 @@ export function specifiers(list: string): Array<[string, string]> {
   return out;
 }
 
+const [space, lineFeed, carriageReturn] = [32, 10, 13];
+
+/** A text with stretches of it blanked; see {@link blanking}. */
+interface Blanking {
+  blank(from: number, to: number): void;
+  /** Puts back what the text had there. */
+  restore(from: number, to: number): void;
+  text(): string;
+}
+
+/**
+ * `code`, to put spaces in place of stretches of. Line breaks stay, so an index into the
+ * result is an index into `code`, and so is a line.
+ *
+ * It is held as bytes. As a list, `code.split("")`, every character takes eight of them, and
+ * a whole file goes through here more than once: one minified library of 4 MB in the folder
+ * that is scanned had a scan take 400 MB.
+ */
+export function blanking(code: string): Blanking {
+  let bytes: Buffer | undefined;
+  // One byte holds a character up to `ÿ`. A text with any other has two for each.
+  let size = 1;
+  let encoding: "latin1" | "utf16le" = "latin1";
+  /** Made when it is first needed: most pieces of code have nothing to blank. */
+  const copy = (): Buffer => {
+    if (/[\u0100-\uffff]/.test(code)) [size, encoding] = [2, "utf16le"];
+    return Buffer.from(code, encoding);
+  };
+  return {
+    blank(from, to) {
+      bytes ??= copy();
+      for (let k = Math.max(from, 0); k < to && k < code.length; k += 1) {
+        const char = code.charCodeAt(k);
+        if (char === lineFeed || char === carriageReturn) continue;
+        bytes[k * size] = space;
+        if (size === 2) bytes[k * size + 1] = 0;
+      }
+    },
+    restore(from, to) {
+      bytes?.write(code.slice(from, to), from * size, encoding);
+    },
+    text: () => bytes?.toString(encoding) ?? code,
+  };
+}
+
 /**
  * `code` with comment bodies and template contents blanked out, same length, every
  * newline kept — so an index into the result is an index into the original.
@@ -398,13 +443,7 @@ export function specifiers(list: string): Array<[string, string]> {
  * the `configure()` call it sat in.
  */
 export function maskLiterals(code: string, alsoStrings = false): string {
-  const out = code.split("");
-  const blank = (from: number, to: number) => {
-    for (let k = Math.max(from, 0); k < to && k < code.length; k += 1) {
-      if (code[k] !== "\n" && code[k] !== "\r") out[k] = " ";
-    }
-  };
-
+  const out = blanking(code);
   let i = 0;
   // The last code character, for telling a regular expression from a division.
   let last = -1;
@@ -417,14 +456,14 @@ export function maskLiterals(code: string, alsoStrings = false): string {
         i += 1;
         continue;
       }
-      if (alsoStrings) blank(i + 1, end - 1);
+      if (alsoStrings) out.blank(i + 1, end - 1);
       last = end - 1;
       i = end;
       continue;
     }
     if (c === "`") {
       const end = skipTemplate(code, i);
-      blank(i + 1, end - 1);
+      out.blank(i + 1, end - 1);
       last = end - 1;
       i = end;
       continue;
@@ -432,13 +471,13 @@ export function maskLiterals(code: string, alsoStrings = false): string {
     if (c === "/") {
       const end = skipComment(code, i);
       if (end !== i) {
-        blank(i, end);
+        out.blank(i, end);
         i = end;
         continue;
       }
       const close = regexEnd(code, i, last);
       if (close !== -1) {
-        blank(i + 1, code.lastIndexOf("/", close - 1));
+        out.blank(i + 1, code.lastIndexOf("/", close - 1));
         last = close - 1;
         i = close;
         continue;
@@ -447,7 +486,7 @@ export function maskLiterals(code: string, alsoStrings = false): string {
     if (!isSpace(c as string)) last = i;
     i += 1;
   }
-  return out.join("");
+  return out.text();
 }
 
 /**

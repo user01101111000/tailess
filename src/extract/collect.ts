@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { type Dirent, existsSync, readFileSync } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { shared } from "../internal/shared.js";
 import { prefixFirst } from "../internal/tailwind-prefix.js";
@@ -16,12 +16,13 @@ import {
   knownCalls,
   type Links,
   linksOf,
-  runningCode,
 } from "./diagnose.js";
 import { type Counts, classesIn, type IsKey, isOwnKey } from "./extract.js";
+import { runningCode } from "./language.js";
 import { type Named, namedIn, pathsAsked } from "./modules.js";
 import { type Source, sourceOf } from "./names.js";
 import { packageFolder } from "./packages.js";
+import { readFolder, readText } from "./read.js";
 import { helperNames } from "./scan.js";
 
 /** File extensions scanned by default. */
@@ -367,10 +368,8 @@ async function walk(
   top: boolean,
   links: Followed,
 ): Promise<Walked> {
-  let entries: Dirent[];
-  try {
-    entries = await readdir(root, { withFileTypes: true });
-  } catch {
+  const entries = await readFolder(root);
+  if (entries === undefined) {
     // Not a directory (or unreadable) — `root` may still be a single file, but it
     // has to really be one. A glob such as `src/**/*.tsx` lands here too and has a
     // scannable extension, so counting it as a file that was read would leave
@@ -539,7 +538,12 @@ async function scanFile(file: string): Promise<CacheEntry> {
   }
 
   const readAt = Date.now();
-  const code = await readFile(file, "utf8").catch(() => "");
+  const code = await readText(file);
+  if (code === undefined) {
+    // Gone since then, or not ours to read. Kept as an empty file, it would stay one.
+    cache.delete(file);
+    return empty;
+  }
   // Both walks read the same text once; diagnostics are cached beside the classes so
   // an unchanged file costs a `stat` on the next scan, exactly as before.
   const source = sourceOf(code, file);
@@ -759,7 +763,8 @@ async function diagnosedThrough(
 ): Promise<Diagnostic[]> {
   const key = [...names].sort().join(",");
   if (entry.through?.names === key) return entry.through.diagnostics;
-  const code = await readFile(file, "utf8").catch(() => "");
+  const code = await readText(file);
+  if (code === undefined) return entry.diagnostics;
   const diagnostics = diagnose(code, file, names);
   entry.through = { names: key, diagnostics };
   return diagnostics;
@@ -1032,8 +1037,9 @@ export async function namesIn(
   more: readonly string[],
 ): Promise<Map<string, Named>> {
   const read = async (file: string, entry: CacheEntry): Promise<[string, Named]> => {
-    entry.named ??= namedIn(await readFile(file, "utf8").catch(() => ""), file);
-    return [file, entry.named];
+    const code = entry.named ? undefined : await readText(file);
+    if (code !== undefined) entry.named = namedIn(code, file);
+    return [file, entry.named ?? namedIn("", file)];
   };
   return new Map(
     await Promise.all([
@@ -1135,7 +1141,7 @@ async function builtWhere(
   const suspects = new Set([...wanted].flatMap((cls) => scan.sources?.get(cls) ?? []));
   for (const file of [...suspects].sort()) {
     // The import patterns start at the beginning of a line, and a byte order mark is not it.
-    const code = (await readFile(file, "utf8").catch(() => "")).replace(/^\uFEFF/, "");
+    const code = ((await readText(file)) ?? "").replace(/^\uFEFF/, "");
     for (const cls of new Set(classesIn(open(file), countsIn(code, file), isKey).map(lead))) {
       if (wanted.has(cls)) found.set(cls, [...(found.get(cls) ?? []), file]);
     }
