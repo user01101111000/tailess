@@ -6,8 +6,10 @@ import {
   configuresRender,
   declaredKeys,
   diagnose,
+  diagnosticsIn,
   linksOf,
 } from "../../src/extract/diagnose.js";
+import { sourceOf } from "../../src/extract/names.js";
 
 /**
  * These run on every file in a consumer's project, on every build. A false positive
@@ -2130,21 +2132,21 @@ describe("what a file hands on, and takes, from tailess", () => {
 
 describe("a call made through the project's own barrel", () => {
   const card = `import { ss } from "@/lib/utils";\nss({ md: size });`;
+  const through = (code: string, ...names: string[]) =>
+    diagnosticsIn(sourceOf(code, "src/Card.tsx"), "src/Card.tsx", new Set(names));
 
   it("is checked once collect says the name came from one", () => {
-    expect(diagnose(card, "src/Card.tsx", new Set(["ss"])).map((d) => d.kind)).toEqual([
-      "dynamic-value",
-    ]);
+    expect(through(card, "ss").map((d) => d.kind)).toEqual(["dynamic-value"]);
   });
 
   it("is left alone when nothing says so — the file never names tailess", () => {
     expect(diagnose(card, "src/Card.tsx")).toEqual([]);
-    expect(diagnose(card, "src/Card.tsx", new Set())).toEqual([]);
+    expect(through(card)).toEqual([]);
   });
 
   it("checks only the names that came through it", () => {
     // `on` from somewhere else in the same file is not tailess's because `ss` is.
     const both = `import { ss } from "@/lib/utils";\nimport { on } from "./events";\non("click", { first: true });`;
-    expect(diagnose(both, "src/Card.tsx", new Set(["ss"]))).toEqual([]);
+    expect(through(both, "ss")).toEqual([]);
   });
 });

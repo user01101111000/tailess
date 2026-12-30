@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { packageFolder } from "../extract/packages.js";
+import { readText } from "../extract/read.js";
 
 /** The folder of the package `file` is in: the nearest above it with a `package.json`. */
 export async function packageOf(file: string): Promise<string | undefined> {
@@ -82,4 +83,64 @@ export async function stylesheetPath(id: string, base: string): Promise<string> 
       : undefined;
   const target = styleTarget(entry);
   return target ? resolve(dir, target) : resolve(dir, subpath || (pkg.style ?? "index.css"));
+}
+
+/** `https://…`, `data:…`, `//cdn…`: nothing on disk to follow. One letter is a drive. */
+export const remote = /^(?:[a-z][a-z\d+.-]+:|\/\/)/i;
+
+/** A stylesheet on disk. */
+interface OnDisk {
+  file: string;
+  css: string;
+}
+
+/** Read the stylesheet at `path`, which an `@import` may write without its `.css`. */
+async function readStylesheet(path: string): Promise<OnDisk | undefined> {
+  for (const file of [path, `${path}.css`]) {
+    const css = await readText(file);
+    if (css !== undefined) return { file, css };
+  }
+  return undefined;
+}
+
+/**
+ * A bundler's own way to the file that an `@import` in `importer` names, such as a Vite alias
+ * for `@/styles/tailwind.css`. `undefined` when it knows none.
+ */
+export type ImportResolver = (
+  specifier: string,
+  importer: string,
+) => string | undefined | Promise<string | undefined>;
+
+/**
+ * Find and read what the `@import` of `specifier` in the stylesheet `importer` names.
+ *
+ * The bundler is asked first, since nobody else knows an alias. Its answer for a package can be
+ * the JavaScript that the package has under the same name, and so can Node's, while Tailwind
+ * takes its stylesheet: `@import "@acme/ui"` was followed into `index.js`, no Tailwind was
+ * found there, and none of the classes tailess builds had any CSS. To Vite, `theme.css` with no
+ * dot is the file beside, as it is to CSS.
+ */
+export async function readImport(
+  specifier: string,
+  importer: string,
+  resolveImport?: ImportResolver,
+): Promise<OnDisk | undefined> {
+  const base = dirname(importer);
+  const beside = () => resolve(base, specifier);
+  const places = specifier.startsWith(".")
+    ? [beside]
+    : [() => resolveImport?.(specifier, importer), () => stylesheetPath(specifier, base), beside];
+  for (const place of places) {
+    let file: string | undefined;
+    try {
+      file = await place();
+    } catch {
+      // It found nothing, then: a stylesheet must not fail over an import it cannot resolve.
+    }
+    if (!file || !isAbsolute(file) || /\.[cm]?[jt]sx?$/.test(file)) continue;
+    const found = await readStylesheet(file);
+    if (found) return found;
+  }
+  return undefined;
 }

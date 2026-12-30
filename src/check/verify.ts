@@ -1,4 +1,4 @@
-import { hasRule } from "../internal/selector.js";
+import { hasSelector } from "../internal/selector.js";
 
 /**
  * Turning the package's one promise into something a build can fail on.
@@ -172,7 +172,7 @@ export function judgeAcross(
     const seen = memo[i] as Map<string, boolean>;
     let known = seen.get(key);
     if (known === undefined) {
-      known = hasRule(text, cls);
+      known = hasSelector(text, cls);
       seen.set(key, known);
     }
     return known;

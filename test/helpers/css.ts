@@ -7,10 +7,13 @@
  * The escaping itself lives in `src/internal/selector.ts`, because `tailess check`
  * needs the same answer — a second copy here could drift from the one that ships,
  * and then the suite would be proving something the CLI does not do.
+ *
+ * So `hasRule` here is what `check` asks of the CSS it compiles, spelled as Tailwind spells
+ * it. The one that `tailess/build` exports also finds what a minifier spelled otherwise.
  */
-import { hasRule } from "../../src/internal/selector.js";
+import { hasSelector as hasRule, selectorFor } from "../../src/internal/selector.js";
 
-export { hasRule, selectorFor } from "../../src/internal/selector.js";
+export { hasRule, selectorFor };
 
 /** Every class in `classes` that has no rule in `css`. */
 export function missingRules(css: string, classes: readonly string[]): string[] {

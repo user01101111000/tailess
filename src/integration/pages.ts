@@ -4,7 +4,7 @@ import { realpath } from "node:fs/promises";
 import { join, posix, sep } from "node:path";
 import type { Named } from "../extract/modules.js";
 import { onDisk, packageFolder } from "../extract/packages.js";
-import { remote } from "./entry.js";
+import { remote } from "./stylesheet.js";
 
 /**
  * Which stylesheets are on a page together, and with which files, told from what the files name.

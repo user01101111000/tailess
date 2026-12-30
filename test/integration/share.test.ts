@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clearCache, collect } from "../../src/extract/collect.js";
-import { atRulesIn, readSheet } from "../../src/integration/reach.js";
+import { atRulesIn } from "../../src/integration/css.js";
+import { readSheet } from "../../src/integration/reach.js";
 import { entriesIn, shareOf } from "../../src/integration/share.js";
 import { withPnp } from "../helpers/pnp.js";
 

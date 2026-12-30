@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { dirname, isAbsolute, resolve } from "node:path";
+import { resolve } from "node:path";
 import {
   containerKeys,
   maxContainerKeys,
@@ -9,7 +9,9 @@ import {
   stateKeys,
 } from "../constants.js";
 import type { Diagnostic } from "../extract/diagnose.js";
-import { importSpecifiers, maxDepth, readStylesheet, tailwindPrefixIn } from "./entry.js";
+import { atRulesIn, importRulesIn, withoutText } from "./css.js";
+import { maxDepth, tailwindPrefixIn } from "./entry.js";
+import { readImport } from "./stylesheet.js";
 
 /**
  * Breakpoints tailess ships keys for, checked against the ones the project's CSS
@@ -56,34 +58,6 @@ const breakpointDecl = /--breakpoint-([\w-]*\*|[\w-]+)\s*:\s*([^;}]*)/g;
 const themeReset = /--\*\s*:\s*([^;}]*)/g;
 
 /**
- * CSS comments, removed before anything else is read.
- *
- * A commented-out declaration is not one, and reporting it would be a warning fired
- * at code that is already doing the right thing — the failure mode this whole check
- * is written to avoid. Stripping first also settles brace counting, since a comment
- * is free to hold an unmatched `{`.
- */
-const comment = /\/\*[\s\S]*?\*\//g;
-
-/**
- * String literals, removed alongside the comments.
- *
- * No breakpoint value is ever quoted, so nothing real is lost — while a quoted one
- * holding the text of a whole `@theme` block (a `content:` value, a `url()`) would
- * otherwise be read as CSS and reported.
- */
-const stringLiteral = /"[^"\n]*"|'[^'\n]*'/g;
-
-/**
- * A `@config` at-rule, which points at a v3-style JavaScript config.
- *
- * That file can set `theme.screens`, and it is not something this opens — so when one
- * is present the CSS in hand is only part of the answer, and the honest response is
- * none at all rather than a confident one drawn from half the inputs.
- */
-const configAtRule = /@config(?=[\s"'])/i;
-
-/**
  * `@custom-variant <name>`, in either the `(…)` or the `{ … @slot; }` form.
  *
  * Only the name is needed: whatever the body says, Tailwind registers it as a static
@@ -111,7 +85,7 @@ const everyKey = new Set<string>([
  */
 export function customVariantsIn(source: string): string[] {
   if (hasJsConfig(source)) return [];
-  const css = source.replace(comment, "").replace(stringLiteral, "");
+  const css = withoutText(source);
   const found: string[] = [];
 
   customVariantAtRule.lastIndex = 0;
@@ -123,9 +97,15 @@ export function customVariantsIn(source: string): string[] {
   return found;
 }
 
-/** True if the project defers part of its theme to a JS config. */
+/**
+ * True if the project defers part of its theme to a v3-style JavaScript config, with `@config`.
+ *
+ * That file can set `theme.screens`, and it is not something this opens — so when one
+ * is present the CSS in hand is only part of the answer, and the honest response is
+ * none at all rather than a confident one drawn from half the inputs.
+ */
 export function hasJsConfig(css: string): boolean {
-  return configAtRule.test(css.replace(comment, ""));
+  return atRulesIn(css).some(({ name }) => name.toLowerCase() === "config");
 }
 
 /**
@@ -177,11 +157,18 @@ export function breakpointsIn(source: string): BreakpointDecl[] {
  * The text inside each `{ … }` that follows `opener` in `source`, comments and strings
  * removed first.
  *
+ * A commented-out declaration is not one, and reporting it would be a warning fired
+ * at code that is already doing the right thing — the failure mode this whole check
+ * is written to avoid. Stripping first also settles brace counting, since a comment
+ * is free to hold an unmatched `{`. No breakpoint value is ever quoted, so nothing real is
+ * lost with the strings — while a quoted one holding the text of a whole `@theme` block (a
+ * `content:` value, a `url()`) would otherwise be read as CSS and reported.
+ *
  * Walks to the matching `}` so a declaration after the block is not read as part of it.
  * Values can hold braces only inside a string, and the strings are gone.
  */
 function blocks(source: string, opener: RegExp): Array<{ head: RegExpExecArray; body: string }> {
-  const css = source.replace(comment, "").replace(stringLiteral, "");
+  const css = withoutText(source);
   const found: Array<{ head: RegExpExecArray; body: string }> = [];
   opener.lastIndex = 0;
   for (let match = opener.exec(css); match !== null; match = opener.exec(css)) {
@@ -294,19 +281,7 @@ export function utilitiesIn(source: string): UtilityDecl[] {
   return found;
 }
 
-/**
- * Every breakpoint declared by `css` and by the stylesheets it relatively imports,
- * in the order the browser would see them.
- *
- * Same traversal and the same budget as {@link isTailwindEntry}, because it is the
- * same shape of question — a project that splits its theme into `theme.css` and
- * imports it is ordinary, and the answer has to follow it there.
- *
- * Imports come first and in source order, then the file's own declarations, which is
- * where CSS puts them: `@import` has to precede every other rule, so the importing
- * file's text is always the later one. Getting this backwards made a later import
- * that restores a default look like drift.
- */
+/** The theme of a stylesheet, and of those it imports. */
 export interface CollectedTheme {
   /** `--breakpoint-*` declarations, in the order the browser would apply them. */
   breakpoints: BreakpointDecl[];
@@ -327,11 +302,29 @@ export interface CollectedTheme {
   utilities: UtilityDecl[];
 }
 
-export async function collectTheme(
+/**
+ * Every breakpoint declared by `css` and by the stylesheets it relatively imports,
+ * in the order the browser would see them, and the rest of what they say of the theme.
+ *
+ * Same traversal and the same budget as {@link isTailwindEntry}, because it is the
+ * same shape of question — a project that splits its theme into `theme.css` and
+ * imports it is ordinary, and the answer has to follow it there.
+ *
+ * Imports come first and in source order, then the file's own declarations, which is
+ * where CSS puts them: `@import` has to precede every other rule, so the importing
+ * file's text is always the later one. Getting this backwards made a later import
+ * that restores a default look like drift.
+ */
+export function collectTheme(css: string, file?: string): Promise<CollectedTheme> {
+  return themeOf(css, file, maxDepth, new Set());
+}
+
+/** {@link collectTheme}, `hops` `@import`s at most from here, and to no file of `seen`. */
+async function themeOf(
   css: string,
-  file?: string,
-  depth = maxDepth,
-  seen: Set<string> = new Set(),
+  file: string | undefined,
+  hops: number,
+  seen: Set<string>,
 ): Promise<CollectedTheme> {
   const prefix = tailwindPrefixIn(css);
   const empty: CollectedTheme = {
@@ -350,23 +343,18 @@ export async function collectTheme(
     tokens: themeDeclsIn(css),
     utilities: utilitiesIn(css),
   };
-  if (depth <= 0 || !file) return own;
+  if (hops === 0 || !file) return own;
 
-  // Comments stripped here too, so a commented-out `@import` is not followed into a
-  // file whose theme has nothing to do with this build.
   const imported: CollectedTheme = { breakpoints: [], variants: [], tokens: [], utilities: [] };
-  const base = dirname(resolve(file));
-  for (const specifier of importSpecifiers(css.replace(comment, ""))) {
+  for (const { specifier } of importRulesIn(css)) {
     if (!specifier.startsWith("./") && !specifier.startsWith("../")) continue;
-    const path = resolve(base, specifier);
-    if (!isAbsolute(path) || seen.has(path)) continue;
-    seen.add(path);
-    const nested = await readStylesheet(path);
-    if (nested === undefined) continue;
+    const next = await readImport(specifier, resolve(file));
+    if (next === undefined || seen.has(next.file)) continue;
+    seen.add(next.file);
     // One `@config` anywhere in the chain silences the whole answer, not just its own
     // file: what it sets would apply to every one of them.
-    if (hasJsConfig(nested)) return empty;
-    const from = await collectTheme(nested, path, depth - 1, seen);
+    if (hasJsConfig(next.css)) return empty;
+    const from = await themeOf(next.css, next.file, hops - 1, seen);
     imported.breakpoints.push(...from.breakpoints);
     imported.variants.push(...from.variants);
     imported.tokens.push(...from.tokens);
@@ -383,11 +371,6 @@ export async function collectTheme(
     tokens: [...imported.tokens, ...own.tokens],
     utilities: [...imported.utilities, ...own.utilities],
   };
-}
-
-/** Just the breakpoints, for callers that want nothing else. */
-export async function collectBreakpoints(css: string, file?: string): Promise<BreakpointDecl[]> {
-  return (await collectTheme(css, file)).breakpoints;
 }
 
 /** True for the value Tailwind reads as "remove this". */

@@ -14,20 +14,16 @@ import {
 import { asRunHere } from "../extract/packages.js";
 import { readText } from "../extract/read.js";
 import { maskLiterals } from "../extract/scan.js";
+import { atRulesIn } from "../integration/css.js";
 import { buildPrelude } from "../integration/inject.js";
-import {
-  explainMisreads,
-  type Misread,
-  mergeDiagnostics,
-  misreadClasses,
-} from "../integration/merge.js";
-import { atRulesIn, readSheet } from "../integration/reach.js";
+import { explainMisreads, type Misread } from "../integration/merge.js";
+import { readTheme, themeNotes } from "../integration/notes.js";
+import { readSheet } from "../integration/reach.js";
 import { reportDiagnostics } from "../integration/report.js";
 import { entriesIn, shareOf } from "../integration/share.js";
 import { writeAtomically } from "../integration/sidecar.js";
-import { packageOf, stylesheetPath } from "../integration/stylesheet.js";
-import { collectTheme, themeDiagnostics } from "../integration/theme.js";
-import { hasRule } from "../internal/selector.js";
+import { packageOf, readImport } from "../integration/stylesheet.js";
+import { hasSelector } from "../internal/selector.js";
 import { buildFiles, buildFolders, namesPlugin, runsEmit } from "./buildfiles.js";
 import { builtByCli } from "./cli.js";
 import { type Built, readBuilt } from "./dist.js";
@@ -321,10 +317,22 @@ export async function version(): Promise<string> {
   return "unknown";
 }
 
-/** Resolve and read an `@import` the way Tailwind's Node host does: see {@link stylesheetPath}. */
+/** Find and read what an `@import` in a stylesheet in `base` names; see {@link readImport}. */
 async function loadStylesheet(id: string, base: string) {
-  const path = await stylesheetPath(id, base);
-  return { base: dirname(path), path, content: await readFile(path, "utf8") };
+  const found = await readImport(id, join(base, "_"));
+  if (found === undefined) throw new Error(`could not resolve "${id}" from ${base}`);
+  return { base: dirname(found.file), path: found.file, content: found.css };
+}
+
+/**
+ * The file beside that `@import "theme.css"`, with no dot, is to Vite. Tailwind's own resolver
+ * looks for a package of that name, so `check` gave up on a project that builds. Everything
+ * else is left to that resolver.
+ */
+async function besideIt(id: string, base: string): Promise<string | undefined> {
+  const beside = resolve(base, id);
+  const file = (await readImport(id, join(base, "_")))?.file;
+  return file === beside || file === `${beside}.css` ? file : undefined;
 }
 
 /**
@@ -417,7 +425,11 @@ type Compile = (
 /** `compile()` from `@tailwindcss/node`, the host `@tailwindcss/postcss` and `/vite` run. */
 type NodeHostCompile = (
   css: string,
-  options: { base: string; onDependency: (path: string) => void },
+  options: {
+    base: string;
+    onDependency: (path: string) => void;
+    customCssResolver: (id: string, base: string) => Promise<string | undefined>;
+  },
 ) => Promise<Compiler>;
 
 /**
@@ -545,7 +557,10 @@ async function loadCompiler(cwd: string): Promise<Compile> {
     );
   }
   const host = await loadNodeHost(cwd);
-  if (host) return (css, { base }) => host(css, { base, onDependency: () => {} });
+  if (host) {
+    return (css, { base }) =>
+      host(css, { base, onDependency: () => {}, customCssResolver: besideIt });
+  }
   // `require.resolve` picks the `require` condition, so this is usually Tailwind's
   // CJS build — importing that puts its named exports under `default`.
   const mod = (await import(pathToFileURL(entry).href)) as {
@@ -942,7 +957,7 @@ async function unlisted(
     return styled.filter(
       (cls) =>
         !sheets.some(({ entry, css, baseline = css }) =>
-          hasRule(own.has(entry) ? baseline : css, cls),
+          hasSelector(own.has(entry) ? baseline : css, cls),
         ),
     );
   };
@@ -1064,22 +1079,10 @@ async function runCheck(options: Options): Promise<number> {
   for (const entry of entries) {
     const css = await readFile(entry, "utf8").catch(() => undefined);
     if (css === undefined) continue;
-    const theme = await collectTheme(css, entry);
+    const theme = await readTheme(css, entry);
     if (theme.prefix !== undefined) imported.set(entry, theme.prefix);
-    const own = misreadClasses(theme.tokens, theme.utilities);
-    misread.push(...own);
-    for (const found of [
-      ...themeDiagnostics(
-        theme.breakpoints,
-        theme.variants,
-        theme.prefix,
-        scanned.keys,
-        scanned.prefixes,
-      ),
-      ...mergeDiagnostics(own, scanned.ownMerge),
-    ]) {
-      fromCss.push({ ...found, file: entry });
-    }
+    misread.push(...theme.misread);
+    fromCss.push(...themeNotes(theme, entry, scanned));
   }
   const diagnostics = [...explainMisreads(scanned.diagnostics, misread), ...fromCss];
   // A note — a variant or breakpoint the project added, a width moved, a class the
@@ -1231,7 +1234,7 @@ async function runCheck(options: Options): Promise<number> {
       const baseline = compiler.build([]);
       const bare = compiler.build(utilities);
       const css = compiler.build([...probe, ...sentinels]);
-      const prefix = ["", ...prefixes].find((p) => hasRule(css, sentinel(p)));
+      const prefix = ["", ...prefixes].find((p) => hasSelector(css, sentinel(p)));
       if (prefix === undefined) silent.push(entry);
       else sheets.push({ entry, css, utilities: bare, baseline, prefix, compiler, own });
     }

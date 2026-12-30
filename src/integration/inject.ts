@@ -132,8 +132,11 @@ export interface PreludeOptions {
 }
 
 /**
- * Build the CSS to prepend to a Tailwind stylesheet: the marker rule plus a
- * `@source inline(...)` directive for every class tailess builds at runtime.
+ * The CSS that hands `classes` to Tailwind: a `@source inline(…)` directive for them, after the
+ * marker rule that tells the runtime they were handed over.
+ *
+ * It goes at the end of the stylesheet that imports Tailwind. Before the `@import`s, the rule in
+ * it would cost the site its fonts: CSS ignores an `@import url("https://fonts…")` after one.
  */
 export function buildPrelude(classes: readonly string[], options: PreludeOptions = {}): string {
   let css = options.configures

@@ -464,7 +464,7 @@ describe("the list of exported types", () => {
     expect(undocumented).toEqual([]);
   });
 
-  it("and everything tailess/build exports is named too, with nothing else", async () => {
+  it("and everything tailess/build exports has its row, with nothing else", async () => {
     // Thirteen values and three types had been exported without a word here, in the one
     // place this entry is described.
     const entry = await readFile(new URL("../src/build.ts", import.meta.url), "utf8");
@@ -475,19 +475,13 @@ describe("the list of exported types", () => {
         .filter((name) => name !== "");
     const values = names(/^export \{([^}]*)\}/gm);
     const types = names(/^export type \{([^}]*)\}/gm);
-    expect(values.length).toBeGreaterThan(20);
+    expect(values.length).toBeGreaterThan(5);
     expect(types.length).toBeGreaterThan(5);
 
     const from = readme.indexOf("## `tailess/build`");
     const section = readme.slice(from, readme.indexOf("\n## ", from + 1));
-    const missing = values.filter((name) => !new RegExp(`\\b${name}\\b`).test(section));
-    expect(missing).toEqual([]);
-    const listed = section.split("\n").filter((line) => line.startsWith("| **"));
-    expect(listed.length).toBeGreaterThan(5);
-    const extra = listed
-      .flatMap((line) => line.slice(line.indexOf(" | ")).match(/(?<=`)\w+(?=`)/g) ?? [])
-      .filter((name) => !values.includes(name));
-    expect(extra).toEqual([]);
+    const rows = [...section.matchAll(/^\| `(\w+)/gm)].map(([, name]) => name);
+    expect(rows.sort()).toEqual(values.sort());
 
     const sentence = readme.slice(readme.indexOf("The plugin option types are on their own"));
     const told = sentence.slice(0, sentence.indexOf("\n\n"));

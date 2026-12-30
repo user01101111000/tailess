@@ -9,16 +9,13 @@ import {
   skippedEverywhere,
 } from "../extract/collect.js";
 import { packageVersion } from "../extract/packages.js";
-import { isTailwindEntry, resolveWithNode } from "../integration/entry.js";
+import { atRulesIn } from "../integration/css.js";
+import { isTailwindEntry } from "../integration/entry.js";
 import { afterImports, afterStatements, buildPrelude } from "../integration/inject.js";
-import {
-  explainMisreads,
-  type Misread,
-  mergeDiagnostics,
-  misreadClasses,
-} from "../integration/merge.js";
+import { explainMisreads, type Misread } from "../integration/merge.js";
+import { readTheme, themeNotes } from "../integration/notes.js";
 import { readOptions } from "../integration/options.js";
-import { atRulesIn, namesFiles, readSheet, type Stylesheet } from "../integration/reach.js";
+import { namesFiles, readSheet, type Stylesheet } from "../integration/reach.js";
 import {
   type DiagnosticMode,
   reportDiagnostics,
@@ -32,7 +29,6 @@ import {
   type Sidecar,
   sidecarScope,
 } from "../integration/sidecar.js";
-import { collectTheme, themeDiagnostics } from "../integration/theme.js";
 
 /**
  * Options for the tailess Vite plugin.
@@ -440,17 +436,13 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         if (!cssFile.test(file) && !styleBlock.test(id)) return null;
 
         const entry = resolve(file);
-        // Only a stylesheet Tailwind emits utilities into — directly, or through a
-        // chain of relative `@import`s. Anywhere else the injection is dead weight,
-        // and in a stylesheet Tailwind skips entirely it would leak into the output.
-        // Through Vite's own resolver first, so an alias (`@/styles/tailwind.css`) is
-        // followed the way the build will follow it; Node's for anything it declines.
-        const resolveImport = async (specifier: string, importer: string) => {
-          const resolved = await this.resolve?.(specifier, importer).catch(() => null);
-          const [path] = resolved?.id.split("?") ?? [];
-          return path || resolveWithNode(specifier, importer);
-        };
-        if (!(await isTailwindEntry(code, entry, undefined, undefined, resolveImport))) return null;
+        // Only a stylesheet Tailwind emits utilities into, directly or through a chain of
+        // `@import`s. Anywhere else the injection is dead weight, and in a stylesheet Tailwind
+        // skips entirely it would leak into the output. Vite's own resolver goes along, since
+        // nobody else can follow an alias (`@/styles/tailwind.css`).
+        const resolveImport = async (specifier: string, importer: string) =>
+          (await this.resolve?.(specifier, importer))?.id.split("?")[0];
+        if (!(await isTailwindEntry(code, entry, { resolve: resolveImport }))) return null;
 
         const sheet = await readSheet(entry, atRulesIn(code), resolveImport);
         entries.set(cssFile.test(file) ? entry : id, sheet);
@@ -460,26 +452,17 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         // are silent. This is the one place the CSS itself is in hand. Read before the
         // scan, whose findings it explains, and reported after it, which is what knows
         // the keys and the merge the project has declared for itself.
-        const theme = await collectTheme(code, entry);
-        const misread = misreadClasses(theme.tokens, theme.utilities);
-        misreads.set(entry, misread);
+        const theme = await readTheme(code, entry);
+        misreads.set(entry, theme.misread);
 
         const scanned = await scan([sheet]);
-        const { files, keys, prefixes, ownMerge } = scanned;
         const { css, path, refused, others } = await refresh(sheet, scanned);
 
-        reportDiagnostics(
-          [
-            ...themeDiagnostics(theme.breakpoints, theme.variants, theme.prefix, keys, prefixes),
-            ...mergeDiagnostics(misread, ownMerge),
-          ].map((d) => ({ ...d, file: entry })),
-          root,
-          options.diagnostics,
-        );
+        reportDiagnostics(themeNotes(theme, entry, scanned), root, options.diagnostics);
 
         // Watch the sources so `build --watch` retriggers, and so Vite's watcher is
         // listening on them in dev even outside its own module graph.
-        for (const dependency of [...files, ...others]) this.addWatchFile(dependency);
+        for (const dependency of [...scanned.files, ...others]) this.addWatchFile(dependency);
         if (refused === undefined) this.addWatchFile(path);
 
         // There is nothing to import if the write failed, and no way to import it from a

@@ -11,7 +11,6 @@ import {
   configuresRender,
   type Diagnostic,
   declaredKeys,
-  diagnose,
   diagnosticsIn,
   knownCalls,
   type Links,
@@ -25,8 +24,8 @@ import { packageFolder } from "./packages.js";
 import { readFolder, readText } from "./read.js";
 import { helperNames } from "./scan.js";
 
-/** File extensions scanned by default. */
-export const defaultExtensions = [
+/** The file extensions a scan reads when it is given none, without the dot. */
+export const defaultExtensions: readonly string[] = [
   "tsx",
   "ts",
   "mts",
@@ -41,7 +40,7 @@ export const defaultExtensions = [
   "vue",
   "svelte",
   "astro",
-] as const;
+];
 
 /**
  * Directory names skipped by default: dependencies, build output, caches and VCS
@@ -127,17 +126,22 @@ export function skippedEverywhere(extra: Iterable<string> = []): Set<string> {
 }
 
 /**
+ * What to scan. A single string stands for a list of one.
+ *
  * The optional fields are spelled `| undefined` because that is what the callers
  * hand over: each plugin forwards its own `options.extensions` straight through, and
  * those are optional too. Under `exactOptionalPropertyTypes` a bare `?:` means
  * "absent, or a value" and refuses an explicit `undefined`.
  */
 export interface CollectOptions {
-  /** Files or directories to scan. */
-  roots: string[];
-  /** File extensions to scan, without the dot. Defaults to {@link defaultExtensions}. */
+  /** Files or directories to scan. A relative path starts from the working directory. */
+  roots: Iterable<string>;
+  /** File extensions to scan, in place of {@link defaultExtensions}. */
   extensions?: Iterable<string> | undefined;
-  /** Extra directory names to skip on top of {@link defaultIgnore}. */
+  /**
+   * Names of directories to skip, besides the ones no scan goes into: `node_modules`, the
+   * folders a build writes to, caches, and version control.
+   */
   ignore?: Iterable<string> | undefined;
   /**
    * Also record which files each class came from.
@@ -151,6 +155,7 @@ export interface CollectOptions {
   provenance?: boolean | undefined;
 }
 
+/** What a scan found. A later version can add to it. */
 export interface CollectResult {
   /** Sorted, de-duplicated classes tailess builds at runtime in the scanned files. */
   classes: string[];
@@ -211,6 +216,8 @@ export interface CollectResult {
   /**
    * The files of {@link files} found through a link, present with {@link sources}. A folder
    * is walked through the first link that leads to it, so others may lead to them as well.
+   *
+   * @internal Only for telling which stylesheet a class belongs to; see `share.ts`.
    */
   linked?: Set<string> | undefined;
 }
@@ -309,7 +316,10 @@ const cache = shared("tailess.scan-cache.9", () => new Map<string, CacheEntry>()
  */
 const inFlight = new Map<string, Promise<CollectResult>>();
 
-/** Drop cached extractions. Exposed for tests and long-lived dev processes. */
+/**
+ * Forget every file that was read, so that the next scan reads each one again. A scan does so
+ * by itself for a file that changed: this is for giving the memory back, and for tests.
+ */
 export function clearCache(): void {
   cache.clear();
   inFlight.clear();
@@ -765,7 +775,7 @@ async function diagnosedThrough(
   if (entry.through?.names === key) return entry.through.diagnostics;
   const code = await readText(file);
   if (code === undefined) return entry.diagnostics;
-  const diagnostics = diagnose(code, file, names);
+  const diagnostics = diagnosticsIn(sourceOf(code, file), file, names);
   entry.through = { names: key, diagnostics };
   return diagnostics;
 }
@@ -861,24 +871,50 @@ function readTogether(
   };
 }
 
+/** {@link CollectOptions}, each list read. */
+interface Asked {
+  roots: string[];
+  extensions: string[] | undefined;
+  ignore: string[];
+  provenance: boolean;
+}
+
+/**
+ * Read each list of `options`, once. An iterator such as `map.keys()` has nothing left for the
+ * second reading, and a string gives its letters: a scan for the extensions `t`, `s` and `x`
+ * found no files, and said nothing.
+ */
+function readLists({ roots, extensions, ignore, provenance }: CollectOptions): Asked {
+  const list = (names: Iterable<string>): string[] =>
+    typeof names === "string" ? [names] : [...names];
+  return {
+    roots: list(roots),
+    extensions: extensions === undefined ? undefined : list(extensions),
+    ignore: ignore === undefined ? [] : list(ignore),
+    provenance: provenance === true,
+  };
+}
+
 /**
  * Walk `roots` and return every class tailess could build at runtime, together
  * with the files that were read so the caller can register them as build
  * dependencies.
  */
 export async function collect(options: CollectOptions): Promise<CollectResult> {
+  const asked = readLists(options);
+  const { roots, extensions, ignore, provenance } = asked;
   const key = JSON.stringify([
-    [...options.roots].sort(),
-    [...(options.extensions ?? [])].sort(),
-    [...(options.ignore ?? [])].sort(),
+    [...roots].sort(),
+    [...(extensions ?? [])].sort(),
+    [...ignore].sort(),
     // Or a caller that asks for it is handed a scan already running without it.
-    options.provenance === true,
+    provenance,
   ]);
 
   const running = inFlight.get(key);
   if (running) return running;
 
-  const scan = run(options).finally(() => inFlight.delete(key));
+  const scan = run(asked).finally(() => inFlight.delete(key));
   inFlight.set(key, scan);
   return scan;
 }
@@ -902,11 +938,11 @@ interface Listing {
 }
 
 /** Walk the roots, and read none of what is there. */
-async function list(options: CollectOptions): Promise<Listing> {
+async function list(options: Asked): Promise<Listing> {
   const extensions = normalizeExtensions(options.extensions);
   // The output names are position-sensitive, unless the project names one itself — then
   // it is skipped wherever it is, like every other entry it lists.
-  const ignore = skippedEverywhere(options.ignore ?? []);
+  const ignore = skippedEverywhere(options.ignore);
 
   const roots = [...new Set(options.roots.map((p) => resolve(p)))];
   const walked: string[] = [];
@@ -938,10 +974,10 @@ export function isInside(path: string, folders: ReadonlySet<string>): boolean {
 
 /** The files a scan with these options reads. */
 export async function listFiles(options: CollectOptions): Promise<string[]> {
-  return (await list(options)).files;
+  return (await list(readLists(options))).files;
 }
 
-async function run(options: CollectOptions): Promise<CollectResult> {
+async function run(options: Asked): Promise<CollectResult> {
   const { files, roots, folders, extensions, links } = await list(options);
   const classes = new Set<string>();
   const keys = new Set<string>();

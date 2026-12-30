@@ -4,7 +4,8 @@ import { dirname, join, relative, sep } from "node:path";
 import tailwindcss from "@tailwindcss/postcss";
 import postcss from "postcss";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { atRulesIn, namesFiles, readerOf, readSheet } from "../../src/integration/reach.js";
+import { atRulesIn } from "../../src/integration/css.js";
+import { namesFiles, readerOf, readSheet } from "../../src/integration/reach.js";
 import { withPnp } from "../helpers/pnp.js";
 
 /**
@@ -311,6 +312,15 @@ describe("a stylesheet names the files its Tailwind reads", () => {
     expect(imports.map((file) => posix(relative(dir, file)))).toEqual([
       "styles/parts/late.css",
       "node_modules/theme/theme.css",
+    ]);
+  });
+
+  it("lists one written without its extension by the name of the file", async () => {
+    // Which of a project's stylesheets another imports is told by this list.
+    const { imports } = await sheetOf(`${none}@import "./parts/late"; @import "parts/none";`);
+    expect(imports.map((file) => posix(relative(dir, file)))).toEqual([
+      "styles/parts/late.css",
+      "styles/parts/none.css",
     ]);
   });
 

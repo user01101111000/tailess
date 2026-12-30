@@ -8,7 +8,7 @@ import {
 import { builtBy, builtByTailess, type CollectResult } from "../extract/collect.js";
 import type { Counts } from "../extract/extract.js";
 import { argCount, helperNames, maskLiterals } from "../extract/scan.js";
-import { hasRule } from "../internal/selector.js";
+import { hasSelector } from "../internal/selector.js";
 import { splitCandidate, utilitySentinel } from "./verify.js";
 
 /**
@@ -118,7 +118,7 @@ function compiledVariants(variants: string[], sheets: readonly Compiled[]): Set<
     const asked = (variant: string): string =>
       `${prefix === "" ? "" : `${prefix}:`}${variant}:${utilitySentinel}`;
     const css = compiler.build(variants.map(asked));
-    for (const variant of variants) if (hasRule(css, asked(variant))) found.add(variant);
+    for (const variant of variants) if (hasSelector(css, asked(variant))) found.add(variant);
   }
   return found;
 }

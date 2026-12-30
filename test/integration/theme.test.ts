@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tailwindPrefixIn } from "../../src/integration/entry.js";
 import {
   breakpointsIn,
-  collectBreakpoints,
   collectTheme,
   customVariantsIn,
   themeDiagnostics,
@@ -358,6 +357,9 @@ describe("following the stylesheets a theme is split across", () => {
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
   });
+
+  const collectBreakpoints = async (css: string, file: string) =>
+    (await collectTheme(css, file)).breakpoints;
 
   it("reads a @theme out of a relatively imported file", async () => {
     // Splitting the theme into its own file and importing it is ordinary, so the

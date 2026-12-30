@@ -54,7 +54,10 @@ import {
  * teaches people to ignore warnings.
  */
 export interface Diagnostic {
-  /** Machine-readable category, so a caller can group or filter. */
+  /**
+   * Machine-readable category, so a caller can group or filter. A later version can prove
+   * more, and adds to these.
+   */
   kind:
     | "dead-class"
     | "empty-range"
@@ -93,6 +96,8 @@ export interface Diagnostic {
    * For a `dead-class` finding about two classes in one string: the one that is dropped,
    * and the one that replaces it when there is one. A build that has read the CSS uses
    * them to tell a misread theme token from a class that is really unused.
+   *
+   * @internal
    */
   classes?: { dropped: string; winner?: string | undefined } | undefined;
   /**
@@ -1939,23 +1944,24 @@ function bundled(code: string): boolean {
 }
 
 /**
- * Every problem the scanner can prove from `code`.
+ * Every problem the scanner can prove from the text of one file.
  *
- * `file` says which language the code is in, and with it what is a comment there and whether
- * an import statement is code. For a caller with no path in hand the code itself has to tell
- * a page from a script. `through` names what the file imported from one of the project's own
- * barrels that hands it on from tailess — which `collect` alone can tell, since it takes
- * reading the barrel.
+ * `file` is its path. It says which language the code is in, and with it what is a comment
+ * there and whether an import statement is code. For a caller with no path in hand the code
+ * itself has to tell a page from a script.
+ *
+ * `collect` proves more, since it reads the rest of the project too: a class map, or a helper,
+ * that this file imports from another one.
  */
-export function diagnose(
-  source: string,
-  file?: string,
-  through?: ReadonlySet<string>,
-): Diagnostic[] {
-  return diagnosticsIn(sourceOf(source, file), file, through);
+export function diagnose(code: string, file?: string): Diagnostic[] {
+  return diagnosticsIn(sourceOf(code, file), file);
 }
 
-/** {@link diagnose}, for a file that may be read together with what it imports. */
+/**
+ * {@link diagnose}, for a file that may be read together with what it imports. `through` names
+ * what the file imported from one of the project's own barrels that hands it on from tailess —
+ * which `collect` alone can tell, since it takes reading the barrel.
+ */
 export function diagnosticsIn(
   source: Source,
   file?: string,

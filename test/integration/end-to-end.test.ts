@@ -562,6 +562,19 @@ describe("PostCSS integration (Next.js and any PostCSS setup)", () => {
     expect(css).not.toContain("@source");
   });
 
+  it("finds the entry in a package that names its stylesheet for Tailwind alone", async () => {
+    // By the `style` condition, as shadcn/ui's `tw-animate-css` is found. Tailwind compiled
+    // the app's stylesheet, and none of the classes built here had a rule in it.
+    const pkg = join(dir, "node_modules", "@acme", "ui");
+    await mkdir(pkg, { recursive: true });
+    const exports = { ".": { style: "./tw.css", default: "./index.js" } };
+    await writeFile(join(pkg, "package.json"), JSON.stringify({ name: "@acme/ui", exports }));
+    await writeFile(join(pkg, "index.js"), "");
+    await writeFile(join(pkg, "tw.css"), `@import "tailwindcss";`);
+    const css = await compileWithPostcss(`@import "@acme/ui";`);
+    expect(missingRules(css, expected)).toEqual([]);
+  });
+
   it("leaves a partial that never reaches Tailwind alone", async () => {
     await writeFile(join(dir, "reset.css"), `*{box-sizing:border-box}`);
     const input = `@import "./reset.css";\n.a{color:red}`;
@@ -1222,6 +1235,14 @@ describe("a stylesheet the Vite plugin got to first, through PostCSS", () => {
     // Injected after `@custom-variant`, the sidecar's import was one Vite's postcss-import
     // deletes, and with Tailwind compiled through PostCSS every runtime-built class went.
     await writeFile(entry(), `${shadcn}\n`);
+    const css = await viteBuild({ vite: [tailessVite({ content: [dir] })], postcss: [compiler()] });
+    expect(missingRules(css, expected)).toEqual([]);
+  });
+
+  it("has every class where the entry names the file beside without a dot", async () => {
+    // `@import "base.css"` is that file to Vite, and was no file at all to the plugin.
+    await writeFile(join(dir, "base.css"), `${shadcn}\n`);
+    await writeFile(entry(), `@import "base.css";\n`);
     const css = await viteBuild({ vite: [tailessVite({ content: [dir] })], postcss: [compiler()] });
     expect(missingRules(css, expected)).toEqual([]);
   });

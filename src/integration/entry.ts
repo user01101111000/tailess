@@ -1,7 +1,7 @@
 /// <reference types="node" />
-import { createRequire } from "node:module";
-import { dirname, isAbsolute, resolve } from "node:path";
-import { readText } from "../extract/read.js";
+import { resolve } from "node:path";
+import { atRulesIn, importRulesIn, isReference } from "./css.js";
+import { readImport, remote } from "./stylesheet.js";
 
 /**
  * A stylesheet is worth injecting into only if Tailwind can emit utilities there —
@@ -16,10 +16,10 @@ import { readText } from "../extract/read.js";
  * - Too wide and `@source` leaks verbatim into the output of stylesheets Tailwind
  *   never compiles (a plain `.css` with no Tailwind at-rules bails immediately).
  *
- * Injecting into a file Tailwind *does* compile but which emits no utilities (a
- * partial, a `@reference`d CSS module) is harmless — it emits nothing and the
- * directive is consumed — but we avoid it anyway, since it would mean re-scanning
- * the project for every CSS module in the build.
+ * A file Tailwind compiles but puts no utilities in, such as a CSS module that takes the
+ * theme by `@reference`, is one of the others too. It has no use for the list, and the
+ * marker beside the list is a rule for `:root`: in a CSS module, that ended a Next.js build
+ * on webpack with 'Selector ":root" is not pure'.
  */
 
 /**
@@ -30,35 +30,9 @@ import { readText } from "../extract/read.js";
  */
 export const maxDepth = 8;
 
-/**
- * Resolves a bare or aliased `@import` specifier to a file, the way the bundler will —
- * `@/styles/tailwind.css` through a Vite alias, `@workspace/ui/globals.css` through a
- * workspace package. `undefined` when it cannot.
- */
-export type ImportResolver = (specifier: string, importer: string) => Promise<string | undefined>;
-
-/**
- * Node's own resolution, for the integrations that have no bundler resolver to ask:
- * it follows a workspace package's `exports`, which is how the shadcn/ui monorepo
- * template wires `@import "@workspace/ui/globals.css"`. Aliases stay out of reach.
- */
-export const resolveWithNode: ImportResolver = async (specifier, importer) => {
-  try {
-    return createRequire(importer).resolve(specifier);
-  } catch {
-    return undefined;
-  }
-};
-
-/** `https://…`, `data:…`, `//cdn…`: nothing on disk to follow. */
-export const remote = /^(?:[a-z][a-z\d+.-]*:|\/\/)/i;
-
+// An at-rule's *name* is ASCII case-insensitive in CSS, so `@Import` is the same rule as
+// `@import`. The specifier is not: it resolves as a path.
 const tailwindSpecifier = /(?:^|[/\\])tailwindcss(?:$|[/\\])|^tailwindcss/;
-// An at-rule's *name* is ASCII case-insensitive in CSS, so `@Import` is the same
-// rule as `@import`. The specifier is not — it resolves as a path — so only these
-// two carry the flag, never `tailwindSpecifier`.
-const utilitiesAtRule = /@tailwind\s+(?:utilities|all)\b/i;
-const importAtRule = /@import\s+(?:url\(\s*)?["']([^"']+)["']/gi;
 
 /** True if an `@import` specifier refers to Tailwind itself. */
 export function isTailwindSpecifier(specifier: string): boolean {
@@ -67,17 +41,13 @@ export function isTailwindSpecifier(specifier: string): boolean {
 
 /** True if this stylesheet has a `@tailwind utilities` (or `all`) at-rule. */
 export function hasUtilitiesAtRule(css: string): boolean {
-  return utilitiesAtRule.test(css);
+  return atRulesIn(css).some(
+    ({ name, params }) => name.toLowerCase() === "tailwind" && /^(?:utilities|all)\b/i.test(params),
+  );
 }
 
-/**
- * A Tailwind `@import` together with whatever options follow it, up to the `;` or the
- * start of a block. `@import "tailwindcss" source(none) prefix(tw);` is one match.
- */
-const importWithOptions = /@import\s+(?:url\(\s*)?["']([^"']+)["'][^;{}]*/gi;
 /** Tailwind v4's `prefix(…)` import option, which renames every class it generates. */
 const prefixOption = /\bprefix\(\s*([\w-]+)\s*\)/i;
-const cssComment = /\/\*[\s\S]*?\*\//g;
 
 /**
  * The prefix Tailwind was imported with, if any.
@@ -89,71 +59,66 @@ const cssComment = /\/\*[\s\S]*?\*\//g;
  * nothing on the page has styles.
  */
 export function tailwindPrefixIn(css: string): string | undefined {
-  for (const match of css.replace(cssComment, "").matchAll(importWithOptions)) {
-    const specifier = match[1];
-    if (!specifier || !isTailwindSpecifier(specifier)) continue;
-    const found = prefixOption.exec(match[0]);
-    if (found?.[1]) return found[1];
+  for (const { specifier, options } of importRulesIn(css)) {
+    const prefix = isTailwindSpecifier(specifier) && prefixOption.exec(options)?.[1];
+    if (prefix) return prefix;
   }
   return undefined;
 }
 
-/** Every `@import` specifier in `css`, in source order. */
-export function importSpecifiers(css: string): string[] {
-  const out: string[] = [];
-  for (const match of css.matchAll(importAtRule)) {
-    const specifier = match[1];
-    if (specifier) out.push(specifier);
-  }
-  return out;
-}
-
-/** Read a stylesheet, tolerating a missing extension the way bundlers do. */
-export async function readStylesheet(path: string): Promise<string | undefined> {
-  const candidates = /\.[a-z]+$/i.test(path) ? [path] : [path, `${path}.css`];
-  for (const candidate of candidates) {
-    const content = await readText(candidate);
-    if (content !== undefined) return content;
-  }
-  return undefined;
+/** What {@link isTailwindEntry} can be told about the build a stylesheet is part of. */
+export interface EntryOptions {
+  /**
+   * The bundler's own resolver, for an `@import` that is not a relative path. It is given
+   * what the `@import` names and the absolute path of the file that has it, and answers with
+   * the path of a file.
+   *
+   * Only it can follow an alias, `@import "@/styles/tailwind.css"`. Where it has no answer, or
+   * fails, the file is looked for as Tailwind does it by itself, which finds the stylesheet of
+   * another package.
+   */
+  resolve?:
+    | ((specifier: string, importer: string) => string | undefined | Promise<string | undefined>)
+    | undefined;
 }
 
 /**
- * Decide whether Tailwind will emit utilities into this stylesheet, following
- * relative `@import`s from `file` when the answer isn't visible locally.
+ * Whether a stylesheet is one that Tailwind puts its utilities in: it imports Tailwind, or
+ * another stylesheet that does, and not by `reference`. Only such a one can be handed the
+ * classes. In any other, the `@source inline(…)` they come in can be left standing in the CSS
+ * a browser gets.
  *
- * A bare or aliased specifier (`@import "@acme/styles"`) is followed only through
- * `resolveImport`, when the caller has one. Without it such an import was never
- * followed, and an app stylesheet reaching Tailwind through a Vite alias or a workspace
- * package got no injection — every runtime-built class unstyled, with a dev warning
- * telling the reader to add a plugin that was already there.
+ * `file` is the stylesheet's path. Without it, only its own text is read, and none of what
+ * it imports.
+ *
+ * An app's stylesheet often gets Tailwind from another package, or through an alias; see
+ * {@link EntryOptions.resolve}. When neither was followed, no class of such an app had any
+ * CSS, and a warning in development told its author to add a plugin that was already there.
  */
 export async function isTailwindEntry(
   css: string,
   file?: string,
-  depth = maxDepth,
-  seen: Set<string> = new Set(),
-  resolveImport?: ImportResolver,
+  options: EntryOptions = {},
 ): Promise<boolean> {
-  const specifiers = importSpecifiers(css);
-  if (specifiers.some(isTailwindSpecifier)) return true;
-  if (hasUtilitiesAtRule(css)) return true;
-  if (depth <= 0 || !file) return false;
+  const seen = new Set<string>();
 
-  const importer = resolve(file);
-  const base = dirname(importer);
-  for (const specifier of specifiers) {
-    if (remote.test(specifier)) continue;
-    const relative = specifier.startsWith("./") || specifier.startsWith("../");
-    const path = relative
-      ? resolve(base, specifier)
-      : await resolveImport?.(specifier, importer).catch(() => undefined);
-    if (path === undefined || !isAbsolute(path) || seen.has(path)) continue;
-    seen.add(path);
-    const nested = await readStylesheet(path);
-    if (nested === undefined) continue;
-    if (await isTailwindEntry(nested, path, depth - 1, seen, resolveImport)) return true;
-  }
+  const reaches = async (css: string, file: string | undefined, hops: number): Promise<boolean> => {
+    // Nothing of what an `@import … reference` names comes out in this stylesheet.
+    const specifiers = importRulesIn(css).flatMap(({ specifier, options }) =>
+      isReference(options) ? [] : specifier,
+    );
+    if (specifiers.some(isTailwindSpecifier) || hasUtilitiesAtRule(css)) return true;
+    if (hops === 0 || !file) return false;
 
-  return false;
+    for (const specifier of specifiers) {
+      if (remote.test(specifier)) continue;
+      const next = await readImport(specifier, resolve(file), options.resolve);
+      if (next === undefined || seen.has(next.file)) continue;
+      seen.add(next.file);
+      if (await reaches(next.css, next.file, hops - 1)) return true;
+    }
+    return false;
+  };
+
+  return reaches(css, file, maxDepth);
 }
