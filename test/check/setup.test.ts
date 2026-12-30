@@ -1836,6 +1836,17 @@ describe("a project on the emit route", () => {
     });
   });
 
+  it("finds the list, and the entry that imports it, behind an alias", async () => {
+    await entry();
+    await mkdir(join(dir, ".git"));
+    await writeFile(join(dir, "package.json"), "{}");
+    await writeFile(join(dir, "src", "app.css"), `@import "@/tw.css";\n@import "@/tailess.css";\n`);
+    await writeFile(join(dir, "src", "tw.css"), `@import "tailwindcss";\n`);
+    const { code, output } = await capture(() => runDoctor(dir));
+    expect(output).toContain("src/app.css imports src/tailess.css, which `tailess emit` wrote");
+    expect(code).toBe(0);
+  });
+
   it("knows the list by the script that writes it, before the first build has", async () => {
     // The README's setup leaves the file out of git, so a fresh clone has none: `doctor`
     // and `init` both exited 2 there, on a project with nothing left to do.

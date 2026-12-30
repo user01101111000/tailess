@@ -10,7 +10,7 @@ import {
   scanReads,
   skippedEverywhere,
 } from "../extract/collect.js";
-import { packageFolder } from "../extract/packages.js";
+import { folderAlias, packageFolder, packageNameIn, withoutAlias } from "../extract/packages.js";
 import { once } from "../internal/once.js";
 import { under } from "./reach.js";
 
@@ -41,13 +41,6 @@ export interface Awaited {
 const implied = ["tsx", "ts", "jsx", "js", "mjs", "vue"];
 /** What can stand for another of these: `./Hero.js` is how TypeScript has `Hero.tsx` named. */
 const moduleEnd = /\.[cm]?[jt]sx?$/;
-/**
- * An alias for a folder of the project, as in `@/ui/Table`: no package can be called so. Nuxt
- * has `~~/` and `@@/` too, and Parcel and Vite a bare `/`.
- */
-const folderAlias = /^[@~#$]{0,2}\//;
-/** What is left of a path without its alias: `ui/Table` of `@/ui/Table` and of `@ui/Table`. */
-const nameIn = (path: string): string => path.replace(/^[@~#$]{0,2}\/?/, "");
 
 /** The packages found installed so far, which they stay for as long as a dev server runs. */
 const installed = new Set<string>();
@@ -109,14 +102,14 @@ export async function awaitedBy(scan: CollectResult, ignore?: Iterable<string>):
 
   /** Whether `path`, written in a file of the folder `from`, names an installed package. */
   const isPackage = (path: string, from: string): boolean => {
-    const name = /^(?:@[^/]+\/)?[^/]+/.exec(path)?.[0] ?? path;
+    const name = packageNameIn(path);
     if (!installed.has(name) && packageFolder(name, from, isThere)) installed.add(name);
     return installed.has(name);
   };
 
   /** Whether `path`, which is no relative one, leads to a module of the scan or a package. */
   const leads = (path: string, root: string, from: string): boolean => {
-    const name = nameIn(path);
+    const name = withoutAlias(path);
     const below = sep + (sep === "/" ? name : name.replaceAll("/", sep));
     if (startsOf(root).some((dir) => modules.has(dir + below))) return true;
     // Else the alias is for some other folder, and the rest of the path says which module of
@@ -191,7 +184,7 @@ export async function awaitedBy(scan: CollectResult, ignore?: Iterable<string>):
       nameFiles(path);
       continue;
     }
-    const name = nameIn(path);
+    const name = withoutAlias(path);
     const first = name.split("/", 1)[0] ?? "";
     const folder = join(root, first);
     if (folderAlias.test(path)) {

@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import type { Dirent } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 /**
  * How many files are open at one time, however many are asked for.
@@ -24,6 +25,16 @@ export async function readText(file: string): Promise<string | undefined> {
     const next = waiting.pop();
     if (next) next();
     else open -= 1;
+  }
+}
+
+/** `package.json` in `dir`, parsed, or an empty object. */
+export async function readPackage(dir: string): Promise<Record<string, unknown>> {
+  try {
+    const parsed: unknown = JSON.parse((await readText(join(dir, "package.json"))) ?? "");
+    return parsed !== null && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
   }
 }
 

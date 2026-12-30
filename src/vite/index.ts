@@ -440,8 +440,16 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         // `@import`s. Anywhere else the injection is dead weight, and in a stylesheet Tailwind
         // skips entirely it would leak into the output. Vite's own resolver goes along, since
         // nobody else can follow an alias (`@/styles/tailwind.css`).
-        const resolveImport = async (specifier: string, importer: string) =>
-          (await this.resolve?.(specifier, importer))?.id.split("?")[0];
+        const resolveImport = async (specifier: string, importer: string) => {
+          // It resolves modules, though: `@/tw` is `tw.ts` to it, or nothing, and never the
+          // `tw.css` that it is in CSS. A name that a package doesn't export makes it throw.
+          const names = specifier.endsWith(".css") ? [specifier] : [`${specifier}.css`, specifier];
+          for (const name of names) {
+            const found = await this.resolve?.(name, importer).catch(() => null);
+            if (found) return found.id.split("?")[0];
+          }
+          return undefined;
+        };
         if (!(await isTailwindEntry(code, entry, { resolve: resolveImport }))) return null;
 
         const sheet = await readSheet(entry, atRulesIn(code), resolveImport);
@@ -452,7 +460,7 @@ function tailess(given: TailessViteOptions = {}): TailessVitePlugin {
         // are silent. This is the one place the CSS itself is in hand. Read before the
         // scan, whose findings it explains, and reported after it, which is what knows
         // the keys and the merge the project has declared for itself.
-        const theme = await readTheme(code, entry);
+        const theme = await readTheme(code, entry, resolveImport);
         misreads.set(entry, theme.misread);
 
         const scanned = await scan([sheet]);

@@ -5,9 +5,10 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { asRunHere } from "../extract/packages.js";
-import { readText } from "../extract/read.js";
+import { readPackage, readText } from "../extract/read.js";
 import { closing, maskLiterals } from "../extract/scan.js";
 import { packageOf } from "../integration/stylesheet.js";
+import { aliasesIn } from "./aliases.js";
 import { builtByCli, type CliBuild, runsPostcss } from "./cli.js";
 import {
   cliRun,
@@ -17,7 +18,7 @@ import {
   entriesOf,
   manifestsAbove,
 } from "./list.js";
-import { inside, localModules, projectOf, readPackage, resolveLocal } from "./read.js";
+import { inside, localModules, projectOf, resolveLocal } from "./read.js";
 import { jsonResult } from "./result.js";
 
 /**
@@ -856,16 +857,17 @@ function emitNote(emitted: EmittedList, where: (file: string) => string): string
  * and only when the answer turns on it: finding the entries reads every stylesheet here.
  */
 function stylesheetsOf(cwd: string) {
+  const aliases = aliasesIn(cwd).from;
   let found: Promise<string[]> | undefined;
   const entries = (): Promise<string[]> => {
-    found ??= entriesOf(cwd);
+    found ??= entriesOf(cwd, aliases);
     return found;
   };
   let list: Promise<EmittedList | undefined> | undefined;
   return {
     /** The file `tailess emit` writes, where an entry imports it. */
     emitted(): Promise<EmittedList | undefined> {
-      list ??= entries().then(emittedList);
+      list ??= entries().then((all) => emittedList(all, aliases));
       return list;
     },
     /** An entry, and the script that compiles it, where Tailwind's CLI alone compiles all. */

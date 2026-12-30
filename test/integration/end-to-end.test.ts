@@ -1969,6 +1969,44 @@ describe("Tailwind reached through a workspace package, through PostCSS", () => 
   });
 });
 
+describe("Tailwind reached through an import that says less than the file it means", () => {
+  // Tailwind followed each of these and tailess did not: a build that passed, and no CSS for
+  // any class with a variant.
+  const store = "node_modules/.pnpm/ui@1.0.0/node_modules/@acme";
+  const tree = {
+    "styles/index.css": '@import "tailwindcss";',
+    "theme/package.json": '{ "style": "./tw.css" }',
+    "theme/tw.css": '@import "tailwindcss";',
+    [`${store}/ui/package.json`]: '{ "name": "@acme/ui", "style": "./app.css" }',
+    [`${store}/ui/app.css`]: '@import "@acme/base/tw.css";',
+    [`${store}/base/package.json`]: '{ "name": "@acme/base" }',
+    [`${store}/base/tw.css`]: '@import "tailwindcss";',
+  };
+  beforeEach(async () => {
+    for (const [file, text] of Object.entries(tree)) {
+      await mkdir(dirname(join(dir, file)), { recursive: true });
+      await writeFile(join(dir, file), text);
+    }
+    await mkdir(join(dir, "node_modules", "@acme"), { recursive: true });
+    await symlink(join(dir, store, "ui"), join(dir, "node_modules", "@acme", "ui"), "junction");
+  });
+
+  it.each([
+    ["a folder", "./styles"],
+    ["a folder whose package.json names the stylesheet", "./theme"],
+    ["a package behind a link, with what it needs beside its real folder", "@acme/ui"],
+  ])("follows it to %s", async (_, specifier) => {
+    const css = `@import "${specifier}";\n`;
+    expect(missingRules(await compileWithPostcss(css), expected)).toEqual([]);
+
+    const plugin = tailessVite({ content: [dir] });
+    plugin.configResolved({ root: dir, cacheDir: join(dir, ".cache") });
+    const call = { addWatchFile: () => {} };
+    const result = await plugin.transform.handler.call(call, css, join(dir, "app.css"));
+    expect(result?.code).toMatch(/@import "[^"]*tailess\.css"/);
+  });
+});
+
 describe("Tailwind reached through an import only a resolver can follow, through Vite", () => {
   // `@import "@/styles/tailwind.css"` is an alias only Vite knows, and a workspace package
   // is one Node finds. Either way the entry test used to see a bare specifier it could not
@@ -1995,6 +2033,27 @@ describe("Tailwind reached through an import only a resolver can follow, through
     expect(result?.code).toMatch(/@import "[^"]*tailess\.css"/);
   });
 
+  it("asks it for the stylesheet, where the name has no ending", async () => {
+    // It resolves modules, so `@/tw` is the `tw.ts` beside to it. By an alias that is the whole
+    // name it knows `@tw` alone, and it throws for a name that a package doesn't export.
+    for (const file of ["tw.css", "tw.ts"]) {
+      await writeFile(join(dir, file), `@import "tailwindcss";\n`);
+    }
+    for (const known of [
+      { "@/tw": "tw.ts", "@/tw.css": "tw.css" },
+      { "@/tw": "tw.css" },
+      { "@/tw": "tw.css", "@/tw.css": undefined },
+    ]) {
+      const run = transform(async (source) => {
+        const file = known[source as keyof typeof known];
+        if (source in known && file === undefined) throw new Error("not exported");
+        return file === undefined ? null : { id: join(dir, file) };
+      });
+      const result = await run(`@import "@/tw";\n`);
+      expect(result?.code, JSON.stringify(known)).toMatch(/@import "[^"]*tailess\.css"/);
+    }
+  });
+
   it("falls back to Node's resolution when Vite's resolver fails", async () => {
     const pkg = join(dir, "node_modules", "@workspace", "ui");
     await mkdir(pkg, { recursive: true });
@@ -2013,12 +2072,14 @@ describe("Tailwind reached through an import only a resolver can follow, through
 describe("a theme that removes a breakpoint, through Vite", () => {
   // The PostCSS plugin's theme check has its own tests; the Vite one runs the same check
   // in its transform, and nothing exercised it there.
-  const run = (diagnostics: "warn" | "error") => {
+  const removed = "@theme { --breakpoint-md: initial; }\n";
+  const run = (diagnostics: "warn" | "error", theme = removed) => {
     const plugin = tailessVite({ content: [dir], diagnostics });
     plugin.configResolved({ root: dir, cacheDir: join(dir, ".cache") });
+    const resolve = async (source: string) => ({ id: join(dir, source.slice(2)) });
     return plugin.transform.handler.call(
-      { addWatchFile: () => {} },
-      `@import "tailwindcss";\n@theme { --breakpoint-md: initial; }\n`,
+      { addWatchFile: () => {}, resolve },
+      `@import "tailwindcss";\n${theme}`,
       join(dir, "index.css"),
     );
   };
@@ -2032,6 +2093,15 @@ describe("a theme that removes a breakpoint, through Vite", () => {
   it('fails the build under diagnostics: "error", naming the key', async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await expect(run("error")).rejects.toThrow(/1 build-time diagnostic/);
+    expect(said(warn)).toMatch(/removes the "md" breakpoint/);
+    warn.mockRestore();
+  });
+
+  it("reads it behind an alias, too", async () => {
+    // By `./theme.css` the build said so, and by `@/theme.css` it said nothing.
+    await writeFile(join(dir, "theme.css"), removed);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await run("warn", '@import "@/theme.css";\n');
     expect(said(warn)).toMatch(/removes the "md" breakpoint/);
     warn.mockRestore();
   });

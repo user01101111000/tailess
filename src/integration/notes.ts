@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import type { CollectResult, FileDiagnostic } from "../extract/collect.js";
 import { explainMisreads, type Misread, mergeDiagnostics, misreadClasses } from "./merge.js";
+import type { ImportResolver } from "./stylesheet.js";
 import { type CollectedTheme, collectTheme, themeDiagnostics } from "./theme.js";
 
 /** What a stylesheet says that the keys and the default merge were not made for. */
@@ -9,9 +10,13 @@ export interface SheetTheme extends CollectedTheme {
   misread: Misread[];
 }
 
-/** Read the theme of `css`, and of the stylesheets it imports from beside `file`. */
-export async function readTheme(css: string, file?: string): Promise<SheetTheme> {
-  const theme = await collectTheme(css, file);
+/** Read the theme of `css`, and of the project's stylesheets that `file` imports. */
+export async function readTheme(
+  css: string,
+  file?: string,
+  resolveImport?: ImportResolver,
+): Promise<SheetTheme> {
+  const theme = await collectTheme(css, file, resolveImport);
   return { ...theme, misread: misreadClasses(theme.tokens, theme.utilities) };
 }
 

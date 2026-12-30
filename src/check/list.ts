@@ -1,12 +1,13 @@
 /// <reference types="node" />
 import { basename, dirname, isAbsolute, normalize, relative, resolve, sep } from "node:path";
 import { collect } from "../extract/collect.js";
-import { readText } from "../extract/read.js";
+import { readPackage, readText } from "../extract/read.js";
 import { importRulesIn } from "../integration/css.js";
 import { isTailwindEntry, maxDepth } from "../integration/entry.js";
-import { packageOf, remote } from "../integration/stylesheet.js";
+import type { Project } from "../integration/share.js";
+import { packageOf, readStylesheet, remote } from "../integration/stylesheet.js";
 import { markerProperty } from "../internal/marker.js";
-import { readPackage, repositoryOf } from "./read.js";
+import { repositoryOf } from "./read.js";
 
 /**
  * The list `tailess emit` writes to a file, for a build that runs no plugin: Tailwind's own
@@ -192,11 +193,11 @@ interface Imported {
 }
 
 /**
- * The files `sheet` imports by path, and what those import in turn while they are its own
- * package's. Another package's stylesheet brings in that package's list, for that
- * package's classes, and none of this one's.
+ * The files `sheet` imports by path or by one of the `aliases`, and what those import in turn
+ * while they are its own package's. Another package's stylesheet brings in that package's list,
+ * for that package's classes, and none of this one's.
  */
-export async function importedBy(sheet: string): Promise<Imported[]> {
+export async function importedBy(sheet: string, aliases?: Project["aliases"]): Promise<Imported[]> {
   const found: Imported[] = [];
   const seen = new Set([resolve(sheet)]);
   const own = await packageOf(sheet);
@@ -205,13 +206,14 @@ export async function importedBy(sheet: string): Promise<Imported[]> {
       // A URL is never a file `emit` wrote. Anything else is tried beside the stylesheet,
       // which is where a package name fails to be found, too.
       if (remote.test(specifier)) continue;
-      const path = resolve(dirname(from), specifier);
-      const named = await readText(path);
-      // `@import "./theme"` is `theme.css`, as Tailwind resolves it.
-      const file = named === undefined && !path.endsWith(".css") ? `${path}.css` : path;
+      const path = resolve(dirname(from), (await aliases?.(sheet)(specifier, from)) ?? specifier);
+      const { file, css: text } = (await readStylesheet(path)) ?? {
+        // Not there yet, and `@import "./theme"` is `theme.css`, as Tailwind resolves it.
+        file: path.endsWith(".css") ? path : `${path}.css`,
+        css: undefined,
+      };
       if (seen.has(file)) continue;
       seen.add(file);
-      const text = named ?? (await readText(file));
       found.push({ file, css: text });
       if (text !== undefined && depth > 0 && (await packageOf(file)) === own) {
         await follow(file, text, depth - 1);
@@ -246,10 +248,11 @@ export interface EmittedList {
  */
 export async function emittedList(
   stylesheets: readonly string[],
+  aliases?: Project["aliases"],
 ): Promise<EmittedList | undefined> {
   for (const stylesheet of stylesheets) {
     const emits = emitsIn(await commandsAbove(dirname(stylesheet)));
-    for (const { file, css } of await importedBy(stylesheet)) {
+    for (const { file, css } of await importedBy(stylesheet, aliases)) {
       const by = emits.filter((emit) => writes(emit, file));
       if (by.length === 0 && !holdsList(css)) continue;
       const script = by.find((emit) => !emit.watch)?.script;
@@ -274,13 +277,13 @@ export async function stylesheetsIn(cwd: string): Promise<string[]> {
  * Only an entry counts, as in `check`: a component library's `styles.css` imports its own
  * list for a consumer's entry to import in turn.
  */
-export async function entriesOf(cwd: string): Promise<string[]> {
+export async function entriesOf(cwd: string, aliases?: Project["aliases"]): Promise<string[]> {
   const entries: string[] = [];
   for (const sheet of await stylesheetsIn(cwd)) {
     if (await inNestedPackage(cwd, sheet)) continue;
     const css = await readText(sheet);
     if (css === undefined) continue;
-    if (await isTailwindEntry(css, sheet)) entries.push(sheet);
+    if (await isTailwindEntry(css, sheet, { resolve: aliases?.(sheet) })) entries.push(sheet);
   }
   return entries;
 }
@@ -327,13 +330,14 @@ export interface AsWritten {
 export async function asWritten(
   stylesheets: readonly string[],
   byCli: ReadonlyMap<string, { script: string; dir: string }>,
+  aliases?: Project["aliases"],
 ): Promise<AsWritten[]> {
   const found: AsWritten[] = [];
   const imports: AsWritten[] = [];
   for (const stylesheet of stylesheets) {
     const commands = await commandsAbove(dirname(stylesheet));
     const emits = emitsIn(commands);
-    const imported = await importedBy(stylesheet);
+    const imported = await importedBy(stylesheet, aliases);
     const again = emits.some(
       (emit) =>
         !emit.watch && (emit.out === undefined || imported.some(({ file }) => writes(emit, file))),

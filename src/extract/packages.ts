@@ -49,6 +49,19 @@ export function packageFolder(
   }
 }
 
+/** The package that `specifier` is of, if it is of one: `@acme/ui` of `@acme/ui/theme.css`. */
+export const packageNameIn = (specifier: string): string =>
+  /^(?:@[^/]+\/)?[^/]+/.exec(specifier)?.[0] ?? "";
+
+/**
+ * An alias for a folder of the project, as in `@/ui/Table`: no package can be called so. Nuxt
+ * has `~~/` and `@@/` too, and Parcel and Vite a bare `/`.
+ */
+export const folderAlias = /^[@~#$]{0,2}\//;
+
+/** What is left of a path without its alias: `ui/Table` of `@/ui/Table` and of `@ui/Table`. */
+export const withoutAlias = (path: string): string => path.replace(/^[@~#$]{0,2}\/?/, "");
+
 /** The version of that package, when there is one and its manifest says. */
 export function packageVersion(name: string, from: string): string | undefined {
   const folder = packageFolder(name, from);
