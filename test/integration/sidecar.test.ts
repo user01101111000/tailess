@@ -1,6 +1,7 @@
 import {
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   realpath,
@@ -9,7 +10,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { join, win32 } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Reach } from "../../src/integration/reach.js";
 import {
@@ -151,6 +152,26 @@ describe("sidecar", () => {
     expect(entries).toEqual(["tailess.css"]);
   });
 
+  it.runIf(process.platform === "win32")("waits for whoever has the file open", async () => {
+    // Windows refuses to replace a file that Tailwind, an editor or a virus scanner reads.
+    // Giving up inlined the list, and `@tailwindcss/vite` reads one there once.
+    const sidecar = createSidecar(dir);
+    await sidecar.refresh(["md:flex"]);
+    const held = await open(sidecar.path);
+    const letGo = new Promise((due) => setTimeout(due, 250)).then(() => held.close());
+    await expect(sidecar.refresh(["lg:grid"])).resolves.toMatchObject({ changed: true });
+    await letGo;
+    expect(await readFile(sidecar.path, "utf8")).toContain("lg:grid");
+  });
+
+  it("gives up in the end, and leaves nothing of its own behind", async () => {
+    // A folder in the file's place refuses it for good, on Windows as a file in use does.
+    const sidecar = createSidecar(dir);
+    await mkdir(sidecar.path, { recursive: true });
+    await expect(sidecar.refresh(["md:flex"])).rejects.toThrow(/rename/);
+    expect(await readdir(dirname(sidecar.path))).toEqual(["tailess.css"]);
+  });
+
   it("keeps serving later refreshes after one fails", async () => {
     const sidecar = createSidecar(join(dir, "nested"));
     await sidecar.refresh(["md:flex"]);
@@ -176,12 +197,18 @@ describe("importSpecifier", () => {
   });
 
   it("returns null when there is no path to express", () => {
-    // Both the "target is the containing directory itself" case and the one that
-    // motivated the guard: two absolute paths on different Windows volumes, where
-    // `relative` gives back an absolute path rather than a relative one.
     expect(importSpecifier(join(dir, "app.css"), dir)).toBeNull();
-    expect(win32.relative(win32.dirname("C:\\a\\app.css"), "D:\\cache\\x.css")).toBe(
-      "D:\\cache\\x.css",
+  });
+
+  it.runIf(process.platform === "win32")("goes by the full path to another drive", () => {
+    // No relative path leads there, and `relative` gives back an absolute one.
+    expect(importSpecifier("C:\\app\\src\\app.css", "D:\\a cache\\tailess.css")).toBe(
+      "D:/a cache/tailess.css",
+    );
+    // A network share would begin with `//`, which Tailwind does not resolve.
+    expect(importSpecifier("C:\\app\\app.css", "\\\\host\\share\\tailess.css")).toBeNull();
+    expect(importSpecifier("\\\\host\\share\\app\\app.css", "\\\\host\\share\\x.css")).toBe(
+      "../x.css",
     );
   });
 });
@@ -304,6 +331,13 @@ describe("carriesList", () => {
     expect(carriesList(injected(sidecar), from())).toBe(true);
     const specifier = importSpecifier(from(), sidecar.path);
     expect(carriesList(`@import url('${specifier}');`, from())).toBe(true);
+  });
+
+  it.runIf(process.platform === "win32")("finds one on another drive", () => {
+    const entry = "C:/site/src/app.css";
+    const { path } = createSidecar("D:/a cache");
+    expect(carriesList(`@import "${importSpecifier(entry, path)}";`, entry)).toBe(true);
+    expect(carriesList('@import "D:/other/tailess/tailess.css";', entry)).toBe(false);
   });
 
   it("finds the list inlined where that import would be", () => {

@@ -2592,6 +2592,11 @@ swap lists. So does each stylesheet that [names its files](#several-stylesheets)
 scans its own directory with the defaults, in its own cache, writes to the plain
 `tailess/tailess.css`.
 
+The folder can be on another drive. One that cannot be written, as in a container whose
+`node_modules` another user installed, costs a build nothing: the list goes into the
+stylesheet itself. Only Vite, in dev or with `--watch`, misses something then, and
+[says so](#troubleshooting).
+
 ```js
 // postcss.config.mjs
 export default {
@@ -2790,6 +2795,12 @@ A plain class, written out with no tailess call, in a new file nothing imports y
 the same way under `@tailwindcss/vite` alone. Tailwind reads that file only when the
 stylesheet is rebuilt. `tailess/vite` rebuilds it for every new file its scan reads, so
 with the plugin in the Vite config that class arrives too.
+
+If the terminal says that Vite's cache folder cannot hold the class list, the server most
+likely runs as a user who may not write there. The list is in the stylesheet then, where
+`@tailwindcss/vite` reads it once, so a variant class you add waits until you save the
+stylesheet or restart. Make the folder writable, or point `cacheDir` in the Vite config at
+one that is. Vite needs it as well: the packages it prepares for the browser go there.
 
 In Next.js, webpack, Rspack and Parcel, a new file is read once it is saved, whether its
 folder was there before or an import already names the file. One in a new folder at the top

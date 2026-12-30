@@ -37,17 +37,22 @@ export interface Sidecar {
 }
 
 /**
- * A relative POSIX specifier a CSS `@import` will resolve, or `null` when no
- * relative path exists between the two (different Windows drives).
+ * The specifier a CSS `@import` in `from` finds `to` by, or `null` when none does.
  *
- * It must begin with `./` or `../`: anything else is read as a bare package
- * specifier, so a cache directory like `.cache/…` would be looked up in
+ * A relative one, which must begin with `./` or `../`: anything else is read as a bare
+ * package specifier, so a cache directory like `.cache/…` would be looked up in
  * `node_modules` and fail to resolve.
+ *
+ * No relative path leads to another Windows drive, so a file there goes by its full one,
+ * `D:/cache/tailess.css`. The list was inlined for that once, and `@tailwindcss/vite` reads
+ * an inlined one once: every class added while a dev server ran had no CSS, and nothing said
+ * so. A full path on a network share begins with `//`, which Tailwind does not resolve.
  */
 export function importSpecifier(from: string, to: string): string | null {
   const rel = relative(dirname(from), to);
-  if (rel === "" || isAbsolute(rel)) return null;
+  if (rel === "") return null;
   const posix = rel.split(sep).join("/");
+  if (isAbsolute(rel)) return posix.startsWith("//") ? null : posix;
   return posix.startsWith("./") || posix.startsWith("../") ? posix : `./${posix}`;
 }
 
@@ -55,13 +60,15 @@ export function importSpecifier(from: string, to: string): string | null {
  * Windows refuses a rename onto a file another handle has open, and reports it as
  * `EPERM`/`EACCES`/`EBUSY` rather than as the transient condition it usually is:
  * Tailwind reading the sidecar, a virus scanner, or the file indexer, all of which
- * let go within a few milliseconds. Retrying briefly turns a spurious build failure
+ * let go before long. Retrying for a moment turns a spurious build failure
  * — or, in our callers, an unnecessary fall back to inlining — into a normal write.
  *
- * The delays are short and few, so a genuinely unwritable path still fails fast.
+ * With two programs that did little but read the file, it was refused for about 20 ms at a
+ * time, and for up to 263. A folder that cannot be written has no part in this: it refuses the
+ * file that is to be renamed.
  */
 async function renameWithRetry(from: string, to: string): Promise<void> {
-  const delays = [1, 5, 15, 40, 80];
+  const delays = [1, 5, 15, 40, 80, 160, 320];
   for (let attempt = 0; ; attempt += 1) {
     try {
       await rename(from, to);
