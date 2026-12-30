@@ -135,6 +135,15 @@ describe("a list on disk that lacks a class", () => {
       { ...stale, "package.json": undefined, "vite.config.ts": vite("tailwindcss()") },
     ],
     [
+      "imported by an alias, in a Vite project that does not call tailess()",
+      {
+        ...stale,
+        "package.json": "{}",
+        "vite.config.ts": vite("tailwindcss()"),
+        "src/app.css": `${bare}@import "@/tailess.css";\n`,
+      },
+    ],
+    [
       "beside a tailess/postcss that runs after a bundler's plugin has compiled Tailwind",
       {
         ...stale,

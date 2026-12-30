@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -95,12 +95,12 @@ async function verdict(tree: Record<string, string>, css = `@import "tailwindcss
   const {
     broken = [],
     checked,
-    diagnostics,
+    diagnostics = [],
     error,
   } = JSON.parse(output) as {
     broken?: Array<{ class: string; files: string[] }>;
     checked: number;
-    diagnostics: Array<{ kind: string }>;
+    diagnostics?: Array<{ kind: string }>;
     error?: string;
   };
   return {
@@ -111,6 +111,18 @@ async function verdict(tree: Record<string, string>, css = `@import "tailwindcss
     diagnostics: diagnostics.map((one) => one.kind),
   };
 }
+
+/** A package in the project's own node_modules, with a manifest and one stylesheet. */
+async function pkg(name: string, manifest: object, file: string, css: string) {
+  const root = join(dir, "node_modules", ...name.split("/"));
+  await mkdir(join(root, file, ".."), { recursive: true });
+  await writeFile(join(root, "package.json"), JSON.stringify({ name, ...manifest }));
+  await writeFile(join(root, file), css);
+}
+
+/** Leaves the project without Tailwind's Node host, as Bun does. */
+const withoutHost = () =>
+  pkg("@tailwindcss/node", { main: "./index.js" }, "index.js", "module.exports = {};");
 
 describe("parsing the command line", () => {
   it("takes repeatable --content and a single --css", () => {
@@ -1761,14 +1773,6 @@ export const c = ss(box);
 });
 
 describe("stylesheets imported from packages", () => {
-  /** A package in the project's own node_modules, with a manifest and one stylesheet. */
-  async function pkg(name: string, manifest: object, file: string, css: string) {
-    const root = join(dir, "node_modules", ...name.split("/"));
-    await mkdir(join(root, file, ".."), { recursive: true });
-    await writeFile(join(root, "package.json"), JSON.stringify({ name, ...manifest }));
-    await writeFile(join(root, file), css);
-  }
-
   it("follows a style-only export whose manifest is not itself exported", async () => {
     // tw-animate-css's shape, which shadcn/ui's Tailwind v4 stylesheet imports: the
     // package's exports map lists "." with a `style` condition and nothing else — not
@@ -1842,7 +1846,7 @@ describe("stylesheets imported from packages", () => {
     const css = `@import "base.css";\n@theme { --breakpoint-3xl: 120rem; }`;
     expect(await verdict(tree, css)).toMatchObject({ code: 0, broken: {}, checked: 2 });
     // The same where Tailwind has no Node host to ask, as in Bun.
-    await pkg("@tailwindcss/node", { main: "./index.js" }, "index.js", "module.exports = {};");
+    await withoutHost();
     expect(await verdict(tree, css)).toMatchObject({ code: 0, broken: {}, checked: 2 });
   });
 
@@ -1856,12 +1860,199 @@ describe("stylesheets imported from packages", () => {
     expect(found).toMatchObject({ code: 0, broken: {}, checked: 1 });
   });
 
-  it("says which import it could not find", async () => {
+  it("stops at one it cannot find by path, with what Tailwind says of it", async () => {
     await writeFile(join(dir, "a.tsx"), `ss({ md: "p-4" })`);
-    await writeFile(join(dir, "a.css"), `@import "tailwindcss";\n@import "missing.css";`);
-    await expect(check()).rejects.toThrow("Can't resolve 'missing.css'");
-    await pkg("@tailwindcss/node", { main: "./index.js" }, "index.js", "module.exports = {};");
-    await expect(check()).rejects.toThrow('could not resolve "missing.css"');
+    await writeFile(join(dir, "a.css"), `@import "tailwindcss";\n@import "./missing.css";`);
+    await expect(check()).rejects.toThrow("Can't resolve './missing.css'");
+    await withoutHost();
+    await expect(check()).rejects.toThrow('could not resolve "./missing.css"');
+  });
+});
+
+describe.each([
+  ["Tailwind's Node host", async () => {}],
+  ["its bare compiler, as in Bun", withoutHost],
+])("an alias in a stylesheet, with %s", (_, prepare) => {
+  // Only the bundler knows what it means, and each of these builds with one. `check` ended in
+  // "Can't resolve '@/theme.css'", or called a class broken that has its CSS.
+  beforeEach(async () => {
+    await mkdir(join(dir, ".git"));
+    await writeFile(join(dir, "package.json"), "{}");
+    await prepare();
+  });
+
+  const theme =
+    "@theme { --breakpoint-3xl: 120rem; }\n@custom-variant tall (@media (min-height: 60rem));";
+  const page = `withPrefix("3xl", "p-4") + withPrefix("tall", "p-6")`;
+
+  it("is followed to a theme, and to Tailwind itself", async () => {
+    const tree = { "src/a.tsx": page, "src/styles/theme.css": theme };
+    const css = `@import "tailwindcss";\n@import "@/styles/theme.css";`;
+    expect(await verdict(tree, css)).toMatchObject({ code: 0, broken: {}, checked: 2 });
+
+    const base = { "src/styles/tw.css": `@import "tailwindcss";\n@import "~/styles/theme";` };
+    const found = await verdict({ ...tree, ...base }, `@import "@/styles/tw";`);
+    expect(found).toMatchObject({ code: 0, broken: {}, checked: 2 });
+  });
+
+  it("is followed to a plugin and to a config", async () => {
+    const tree = {
+      "src/a.tsx": `withPrefix("hocus", "p-4") + withPrefix("tall", "p-6")`,
+      "src/lib/hocus.cjs": `module.exports = ({ addVariant }) => addVariant("hocus", "&:hover");`,
+      "tailwind.config.cjs": `module.exports = { theme: { screens: { tall: { raw: "(min-height: 60rem)" } } } };`,
+    };
+    const css = `@import "tailwindcss";\n@plugin "@/lib/hocus.cjs";\n@config "~~/tailwind.config.cjs";`;
+    expect(await verdict(tree, css)).toMatchObject({ code: 0, broken: {}, checked: 2 });
+  });
+
+  it("hides nothing that the stylesheet behind it breaks", async () => {
+    const tree = {
+      "src/a.tsx": `ss({ md: "p-4", lg: "p-6" })`,
+      "src/theme.css": "@theme { --breakpoint-md: initial; }",
+    };
+    const css = `@import "tailwindcss";\n@import "@/theme.css";`;
+    expect(await verdict(tree, css)).toMatchObject({
+      code: 1,
+      broken: { "md:p-4": ["src/a.tsx"] },
+      diagnostics: ["theme-drift"],
+    });
+    const prefixed = { ...tree, "src/tw.css": `@import "tailwindcss" prefix(tw);` };
+    expect(await verdict(prefixed, `@import "@/tw.css";`)).toMatchObject({
+      code: 1,
+      error: "unconfigured-prefix",
+    });
+  });
+
+  it("is followed to what Nuxt writes, for the stylesheet of a package", async () => {
+    // `@import "@nuxt/ui"` starts with this one.
+    await pkg("@nuxt/ui", { style: "./index.css" }, "index.css", `@import "#build/ui.css";`);
+    const tree = { "a.tsx": page, ".nuxt/ui.css": theme };
+    const css = `@import "tailwindcss";\n@import "@nuxt/ui";`;
+    expect(await verdict(tree, css)).toMatchObject({ code: 0, broken: {}, checked: 2 });
+    await rm(join(dir, ".nuxt"), { recursive: true });
+    const { code, output } = await check();
+    expect(output).toContain('"#build/ui.css" in node_modules/@nuxt/ui/index.css is neither');
+    expect(output).toContain("run `nuxt prepare` first");
+    expect(code).toBe(2);
+  });
+
+  it("is told apart from a broken class where it leads nowhere, or to one of several", async () => {
+    // Nothing was checked: that is exit 2, and not Tailwind's own words for it.
+    const tree = {
+      "src/a.tsx": page,
+      "src/theme.css": theme,
+      "admin/theme.css": "",
+      "src/b.css": `@plugin "@/none.js";`,
+    };
+    for (const [css, specifier, stylesheet, fits] of [
+      [`@import "@/theme.css";`, "@/theme.css", "app.css", ["admin/theme.css", "src/theme.css"]],
+      [`@import "@/none.css";`, "@/none.css", "app.css", []],
+      [`@import "./src/b.css";`, "@/none.js", "src/b.css", []],
+    ] as const) {
+      const text = `@import "tailwindcss";\n${css}`;
+      expect(await verdict(tree, text)).toMatchObject({ code: 2, error: "unresolved-import" });
+      const { unresolved } = JSON.parse((await check({ json: true })).output);
+      expect(unresolved).toEqual([{ import: specifier, stylesheet, fits }]);
+      const { code, output } = await check();
+      expect(output).toContain(`"${specifier}" in ${stylesheet} is neither a file nor`);
+      expect(output).toContain(
+        fits.length > 0 ? `and 2 files here fit: ${fits.join(", ")}.` : "and no file here fits.",
+      );
+      expect(code).toBe(2);
+    }
+  });
+
+  it("is named once, by the stylesheet that stops the check", async () => {
+    const app = `@import "tailwindcss";\n@import "../../packages/ui/index.css";`;
+    const tree = {
+      "apps/a/package.json": "{}",
+      "apps/a/app.css": app,
+      "apps/a/a.tsx": page,
+      "apps/b/package.json": "{}",
+      "apps/b/app.css": app,
+      "packages/ui/package.json": "{}",
+      "packages/ui/index.css": `@import "@/theme.css";`,
+      // This has the same import, and no part in what fails.
+      "packages/ui/card.module.css": `@import "@/theme.css";`,
+    };
+    const only = { import: "@/theme.css", stylesheet: "packages/ui/index.css" };
+    for (const fits of [
+      [],
+      ["apps/a/one/theme.css", "apps/a/two/theme.css", "apps/b/one/theme.css", "apps/b/theme.css"],
+      // These fit for both of the apps.
+      ["packages/ui/one/theme.css", "packages/ui/two/theme.css"],
+    ]) {
+      const files = Object.fromEntries(fits.map((file) => [file, ""]));
+      expect(await verdict({ ...tree, ...files }, "")).toMatchObject({
+        error: "unresolved-import",
+      });
+      const { unresolved } = JSON.parse((await check({ json: true })).output);
+      expect(unresolved).toEqual([{ ...only, fits }]);
+      expect((await check()).output.split("is neither a file nor")).toHaveLength(2);
+    }
+  });
+
+  it("is named with all others that lead nowhere, and only where one of them is at fault", async () => {
+    // Tailwind stops at the first. Of the stylesheets with such an import, a third have several.
+    const tree = {
+      "src/a.tsx": page,
+      "src/admin.css": `@import "tailwindcss";\n@import "@/c.css";`,
+      "src/none.module.css": `@import "@/d.css";`,
+    };
+    const css = `@import "tailwindcss";\n@import "@/b.css";\n@import "@/a.css";`;
+    expect(await verdict(tree, css)).toMatchObject({ code: 2, error: "unresolved-import" });
+    const { unresolved } = JSON.parse((await check({ json: true })).output);
+    expect(unresolved).toEqual([
+      { import: "@/a.css", stylesheet: "app.css", fits: [] },
+      { import: "@/b.css", stylesheet: "app.css", fits: [] },
+      { import: "@/c.css", stylesheet: "src/admin.css", fits: [] },
+    ]);
+    expect((await check()).output.split("Only your bundler knows")).toHaveLength(2);
+
+    // Tailwind follows no `url()`, so that one stops nothing.
+    await rm(join(dir, "src", "admin.css"));
+    const kept = `@import "tailwindcss";\n@import url("@/fonts.css");\n@theme { --breakpoint-3xl: 120rem; }`;
+    const only = { "src/a.tsx": `withPrefix("3xl", "p-4")` };
+    expect(await verdict(only, kept)).toMatchObject({ code: 0, broken: {}, checked: 1 });
+    await expect(verdict(only, `${kept}\n.a { @apply none-such; }`)).rejects.toThrow("none-such");
+  });
+
+  it("is named as the project has it, where all of the project is behind a link", async () => {
+    const tree = {
+      "real/package.json": "{}",
+      "real/src/a.tsx": page,
+      "real/src/app.css": `@import "tailwindcss";\n@import "./b.css";`,
+      "real/src/b.css": `@plugin "@/none.js";`,
+    };
+    await verdict(tree, "");
+    await symlink(join(dir, "real"), join(dir, "link"), "junction");
+    const cwd = join(dir, "link");
+    const { unresolved } = JSON.parse((await check({ json: true, cwd, content: [cwd] })).output);
+    expect(unresolved).toEqual([{ import: "@/none.js", stylesheet: "src/b.css", fits: [] }]);
+  });
+
+  it("is named where it may be what hides the entry", async () => {
+    const tree = {
+      "src/a.tsx": page,
+      "src/b.css": `@import "@acme/b.css";\n@import "@acme/a.css";`,
+    };
+    expect(await verdict(tree, `@import "@acme/tailwind.css";`)).toMatchObject({
+      code: 2,
+      error: "no-stylesheet",
+    });
+    const { unresolved } = JSON.parse((await check({ json: true })).output);
+    expect(unresolved).toEqual([
+      { import: "@acme/tailwind.css", stylesheet: "app.css", fits: [] },
+      { import: "@acme/a.css", stylesheet: "src/b.css", fits: [] },
+      { import: "@acme/b.css", stylesheet: "src/b.css", fits: [] },
+    ]);
+    expect((await check()).output).toContain('"@acme/tailwind.css" in app.css is neither');
+    // Where no stylesheet has an import, there is none to name.
+    await rm(join(dir, "app.css"));
+    await rm(join(dir, "src", "b.css"));
+    const { output } = await check({ json: true });
+    expect(JSON.parse(output)).toMatchObject({ code: 2, error: "no-stylesheet" });
+    expect(JSON.parse(output)).not.toHaveProperty("unresolved");
   });
 });
 

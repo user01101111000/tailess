@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import {
   containerKeys,
   maxContainerKeys,
@@ -9,9 +9,10 @@ import {
   stateKeys,
 } from "../constants.js";
 import type { Diagnostic } from "../extract/diagnose.js";
+import { packageFolder, packageNameIn } from "../extract/packages.js";
 import { atRulesIn, importRulesIn, withoutText } from "./css.js";
 import { maxDepth, tailwindPrefixIn } from "./entry.js";
-import { readImport } from "./stylesheet.js";
+import { type ImportResolver, readImport, remote } from "./stylesheet.js";
 
 /**
  * Breakpoints tailess ships keys for, checked against the ones the project's CSS
@@ -303,20 +304,35 @@ export interface CollectedTheme {
 }
 
 /**
- * Every breakpoint declared by `css` and by the stylesheets it relatively imports,
- * in the order the browser would see them, and the rest of what they say of the theme.
+ * Whether `specifier`, in a stylesheet in the folder `base`, is a file of the project. What a
+ * package adds to the theme is not the project's to declare a key for.
+ */
+const isOwn = (specifier: string, base: string): boolean =>
+  specifier.startsWith(".") ||
+  !(remote.test(specifier) || packageFolder(packageNameIn(specifier), base));
+
+/**
+ * Every breakpoint declared by `css` and by the project's stylesheets that it imports, by a
+ * path or through `resolveImport`, in the order the browser would see them, and the rest of
+ * what they say of the theme.
  *
  * Same traversal and the same budget as {@link isTailwindEntry}, because it is the
  * same shape of question — a project that splits its theme into `theme.css` and
- * imports it is ordinary, and the answer has to follow it there.
+ * imports it is ordinary, and the answer has to follow it there. Behind an alias it was not
+ * followed, so `@import "@/theme.css"` hid a removed breakpoint, and a prefix that no
+ * `configure()` names.
  *
  * Imports come first and in source order, then the file's own declarations, which is
  * where CSS puts them: `@import` has to precede every other rule, so the importing
  * file's text is always the later one. Getting this backwards made a later import
  * that restores a default look like drift.
  */
-export function collectTheme(css: string, file?: string): Promise<CollectedTheme> {
-  return themeOf(css, file, maxDepth, new Set());
+export function collectTheme(
+  css: string,
+  file?: string,
+  resolveImport?: ImportResolver,
+): Promise<CollectedTheme> {
+  return themeOf(css, file && resolve(file), maxDepth, new Set(), resolveImport);
 }
 
 /** {@link collectTheme}, `hops` `@import`s at most from here, and to no file of `seen`. */
@@ -325,6 +341,7 @@ async function themeOf(
   file: string | undefined,
   hops: number,
   seen: Set<string>,
+  resolveImport: ImportResolver | undefined,
 ): Promise<CollectedTheme> {
   const prefix = tailwindPrefixIn(css);
   const empty: CollectedTheme = {
@@ -347,14 +364,14 @@ async function themeOf(
 
   const imported: CollectedTheme = { breakpoints: [], variants: [], tokens: [], utilities: [] };
   for (const { specifier } of importRulesIn(css)) {
-    if (!specifier.startsWith("./") && !specifier.startsWith("../")) continue;
-    const next = await readImport(specifier, resolve(file));
+    if (!isOwn(specifier, dirname(file))) continue;
+    const next = await readImport(specifier, file, resolveImport);
     if (next === undefined || seen.has(next.file)) continue;
     seen.add(next.file);
     // One `@config` anywhere in the chain silences the whole answer, not just its own
     // file: what it sets would apply to every one of them.
     if (hasJsConfig(next.css)) return empty;
-    const from = await themeOf(next.css, next.file, hops - 1, seen);
+    const from = await themeOf(next.css, next.file, hops - 1, seen, resolveImport);
     imported.breakpoints.push(...from.breakpoints);
     imported.variants.push(...from.variants);
     imported.tokens.push(...from.tokens);

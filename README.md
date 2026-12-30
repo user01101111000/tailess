@@ -2318,6 +2318,13 @@ under `--content` — a storybook, an email template, `legacy/` — can therefor
 class the app's own stylesheet cannot build: leave it out with `--ignore`, or name the
 app's entry with `--css`.
 
+The check runs no bundler and reads no alias from its config. It takes
+`@import "@/styles/theme.css"` for `styles/theme.css` in the folder of your package or in one
+right in it, such as `src`, and else for the one file in the project whose path ends that
+way. A `@plugin` or a `@config` by an alias goes the same way. Where no file fits, or several
+do, it names each such import and exits `2`. Write those as relative paths, which your bundler
+follows too.
+
 Every finding names the file it came from, and `--json` gives a CI job something to read:
 
 ```json
@@ -2333,13 +2340,15 @@ With `--dist` it adds `dist`, `built` (the files it read) and `missing`, each cl
 no rule there and the files it came from, in the shape of `broken`. Classes that a list on
 disk lacks are in `missing` as well, beside the `stylesheet` and the `list` it imports. The
 finding is `"list-out-of-date"`, or `"no-list"` where it imports none: the `error` under
-`--strict`, a `warning` without.
+`--strict`, a `warning` without. An import that leads nowhere is in `unresolved`, under
+`"error": "unresolved-import"`: the `import`, the `stylesheet` it is in, and in `fits` the
+files it may mean.
 
 | Exit | Meaning |
 | ---: | --- |
 | `0` | every runtime-built class has a rule — or the scan ran and found no tailess calls |
 | `1` | a class reaches the element with no rule behind it — every one of them, when the CSS imports Tailwind with a `prefix()` that no `configure({ prefix })` names, or, with `--dist`, the ones your build wrote no rule for, or, with `--strict` alone, the ones missing from the list it reads |
-| `2` | nothing could be checked: no entry stylesheet (or none that generates utilities), no files scanned, no CSS under `--dist`, or a bad option |
+| `2` | nothing could be checked: no entry stylesheet (or none that generates utilities), an `@import` that leads nowhere, no files scanned, no CSS under `--dist`, or a bad option |
 
 `2` is the one worth wiring an alert to. It means the gate did not run, which in CI looks
 nothing like a failure but proves exactly as much: a `--content` typo, a task runner in

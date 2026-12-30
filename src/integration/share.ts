@@ -15,7 +15,7 @@ import {
   same,
   under,
 } from "./reach.js";
-import { packageOf } from "./stylesheet.js";
+import { type ImportResolver, packageOf } from "./stylesheet.js";
 
 /**
  * Which of the classes tailess builds a stylesheet needs, in a project with several.
@@ -41,6 +41,8 @@ export interface Project {
   ignore?: readonly string[] | undefined;
   /** What tailess is told to scan. */
   extensions?: readonly string[] | undefined;
+  /** What follows an alias from the stylesheet `entry`, where no bundler is there to ask. */
+  aliases?: ((entry: string) => ImportResolver) | undefined;
 }
 
 /** The extensions of the files that {@link shareOf} goes by. */
@@ -53,11 +55,14 @@ export const shareExtensions = ({ extensions = [] }: Pick<Project, "extensions">
 const isStylesheet = (file: string): boolean => file.endsWith(".css");
 
 /** The Tailwind entry stylesheets among `files`. */
-async function entriesAmong(files: readonly string[]): Promise<string[]> {
+async function entriesAmong(
+  files: readonly string[],
+  aliases: Project["aliases"],
+): Promise<string[]> {
   const entries = await Promise.all(
     files.filter(isStylesheet).map(async (file) => {
       const css = (await readText(file)) ?? "";
-      return (await isTailwindEntry(css, file)) ? file : [];
+      return (await isTailwindEntry(css, file, { resolve: aliases?.(file) })) ? file : [];
     }),
   );
   return entries.flat();
@@ -70,8 +75,8 @@ async function entriesAmong(files: readonly string[]): Promise<string[]> {
  * `--content` stayed an entry — and since a class only has to work in one entry, it
  * vouched for the app's broken ones, with no way to leave it out short of `--css`.
  */
-export async function entriesIn({ roots, ignore }: Project): Promise<string[]> {
-  return entriesAmong(await listFiles({ roots: [...roots], ignore, extensions: ["css"] }));
+export async function entriesIn({ roots, ignore, aliases }: Project): Promise<string[]> {
+  return entriesAmong(await listFiles({ roots: [...roots], ignore, extensions: ["css"] }), aliases);
 }
 
 /** A stylesheet that Tailwind compiles. */
@@ -93,21 +98,21 @@ interface Around {
 }
 
 async function lookAround(scan: CollectResult, project: Project, home: string): Promise<Around> {
-  const { roots, ignore } = project;
+  const { roots, ignore, aliases } = project;
   const files = await listFiles({
     roots: [...roots],
     ignore,
     extensions: shareExtensions(project),
   });
   const entries: string[] = [];
-  for (const file of await entriesAmong(files)) {
+  for (const file of await entriesAmong(files, aliases)) {
     // One of another package is for an app that has a build of its own.
     if ((await packageOf(file)) === home) entries.push(file);
   }
   const sheets = await Promise.all(
     entries.map(async (file): Promise<Entry> => {
       const css = (await readText(file)) ?? "";
-      const { reach, imports } = await readSheet(file, atRulesIn(css));
+      const { reach, imports } = await readSheet(file, atRulesIn(css), aliases?.(file));
       if (reach === undefined) return { file, imports };
       // What Tailwind finds by itself is in the package, wherever else tailess is told to look.
       const found = reach.all ? { ...reach, all: false, in: [...reach.in, home] } : reach;

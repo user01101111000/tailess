@@ -1,5 +1,5 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tailwindPrefixIn } from "../../src/integration/entry.js";
 import {
@@ -454,6 +454,44 @@ describe("following the stylesheets a theme is split across", () => {
       join(dir, "app.css"),
     );
     expect(theme.variants).toEqual(["midnight-only"]);
+  });
+
+  it("follows a file by a name with no dot, and an alias by the resolver it is given", async () => {
+    // A breakpoint that `@/theme.css` removes went without a word, and by `./theme.css` it was
+    // reported.
+    await writeFile(join(dir, "theme.css"), `@import "@/more";\n@custom-variant tall (&);`);
+    await writeFile(join(dir, "more.css"), "@theme { --breakpoint-md: initial; }");
+    const app = join(dir, "app.css");
+    const asked: string[][] = [];
+    const resolve = (...args: string[]) => {
+      asked.push(args);
+      return join(dir, `${(args[0] ?? "").slice(2)}`);
+    };
+    for (const specifier of ["theme.css", "@/theme"]) {
+      const theme = await collectTheme(`@import "${specifier}";`, app, resolve);
+      expect(theme).toMatchObject({ breakpoints: [{ name: "md" }], variants: ["tall"] });
+    }
+    expect(asked).toContainEqual(["@/theme", app]);
+    expect(asked).toContainEqual(["@/more", join(dir, "theme.css")]);
+    expect((await collectTheme('@import "@/theme";', app)).variants).toEqual([]);
+  });
+
+  it("leaves the theme of a package alone, whoever finds it", async () => {
+    // What it adds is not the project's to declare a key for, and Tailwind's own least of all.
+    const theme = "@theme { --breakpoint-3xl: 120rem; }\n@custom-variant tall (&);";
+    const file = join(dir, "node_modules", "@acme", "ui", "theme.css");
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(join(dirname(file), "package.json"), "{}");
+    await writeFile(file, theme);
+    const app = join(dir, "app.css");
+    const resolve = () => file;
+    for (const specifier of ["@acme/ui/theme.css", "tailwindcss", "https://acme.dev/theme.css"]) {
+      const found = await collectTheme(`@import "${specifier}";`, app, resolve);
+      expect(found, specifier).toMatchObject({ breakpoints: [], variants: [] });
+    }
+    // By its path it is as good as the project's own.
+    const named = await collectTheme('@import "./node_modules/@acme/ui/theme.css";', app);
+    expect(named.variants).toEqual(["tall"]);
   });
 
   it("does not follow a bare specifier, which needs a resolver we do not have", async () => {

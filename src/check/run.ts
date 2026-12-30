@@ -11,8 +11,8 @@ import {
   normalizeExtensions,
   skippedEverywhere,
 } from "../extract/collect.js";
-import { asRunHere } from "../extract/packages.js";
-import { readText } from "../extract/read.js";
+import { asRunHere, packageFolder, packageNameIn } from "../extract/packages.js";
+import { readPackage, readText } from "../extract/read.js";
 import { maskLiterals } from "../extract/scan.js";
 import { atRulesIn } from "../integration/css.js";
 import { buildPrelude } from "../integration/inject.js";
@@ -22,15 +22,16 @@ import { readSheet } from "../integration/reach.js";
 import { reportDiagnostics } from "../integration/report.js";
 import { entriesIn, shareOf } from "../integration/share.js";
 import { writeAtomically } from "../integration/sidecar.js";
-import { packageOf, readImport } from "../integration/stylesheet.js";
+import { type ImportResolver, packageOf, readImport } from "../integration/stylesheet.js";
 import { hasSelector } from "../internal/selector.js";
+import { type Aliases, aliasesIn, type LostImport, lostNotes } from "./aliases.js";
 import { buildFiles, buildFolders, namesPlugin, runsEmit } from "./buildfiles.js";
 import { builtByCli } from "./cli.js";
 import { type Built, readBuilt } from "./dist.js";
 import { buildsAny, type Compiled, ownBroken } from "./foreign.js";
 import { type DroppedList, droppedLists } from "./imports.js";
 import { type AsWritten, asWritten, emittedList } from "./list.js";
-import { inside, nonCode, readPackage } from "./read.js";
+import { inside, nonCode } from "./read.js";
 import { type Command, commands, jsonResult } from "./result.js";
 import {
   findHost,
@@ -297,8 +298,8 @@ Exit codes:
   0  every runtime-built class has a rule (or the scan found no tailess calls)
   1  a class reaches the element with no rule behind it — every one of them, where
      the CSS has a Tailwind prefix() that no configure({ prefix }) names
-  2  nothing could be checked — no stylesheet that generates utilities, no files
-     scanned, no CSS under --dist, or a bad option`);
+  2  nothing could be checked — no stylesheet that generates utilities, an @import
+     that leads nowhere, no files scanned, no CSS under --dist, or a bad option`);
 
 /**
  * The package's own version, for `--version`.
@@ -318,8 +319,8 @@ export async function version(): Promise<string> {
 }
 
 /** Find and read what an `@import` in a stylesheet in `base` names; see {@link readImport}. */
-async function loadStylesheet(id: string, base: string) {
-  const found = await readImport(id, join(base, "_"));
+async function loadStylesheet(id: string, base: string, aliases: ImportResolver) {
+  const found = await readImport(id, join(base, "_"), aliases);
   if (found === undefined) throw new Error(`could not resolve "${id}" from ${base}`);
   return { base: dirname(found.file), path: found.file, content: found.css };
 }
@@ -327,12 +328,11 @@ async function loadStylesheet(id: string, base: string) {
 /**
  * The file beside that `@import "theme.css"`, with no dot, is to Vite. Tailwind's own resolver
  * looks for a package of that name, so `check` gave up on a project that builds. Everything
- * else is left to that resolver.
+ * else is left to that resolver, but for an alias.
  */
 async function besideIt(id: string, base: string): Promise<string | undefined> {
-  const beside = resolve(base, id);
-  const file = (await readImport(id, join(base, "_")))?.file;
-  return file === beside || file === `${beside}.css` ? file : undefined;
+  if (id.startsWith(".") || packageFolder(packageNameIn(id), base)) return undefined;
+  return (await readImport(`./${id}`, join(base, "_")))?.file;
 }
 
 /**
@@ -345,11 +345,12 @@ async function besideIt(id: string, base: string): Promise<string | undefined> {
  * utilities and variants, and a class that only exists because of one would otherwise
  * be reported as broken.
  */
-async function loadModule(id: string, base: string) {
-  const req = createRequire(join(base, "_"));
+async function loadModule(id: string, base: string, aliases: ImportResolver) {
+  const from = join(base, "_");
   let resolved: string;
   try {
-    resolved = id.startsWith(".") ? req.resolve(resolve(base, id)) : req.resolve(id);
+    const path = (await aliases(id, from)) ?? (id.startsWith(".") ? resolve(base, id) : id);
+    resolved = createRequire(from).resolve(path);
   } catch {
     throw new Error(`could not resolve "${id}" from ${base}`);
   }
@@ -413,12 +414,16 @@ interface Compiler {
   sources?: Array<{ base: string; pattern: string; negated: boolean }>;
 }
 
-type Compile = (
+/** Compiles the text `css` of the stylesheet `entry`. */
+type Compile = (css: string, entry: string) => Promise<Compiler>;
+
+/** `compile()` from `tailwindcss`, which reads no file by itself. */
+type BareCompile = (
   css: string,
   options: {
     base: string;
-    loadModule: typeof loadModule;
-    loadStylesheet: typeof loadStylesheet;
+    loadModule: (id: string, base: string) => ReturnType<typeof loadModule>;
+    loadStylesheet: (id: string, base: string) => ReturnType<typeof loadStylesheet>;
   },
 ) => Promise<Compiler>;
 
@@ -429,6 +434,7 @@ type NodeHostCompile = (
     base: string;
     onDependency: (path: string) => void;
     customCssResolver: (id: string, base: string) => Promise<string | undefined>;
+    customJsResolver: (id: string, base: string) => Promise<string | undefined>;
   },
 ) => Promise<Compiler>;
 
@@ -535,7 +541,7 @@ function outsidePnp(cwd: string): boolean {
  * Node host is preferred when it is there; the bare compiler, with the loaders in this
  * file, is what is left for a project that has none.
  */
-async function loadCompiler(cwd: string): Promise<Compile> {
+async function loadCompiler(cwd: string, aliases: Aliases): Promise<Compile> {
   const req = createRequire(join(cwd, "_"));
   let entry: string;
   try {
@@ -558,8 +564,14 @@ async function loadCompiler(cwd: string): Promise<Compile> {
   }
   const host = await loadNodeHost(cwd);
   if (host) {
-    return (css, { base }) =>
-      host(css, { base, onDependency: () => {}, customCssResolver: besideIt });
+    return (css, entry) =>
+      host(css, {
+        base: dirname(entry),
+        onDependency: () => {},
+        customCssResolver: async (id, base) =>
+          (await aliases.from(entry)(id, join(base, "_"))) ?? besideIt(id, base),
+        customJsResolver: async (id, base) => aliases.moduleFrom(entry)(id, join(base, "_")),
+      });
   }
   // `require.resolve` picks the `require` condition, so this is usually Tailwind's
   // CJS build — importing that puts its named exports under `default`.
@@ -571,7 +583,12 @@ async function loadCompiler(cwd: string): Promise<Compile> {
   if (typeof compile !== "function") {
     throw new Error("this copy of tailwindcss has no compile() — v4 is required");
   }
-  return compile as Compile;
+  return (css, entry) =>
+    (compile as BareCompile)(css, {
+      base: dirname(entry),
+      loadModule: (id, base) => loadModule(id, base, aliases.moduleFrom(entry)),
+      loadStylesheet: (id, base) => loadStylesheet(id, base, aliases.from(entry)),
+    });
 }
 
 /** A local module a config pulls its plugin list from, which this cannot always follow. */
@@ -1006,16 +1023,43 @@ async function runCheck(options: Options): Promise<number> {
     return code;
   };
 
+  const aliases = aliasesIn(options.cwd, options.ignore);
+  const project = { ...scanOptions(options, [options.cwd, ...roots]), aliases: aliases.from };
   const entries = options.css
     ? [isAbsolute(options.css) ? options.css : resolve(options.cwd, options.css)]
-    : await entriesIn({ roots, ignore: options.ignore });
+    : await entriesIn({ ...project, roots });
+  /** The imports that lead nowhere and stop this check, said once more in its JSON. */
+  const unresolved = (lost: readonly LostImport[]) => {
+    const where = (file: string): string => posix(relative(options.cwd, file) || file);
+    // Each app of a monorepo asks for what a stylesheet they share imports. They are read side
+    // by side, and a report has to be the same each time.
+    const all = new Map<string, LostImport>();
+    for (const one of lost) {
+      const place = `${where(one.importer)}\n${one.specifier}`;
+      const fits = new Set([...(all.get(place)?.fits ?? []), ...one.fits]);
+      all.set(place, { ...one, fits: [...fits] });
+    }
+    const sorted = [...all].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, one]) => one);
+    const notes = lostNotes(sorted, where).map((note) => `\n[tailess] ${note}`);
+    if (notes.length > 0) complain(notes.join(""));
+    return sorted.map(({ specifier, importer, fits }) => ({
+      import: specifier,
+      stylesheet: where(importer),
+      fits: fits.map(where).sort(),
+    }));
+  };
 
   if (entries.length === 0) {
     complain(
       "[tailess] no Tailwind entry stylesheet found. Pass one with --css, or point " +
         "--content at the directory that holds it.",
     );
-    return finish(2, { error: "no-stylesheet", roots: shown(roots, options.cwd) });
+    const lost = unresolved(aliases.lost);
+    return finish(2, {
+      error: "no-stylesheet",
+      roots: shown(roots, options.cwd),
+      ...(lost.length > 0 ? { unresolved: lost } : {}),
+    });
   }
 
   // A mistyped --css surfaced as Node's own "ENOENT: … open '…'" (or "EISDIR" for a
@@ -1079,7 +1123,7 @@ async function runCheck(options: Options): Promise<number> {
   for (const entry of entries) {
     const css = await readFile(entry, "utf8").catch(() => undefined);
     if (css === undefined) continue;
-    const theme = await readTheme(css, entry);
+    const theme = await readTheme(css, entry, aliases.from(entry));
     if (theme.prefix !== undefined) imported.set(entry, theme.prefix);
     misread.push(...theme.misread);
     fromCss.push(...themeNotes(theme, entry, scanned));
@@ -1124,7 +1168,7 @@ async function runCheck(options: Options): Promise<number> {
   // needs no plugin, and works beside one that compiles Tailwind first. Without this,
   // `--strict` failed every project on that route with a config beside it. What the file
   // holds is another question, asked once the stylesheets have compiled.
-  const emitted = built === undefined && (await emittedList(entries)) !== undefined;
+  const emitted = built === undefined && (await emittedList(entries, aliases.from)) !== undefined;
 
   // Tailwind's CLI runs no plugin, so where it alone compiles the stylesheets no config here
   // says anything of the build, wired or not. The list each imports is what it has.
@@ -1194,7 +1238,7 @@ async function runCheck(options: Options): Promise<number> {
     return finish(1, { error: "unconfigured-prefix", prefix, stylesheet, diagnostics: asJson });
   }
 
-  const compile = await loadCompiler(options.cwd);
+  const compile = await loadCompiler(options.cwd, aliases);
   // A stylesheet that imports Tailwind with a prefix generates `tw:flex` rather than
   // `flex`, and resolves `tw:p-4` rather than `p-4`. Every prefix in play is offered both
   // ways, and the sentinel that comes back says which one a stylesheet has — so a prefix
@@ -1212,8 +1256,7 @@ async function runCheck(options: Options): Promise<number> {
   // One whose pages are told from the others' has that say on the classes of its own: a rule
   // in the CSS of the admin area does nothing for a page of the site.
   const classesFor = async (entry: string, source: string): Promise<Set<string> | undefined> => {
-    const sheet = await readSheet(entry, atRulesIn(source));
-    const project = scanOptions(options, [options.cwd, ...roots]);
+    const sheet = await readSheet(entry, atRulesIn(source), aliases.from(entry));
     const share = await shareOf(sheet, scanned, project);
     return share.classes.length === classes.length ? undefined : new Set(share.classes);
   };
@@ -1223,11 +1266,11 @@ async function runCheck(options: Options): Promise<number> {
   // banner goes through console.log. Under --json stdout is the one JSON object, so
   // anything they say goes to stderr for as long as they run.
   const guarded = quiet ? toStderr : <T>(task: () => Promise<T>): Promise<T> => task();
-  await guarded(async () => {
+  const compileAll = async (): Promise<void> => {
     for (const entry of entries) {
       const source = await readFile(entry, "utf8");
       const own = await classesFor(entry, source);
-      const compiler = await compile(source, { base: dirname(entry), loadModule, loadStylesheet });
+      const compiler = await compile(source, entry);
       // In this order: `build` only ever adds, so each call returns everything offered
       // so far — what the stylesheet writes itself, then the bare utilities on top, then
       // every candidate. See `CompiledSheet` for why the check needs all three.
@@ -1238,7 +1281,19 @@ async function runCheck(options: Options): Promise<number> {
       if (prefix === undefined) silent.push(entry);
       else sheets.push({ entry, css, utilities: bare, baseline, prefix, compiler, own });
     }
-  });
+  };
+  try {
+    await guarded(compileAll);
+  } catch (error) {
+    // Tailwind stops at the first that it cannot find, and does not say which stylesheet has it.
+    const lost = aliases.lost.filter(({ entry }) => entries.includes(entry));
+    if (!lost.some(({ specifier }) => String(error).includes(specifier))) throw error;
+    return finish(2, {
+      error: "unresolved-import",
+      unresolved: unresolved(lost),
+      diagnostics: asJson,
+    });
+  }
   if (sheets.length === 0) {
     complain(
       `[tailess] ${shown(silent, options.cwd).join(", ")} ` +
@@ -1259,7 +1314,7 @@ async function runCheck(options: Options): Promise<number> {
   const running = await builtBy(scanned, new Set(unwritten), () => true);
   const missing = unwritten.filter((cls) => running.has(cls));
   // And with no build to read, every one the build has to find in a file that lacks it.
-  const written = built || unwired || first ? [] : await asWritten(entries, byCli);
+  const written = built || unwired || first ? [] : await asWritten(entries, byCli, aliases.from);
   const lacking = await unlisted(options, roots, written, byCli, styled, sheets, files);
   const late = await guarded(() =>
     ownBroken(

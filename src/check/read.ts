@@ -1,19 +1,9 @@
 /// <reference types="node" />
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 /** Reading a project's own files, for the modules that judge them. */
-
-/** `package.json` in `dir`, parsed, or an empty object. */
-export async function readPackage(dir: string): Promise<Record<string, unknown>> {
-  try {
-    const parsed: unknown = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
-    return parsed !== null && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
 
 /** A relative module a config imports, re-exports or requires. */
 const localModule =

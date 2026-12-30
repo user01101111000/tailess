@@ -1,9 +1,9 @@
 /// <reference types="node" />
-import { readFile, stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { packageFolder } from "../extract/packages.js";
-import { readText } from "../extract/read.js";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { packageFolder, packageNameIn } from "../extract/packages.js";
+import { readPackage, readText } from "../extract/read.js";
 
 /** The folder of the package `file` is in: the nearest above it with a `package.json`. */
 export async function packageOf(file: string): Promise<string | undefined> {
@@ -17,88 +17,110 @@ export async function packageOf(file: string): Promise<string | undefined> {
 type ExportTarget = string | null | ExportTarget[] | { [condition: string]: ExportTarget };
 
 /**
- * The file an `exports` entry names for a stylesheet: the `style` condition, which is
- * what Tailwind's own resolver asks for, else `default` — whichever comes first, since
+ * The files an `exports` entry names for a stylesheet: under the `style` condition, which is
+ * what Tailwind's own resolver asks for, or under `default` — whichever comes first, since
  * conditions match in the order the package wrote them.
  */
-function styleTarget(target: ExportTarget | undefined): string | undefined {
-  if (typeof target === "string") return target;
-  if (Array.isArray(target)) {
-    for (const option of target) {
-      const found = styleTarget(option);
-      if (found) return found;
-    }
-    return undefined;
+function styleTargets(target: ExportTarget | undefined): string[] {
+  if (typeof target === "string") return [target];
+  if (Array.isArray(target)) return target.flatMap(styleTargets);
+  for (const [condition, value] of Object.entries(target ?? {})) {
+    if (condition !== "style" && condition !== "default") continue;
+    const found = styleTargets(value);
+    if (found.length > 0) return found;
   }
-  if (!target) return undefined;
-  for (const [condition, value] of Object.entries(target)) {
-    if (condition === "style" || condition === "default") {
-      const found = styleTarget(value);
-      if (found) return found;
-    }
-  }
-  return undefined;
+  return [];
 }
 
 /**
- * The file an `@import` in a stylesheet in `base` names, found the way Tailwind's Node host
- * does. It throws when there is no such package.
- *
- * A bare package root resolves to JavaScript, not CSS — `require.resolve("tailwindcss")`
- * hands back `dist/lib.js` — so the package's `style` condition is what to follow, on the
- * root or on a subpath (`@import "@acme/ui/theme"`). A subpath that names the file
- * (`tailwindcss/theme.css`) resolves directly.
+ * The files that the `exports` of a `package.json` have under `key`, or its `imports`: `.`,
+ * `#theme.css`, or `./theme`, which a `./*` stands for as well.
  */
-export async function stylesheetPath(id: string, base: string): Promise<string> {
-  if (id.startsWith(".") || isAbsolute(id)) return resolve(base, id);
-  try {
-    const resolved = createRequire(join(base, "_")).resolve(id);
-    if (resolved.endsWith(".css")) return resolved;
-  } catch {
-    // A style-only export has no `require` condition; the manifest is read below.
+function targetsOf(key: string, exports: ExportTarget): string[] {
+  // `exports` is either a map of subpaths or, for a single-entry package, the conditions for
+  // "." directly.
+  const map =
+    exports !== null && typeof exports === "object" && !Array.isArray(exports) ? exports : {};
+  const names = Object.keys(map);
+  if (!names.some((name) => /^[.#]/.test(name))) return key === "." ? styleTargets(exports) : [];
+  if (key in map) return styleTargets(map[key]);
+  // The most specific pattern is the one with the most in front of its star.
+  names.sort((a, b) => b.indexOf("*") - a.indexOf("*"));
+  for (const name of names) {
+    const [before = "", after] = name.split("*");
+    if (after === undefined || key.length < name.length) continue;
+    if (!key.startsWith(before) || !key.endsWith(after)) continue;
+    const star = key.slice(before.length, key.length - after.length);
+    return styleTargets(map[name]).map((target) => target.replaceAll("*", () => star));
   }
-  const segments = id.split("/");
-  const nameLength = id.startsWith("@") ? 2 : 1;
-  const name = segments.slice(0, nameLength).join("/");
-  const subpath = segments.slice(nameLength).join("/");
-  const dir = packageFolder(name, base);
-  if (dir === undefined) throw new Error(`could not resolve "${id}" from ${base}`);
-  const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as {
-    exports?: ExportTarget;
-    style?: string;
-  };
-  const key = subpath ? `./${subpath}` : ".";
-  const { exports } = pkg;
-  // `exports` is either a map of subpaths or, for a single-entry package, the
-  // conditions for "." directly.
-  const isSubpathMap =
-    exports !== null &&
-    typeof exports === "object" &&
-    !Array.isArray(exports) &&
-    Object.keys(exports).some((k) => k.startsWith("."));
-  const entry = isSubpathMap
-    ? (exports as Record<string, ExportTarget>)[key]
-    : key === "."
-      ? exports
-      : undefined;
-  const target = styleTarget(entry);
-  return target ? resolve(dir, target) : resolve(dir, subpath || (pkg.style ?? "index.css"));
+  return [];
 }
 
 /** `https://…`, `data:…`, `//cdn…`: nothing on disk to follow. One letter is a drive. */
 export const remote = /^(?:[a-z][a-z\d+.-]+:|\/\/)/i;
 
 /** A stylesheet on disk. */
-interface OnDisk {
+export interface OnDisk {
   file: string;
   css: string;
 }
 
-/** Read the stylesheet at `path`, which an `@import` may write without its `.css`. */
-async function readStylesheet(path: string): Promise<OnDisk | undefined> {
-  for (const file of [path, `${path}.css`]) {
-    const css = await readText(file);
-    if (css !== undefined) return { file, css };
+/** A package's JavaScript, which can have the same name as its stylesheet. */
+const isCode = (file: string): boolean => /\.[cm]?[jt]sx?$/.test(file);
+
+/**
+ * Read the stylesheet at `path`, which an `@import` may name without its `.css`, or by its
+ * folder: that has it in the `style` of its `package.json`, or in `index.css`.
+ *
+ * `@import "./styles"` was not followed into `styles/index.css`, where Tailwind goes. With the
+ * `@import "tailwindcss"` in there, the build stayed green and no class tailess builds had CSS.
+ */
+export async function readStylesheet(path: string, isFolder = false): Promise<OnDisk | undefined> {
+  const read = async (...files: string[]): Promise<OnDisk | undefined> => {
+    for (const file of files.flatMap((name) => [name, `${name}.css`])) {
+      const css = isCode(file) ? undefined : await readText(file);
+      if (css !== undefined) return { file, css };
+    }
+    return undefined;
+  };
+  const found = isFolder ? undefined : await read(path);
+  if (found !== undefined) return found;
+  const { style } = await readPackage(path);
+  const named = typeof style === "string" ? [join(path, style), join(path, style, "index")] : [];
+  return read(...named, join(path, "index"));
+}
+
+/**
+ * What `specifier` names in a package, for a file in the folder `base`. One with `exports` can
+ * go by its own name in there.
+ */
+async function readFromPackage(specifier: string, base: string): Promise<OnDisk | undefined> {
+  const name = packageNameIn(specifier);
+  const home = await packageOf(join(base, "_"));
+  const own = home === undefined ? {} : await readPackage(home);
+  const folder = own.name === name && own.exports ? home : packageFolder(name, base);
+  if (folder === undefined) return undefined;
+  const path = `.${specifier.slice(name.length)}`;
+  const { exports } = (await readPackage(folder)) as { exports?: ExportTarget };
+  if (!exports) return readStylesheet(join(folder, path), path === "." || path.endsWith("/"));
+  for (const target of targetsOf(path, exports)) {
+    const found = await readStylesheet(join(folder, target));
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** What `#theme.css` stands for in the `imports` of the package that the folder `base` is in. */
+async function readFromImports(specifier: string, base: string): Promise<OnDisk | undefined> {
+  const folder = specifier.startsWith("#") ? await packageOf(join(base, "_")) : undefined;
+  if (folder === undefined) return undefined;
+  const { imports = {} } = (await readPackage(folder)) as { imports?: ExportTarget };
+  for (const target of targetsOf(specifier, imports)) {
+    const path = join(folder, target);
+    const found = await (target.startsWith(".")
+      ? readStylesheet(path)
+      : readFromPackage(target, folder));
+    if (found) return found;
   }
   return undefined;
 }
@@ -118,8 +140,9 @@ export type ImportResolver = (
  * The bundler is asked first, since nobody else knows an alias. Its answer for a package can be
  * the JavaScript that the package has under the same name, and so can Node's, while Tailwind
  * takes its stylesheet: `@import "@acme/ui"` was followed into `index.js`, no Tailwind was
- * found there, and none of the classes tailess builds had any CSS. To Vite, `theme.css` with no
- * dot is the file beside, as it is to CSS.
+ * found there, and none of the classes tailess builds had any CSS. To Vite, a package can have
+ * its stylesheet in `main` too, as Node finds it, and `theme.css` with no dot is the file
+ * beside, as it is to CSS.
  */
 export async function readImport(
   specifier: string,
@@ -127,20 +150,35 @@ export async function readImport(
   resolveImport?: ImportResolver,
 ): Promise<OnDisk | undefined> {
   const base = dirname(importer);
-  const beside = () => resolve(base, specifier);
-  const places = specifier.startsWith(".")
-    ? [beside]
-    : [() => resolveImport?.(specifier, importer), () => stylesheetPath(specifier, base), beside];
-  for (const place of places) {
-    let file: string | undefined;
+  const named = async (file: string | undefined) =>
+    file && isAbsolute(file) ? readStylesheet(file) : undefined;
+  const beside = () => readStylesheet(resolve(base, specifier), /[\\/]$/.test(specifier));
+  const places = [
+    async () => named(await resolveImport?.(specifier, importer)),
+    () => readFromImports(specifier, base),
+    () => readFromPackage(specifier, base),
+    () => named(createRequire(join(base, "_")).resolve(specifier)),
+    beside,
+  ];
+  for (const place of specifier.startsWith(".") ? [beside] : places) {
     try {
-      file = await place();
+      const found = await place();
+      if (found) return { ...found, file: await behindLinks(found.file, base) };
     } catch {
       // It found nothing, then: a stylesheet must not fail over an import it cannot resolve.
     }
-    if (!file || !isAbsolute(file) || /\.[cm]?[jt]sx?$/.test(file)) continue;
-    const found = await readStylesheet(file);
-    if (found) return found;
   }
   return undefined;
+}
+
+/**
+ * `file`, by its real path where a link is on the way to it from the folder `base`, as Tailwind
+ * has it. What a stylesheet imports and has read is looked for from there: pnpm keeps what a
+ * package depends on beside its real folder, and nothing of it beside the link.
+ */
+async function behindLinks(file: string, base: string): Promise<string> {
+  // A bundler can have a stylesheet that is in no folder on the disk.
+  const placeOf = (path: string): Promise<string> => realpath(path).catch(() => path);
+  const real = await placeOf(file);
+  return relative(base, file) === relative(await placeOf(base), real) ? file : real;
 }
