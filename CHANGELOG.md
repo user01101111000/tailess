@@ -1,5 +1,21 @@
 # tailess
 
+## 0.32.3
+
+### Patch Changes
+
+- [#184](https://github.com/user01101111000/tailess/pull/184) [`e7d8d1a`](https://github.com/user01101111000/tailess/commit/e7d8d1a80df3032eabccd109611a442b6b0c946e) Thanks [@user01101111000](https://github.com/user01101111000)! - Every file of a large project is read. A scan opened all of them at once, and a process can have only so many open: 8,189 on Windows. With Node.js 20, 22 and 25, tailess took each file past that for an empty one, so its variant classes had no CSS. The build was green, and `tailess check` said that every class has CSS, since it had not seen the others either. In a project of 12,000 files, 3,812 classes were lost.
+  
+  tailess has at most 64 files open at one time now. Where something else in the build has opened too many, it waits for its turn. After about five seconds the build fails and names the file, where it used to go on without its classes.
+  
+  A file that another program has locked for a moment is read by the next scan. That one counted as empty too, until it was saved again.
+
+- [#184](https://github.com/user01101111000/tailess/pull/184) [`e7d8d1a`](https://github.com/user01101111000/tailess/commit/e7d8d1a80df3032eabccd109611a442b6b0c946e) Thanks [@user01101111000](https://github.com/user01101111000)! - A minified library among a project's files no longer takes hundreds of megabytes to scan. With one of 4.2 MB in `public/`, `vite build` had 520 MB in use at its peak and has 200 now, and it is a second faster. `tailess check` went from 450 MB to 130.
+  
+  The functions in such a file have names of two letters, `ss` and `on` among them, so tailess reads it as closely as a component. For that it made a list of all its characters, several times over. Your own files gain as well: a scan of 4,000 files of 20 kB each takes about half the time it did.
+  
+  The classes and the reports are the same as before.
+
 ## 0.32.2
 
 ### Patch Changes
