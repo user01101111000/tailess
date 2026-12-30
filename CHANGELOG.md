@@ -1,5 +1,62 @@
 # tailess
 
+## 0.33.0
+
+### Minor Changes
+
+- [#188](https://github.com/user01101111000/tailess/pull/188) [`df9a5f9`](https://github.com/user01101111000/tailess/commit/df9a5f91ffc01717e10591faf799221114082780) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess/build` is settled for 1.0: ten names, down from 29. They are the ones a bundler loader, an editor extension or a CI script needs, and the README has a webpack loader made of them.
+  
+  The others were tailess's own parts. If you import one, this does its work now:
+  
+  | Gone | In its place |
+  | --- | --- |
+  | `collectTheme`, `themeDiagnostics`, `misreadClasses`, `mergeDiagnostics`, `explainMisreads`, `collectBreakpoints`, `breakpointsIn`, `customVariantsIn`, `hasJsConfig` | `diagnoseStylesheet(css, file, scan)`, which is new. It returns all that the plugins report. |
+  | `isTailwindSpecifier`, `hasUtilitiesAtRule`, `importSpecifiers`, `tailwindPrefixIn` | `isTailwindEntry(css, file)` |
+  | `markerRule`, `markerProperty` | `buildPrelude`, which writes the marker. `buildPrelude([])` writes nothing else. |
+  | `isScannable`, `normalizeExtensions`, `defaultIgnore` | `files`, `folders` and `extensions` of what `collect` returns |
+  | `selectorFor` | `hasRule(css, cls)` |
+  | `clearReported` | `reportDiagnostics` prints a finding once. To have it again, print it yourself. |
+  
+  The types `Misread`, `BreakpointDecl`, `CollectedTheme`, `ThemeDecl` and `UtilityDecl` are gone too, and `PreludeOptions` and `EntryOptions` are new. A scan's `linked` and a finding's `classes`, which only tailess reads, are out of the types.
+  
+  What stays does more by itself:
+  
+  - `isTailwindEntry` follows an `@import` into a package. For an alias, hand it your bundler's resolver as `isTailwindEntry(css, file, { resolve })`. That was the fifth argument.
+  - `hasRule` finds a class in CSS that esbuild has minified. It missed `2xl:flex` and others there.
+  - `collect` takes any iterable of names, and a single name as a string. With `extensions: "tsx"` it read no file, and said nothing.
+  - `extractClasses` takes the file's path after the code, as `diagnose` does. Without it, it has to tell the language from the code. `diagnose` no longer has a third argument, which only a scan could fill.
+
+### Patch Changes
+
+- [#190](https://github.com/user01101111000/tailess/pull/190) [`2dd0ab8`](https://github.com/user01101111000/tailess/commit/2dd0ab86a76b65e5b3d5bafab60c91f4717e0cc6) Thanks [@user01101111000](https://github.com/user01101111000)! - `tailess check` follows an alias in a stylesheet. `@import "@/theme.css"` ended it in `Can't resolve '@/theme.css'`, on a project that builds. With Tailwind itself behind the alias, it called a class broken that goes by a breakpoint of your own.
+  
+  It still reads no bundler config, and goes by the rest of the path. `@/theme.css` is `theme.css` in the package's folder or in one right in it, such as `src`, and a longer path can be the one file in the project that ends that way. A `@plugin` and a `@config` go the same way, and `#build/ui.css`, which Nuxt UI's stylesheet imports, is the file in `.nuxt`. Where no file fits, or several do, `check` names each such import and exits 2, with `"error": "unresolved-import"` under `--json`. That was `"crashed"`.
+  
+  `doctor` and `init` find an entry stylesheet and the list of `tailess emit` behind an alias as well.
+
+- [#188](https://github.com/user01101111000/tailess/pull/188) [`df9a5f9`](https://github.com/user01101111000/tailess/commit/df9a5f91ffc01717e10591faf799221114082780) Thanks [@user01101111000](https://github.com/user01101111000)! - A stylesheet gets the class list only where Tailwind puts utilities in it.
+  
+  - **A CSS module with `@import "tailwindcss" reference`** ended a Next.js build on webpack: `Selector ":root" is not pure`. It takes the theme and no utilities, as `@reference` does, and is left alone like it.
+  - **A comment or a string that names `@import "tailwindcss"`** was taken for the import. The browser then got the whole list as text, in a stylesheet with no Tailwind in it.
+
+- [#188](https://github.com/user01101111000/tailess/pull/188) [`df9a5f9`](https://github.com/user01101111000/tailess/commit/df9a5f91ffc01717e10591faf799221114082780) Thanks [@user01101111000](https://github.com/user01101111000)! - An app that gets Tailwind from a package has CSS for the classes tailess builds, wherever Tailwind finds the package's stylesheet. With `@import "@acme/ui"`, and that package naming it by the `style` condition, by its `style` field or as `index.css`, Tailwind compiled the app's own stylesheet and both plugins passed it over. No variant class had any CSS, and the build was green.
+  
+  In Vite, `@import "base.css"` went the same way: the file beside, written without a dot. `tailess check` passed that one. It follows both now, and compiles them with the breakpoints and variants the app adds.
+
+- [#190](https://github.com/user01101111000/tailess/pull/190) [`2dd0ab8`](https://github.com/user01101111000/tailess/commit/2dd0ab86a76b65e5b3d5bafab60c91f4717e0cc6) Thanks [@user01101111000](https://github.com/user01101111000)! - Both plugins find the stylesheet that an `@import` names wherever Tailwind does. With `@import "tailwindcss"` in one of these, no class with a variant had any CSS, and the build was green:
+  
+  - **A folder**, by its `index.css` or the `style` in its `package.json`: `@import "./styles"`.
+  - **A linked package that gets Tailwind from another one**, as with pnpm and in a monorepo. What it imports was looked for beside the link, where only its real folder has it.
+  - **A name that a package matches with a pattern**, under the `style` condition: `"./*": { "style": "./css/*.css" }`. The same goes for `#tw` in your own `imports`.
+  - **In Vite, a name without `.css`** that is `/src/tw`, or `@/tw` with a `tw.ts` beside `tw.css`.
+
+- [#188](https://github.com/user01101111000/tailess/pull/188) [`df9a5f9`](https://github.com/user01101111000/tailess/commit/df9a5f91ffc01717e10591faf799221114082780) Thanks [@user01101111000](https://github.com/user01101111000)! - Two stylesheets are read to the end:
+  
+  - **One with `@source "../ui/*.js"`.** The `/*` in it was taken for the start of a comment, so the plugins and `tailess check` missed what your `@theme` declares from there to the end of the next comment. If that removes a breakpoint, `check --strict` fails now where it passed.
+  - **One that inlines a font of 8 MB or more**, imported by the app's own. It ended a PostCSS build in `Maximum call stack size exceeded`.
+
+- [#190](https://github.com/user01101111000/tailess/pull/190) [`2dd0ab8`](https://github.com/user01101111000/tailess/commit/2dd0ab86a76b65e5b3d5bafab60c91f4717e0cc6) Thanks [@user01101111000](https://github.com/user01101111000)! - The Vite plugin reads your theme behind an alias too. If `@import "@/theme.css"` removes a breakpoint, or `@import "@/tw.css"` imports Tailwind with a prefix that no `configure()` names, the build says so, as it does for `./theme.css`. It said nothing before, so with `diagnostics: "error"` such a build fails now.
+
 ## 0.32.4
 
 ### Patch Changes
