@@ -13,11 +13,12 @@ import { recipeValues } from "./recipe.js";
 import {
   anyTailessImport,
   argCount,
+  argumentText,
   arrayBody,
   arrayLiterals,
   callOpens,
   closing,
-  dictionaryKeys,
+  dictionaryEntries,
   entriesOf,
   entryValue,
   extractStrings,
@@ -32,7 +33,7 @@ import {
   outOfStack,
   parseObject,
   type RawCall,
-  scanMatchCalls,
+  scanUnprefixingCalls,
   specifiers,
   splitArgs,
   summands,
@@ -221,16 +222,25 @@ const ambiguousAsClass = new Set<string>(
 );
 
 /**
- * True when an entry `key: …` of an object literal in `text` has a class list for its
- * value: `{ hover: "underline" }`. A clsx dictionary's value is a condition —
- * `{ active: isActive }` — and nobody writes one whose condition is a class list, so a
- * string there is a bucket's classes, which never reach the element.
+ * Whether what a dictionary's key holds shows it was meant as a bucket: classes, another map,
+ * a list, or a call that returns classes. A clsx dictionary's value is a condition —
+ * `{ active: isActive }` — and every one of these is a condition that is always met, which
+ * nobody writes. So it is a bucket's, and never reaches the element.
  */
-function classValued(text: string, key: string): boolean {
-  return objectLiterals(text).some((map) =>
-    parseObject(map).some((entry) => entry.key === key && operands(entry.value).some(classList)),
-  );
+function holdsClasses(value: string, own: Counts): boolean {
+  return operands(value, true).some((part) => {
+    if (summands(part).some(spelledOut)) return true;
+    // `["sm", "md"].includes(size)` starts with a list too, and is no list.
+    const held = /^[{[]/.test(part) ? heldIn(part) : undefined;
+    if (held !== undefined) return !held.lookedUp;
+    const call = callIn(part);
+    return call !== undefined && own(call);
+  });
 }
+
+/** Whether what a dictionary's key holds is a condition whatever it is: `!open`, `true`. */
+const holdsCondition = (value: string): boolean =>
+  operands(value).every((part) => contributesNothing.has(part) || yesOrNo(part));
 
 /** What a part of a value says when it is one string literal, or `undefined`. */
 function stringIn(part: string): string | undefined {
@@ -239,65 +249,131 @@ function stringIn(part: string): string | undefined {
   return /^(["'`])\s*\1$/.test(maskLiterals(value, true)) ? extractStrings(value)[0] : undefined;
 }
 
-/** A part of a value that is one string literal with a class in it — not `""`. */
-const classList = (part: string): boolean => /\S/.test(stringIn(part) ?? "");
+/** A piece of a value that is one string, `${…}` in it or not, and has text in it — not `""`. */
+function spelledOut(piece: string): boolean {
+  const value = withoutTypes(piece);
+  return /^(["'`])\s*\1$/.test(maskLiterals(value, true)) && /\S/.test(value.slice(1, -1));
+}
+
+/** Where an object was found, for {@link bucketMapAsDictionary}. */
+interface Place {
+  /** The rewrite to offer, given the key as code spells it. The default nests the other way round. */
+  fix?: (key: string) => string;
+  /**
+   * What is put in front of the class: the helper itself, unless it is said here, or `null`
+   * for nothing. A key of `ss` can be a class of the project's own only with nothing there.
+   */
+  prefix?: string | null;
+  /**
+   * Whether a dictionary is what the place is for, as `cn` and a list are. Any key can be a
+   * class there, a breakpoint too, and only what it holds says it was meant as a bucket.
+   */
+  dictionary?: boolean;
+  /** Whether an object is a map here unless it stands in a list or a `cn(…)`, as `ss` has it. */
+  map?: boolean;
+}
 
 /**
  * Report an `ss` map handed to a helper that takes a flat class value.
  *
  * Composition here runs one way: a helper nests *inside* an `ss` bucket, not the other
- * way round. `on`, `until`, `supports` and the rest take a `ClassValue`, where an object
+ * way round. `on`, `until`, `supports` and the rest take a class value, where an object
  * is a `clsx` dictionary — `until("md", { hidden: !open })` is the documented shape — so
  * an `ss` map handed to one is read as a dictionary and its *keys* become the classes:
  * `on("hover", { base: "underline", md: "font-bold" })` builds `"hover:base hover:md"`.
  *
- * The type system cannot refuse it: a clsx dictionary is any object, so an `ss` map is
- * one too. The runtime is silent, which is why it is worth a build check. The test is
- * exact: `base`, `md` and `hover` are `ss` keys and none of them is a Tailwind utility,
- * so a dictionary key that is one of them was meant as a bucket.
+ * The types refuse the plain case, but not one in `cn` or in a list, and JavaScript has
+ * none. The runtime is silent, which is why it is worth a build check. The test is exact:
+ * `base`, `md` and `hover` are `ss` keys and none of them is a Tailwind utility, so a
+ * dictionary key that is one of them, behind a variant, was meant as a bucket — or is a class
+ * of the project's own, which a variant leaves with no rule.
  *
- * `fix` is the rewrite to offer, given the key: for the prefixing helpers it is nesting
- * the other way round; for a value of `responsive` or `match` it is wrapping it in `ss`.
- *
- * `prefixed` is false where no prefix is added: an option of `match`, and the first
- * argument of `responsive`. There a key that is also a plausible class name is the
- * project's own class, which works when its CSS has one: `{ active: isActive }` is
- * Bootstrap's `.active`, `{ dark: true }` the class Tailwind's class strategy for dark
- * mode looks for. Only a class list for its value — `{ hover: "underline" }` — shows the
- * key was meant as a bucket.
+ * With no variant in front a key can be the project's own class, which works when its CSS
+ * has one: `{ active: isActive }` is Bootstrap's `.active`, `{ dark: true }` the class
+ * Tailwind's class strategy for dark mode looks for. Holding classes — `{ hover: "underline" }` —
+ * is what shows it was meant as a bucket. In an option of `match` and the first argument of
+ * `responsive`, a key that is no word for a class is one unless it plainly holds a condition.
  */
 function bucketMapAsDictionary(
   name: string,
   text: string | undefined,
-  report: (d: Diagnostic) => void,
-  fix: (key: string) => string = (key) => `Nest the other way round: ss({ ${key}: ${name}(…) }).`,
-  prefixed = true,
+  report: Report,
+  own: Counts,
+  place: Place = {},
 ): void {
   if (!text) return;
+  const { prefix = `${name}()`, dictionary = false, map = false } = place;
+  const { fix = (key: string) => `Nest the other way round: ss({ ${key}: ${name}(…) }).` } = place;
   // Spelled-out entries only. `({ open, dark }) => …` is a destructuring parameter, not a
   // dictionary, and it is the commonest object literal in a component file.
-  for (const key of dictionaryKeys(text, true, false)) {
+  for (const { key, value } of dictionaryEntries(text, !map, false)) {
     if (!everyKey.has(key)) continue;
     const ownClass = ambiguousAsClass.has(key);
-    if (ownClass && !prefixed && !classValued(text, key)) continue;
-    report({
-      kind: "bucket-as-dictionary",
-      message:
-        `${name}() was given an object with the key "${key}", which is an ss bucket — but ` +
-        `its class argument is a clsx value, so "${key}" becomes the class name. ` +
-        fix(key) +
-        // `first`, `last`, `open`, `checked`, `disabled` are ordinary conditional class
-        // names — Bootstrap's `.active`, a CSS module's `.open` — so the nesting mistake
-        // is not the only way to land here. The class is dead either way, but only one of
-        // the two readings has the rewrite above as its fix, and asserting the wrong one
-        // sends the reader to change code that was doing what they meant.
-        (ownClass && prefixed
-          ? ` If "${key}" really is your own class name, it is not the nesting that is ` +
-            `wrong — it still takes the ${name}() prefix, and nothing generates a rule ` +
-            `for "${key}".`
-          : ""),
-    });
+    if (prefix === null) {
+      if (ownClass || dictionary ? !holdsClasses(value, own) : holdsCondition(value)) continue;
+    }
+    report(
+      {
+        kind: "bucket-as-dictionary",
+        message:
+          (map
+            ? `${name}() was given an object with the key "${key}" inside a list or a cn(), ` +
+              "where an object is a clsx dictionary and not a map of buckets, "
+            : `${name}() was given an object with the key "${key}", which is an ss bucket — but ` +
+              "its class argument is a clsx value, ") +
+          `so "${key}" becomes the class name. ` +
+          fix(identifier.test(key) ? key : `"${key}"`) +
+          // `first`, `last`, `open`, `checked`, `disabled` are ordinary conditional class
+          // names — Bootstrap's `.active`, a CSS module's `.open` — so the nesting mistake
+          // is not the only way to land here, and only one of the two readings has the rewrite
+          // above as its fix. Asserting the wrong one sends the reader to change code that was
+          // doing what they meant. Such a class is dead here unless it is an `@utility`. Public
+          // projects have a few of those, `active` and `disabled` among them, and the CSS is
+          // not in view. A key that holds classes leaves nothing to ask, and where no variant
+          // goes in front, no other comes this far.
+          (ownClass && !holdsClasses(value, own)
+            ? ` If "${key}" is a class of your own, it still takes the ${prefix} prefix, and ` +
+              `only an "@utility ${key}" in your CSS gives that a rule. With one, write the ` +
+              "class as a string and not as a key."
+            : ""),
+      },
+      undefined,
+      `${key}: ${value}`,
+    );
     return;
+  }
+}
+
+/**
+ * {@link bucketMapAsDictionary} for an argument of `ss`, or a value of a recipe, which is one.
+ *
+ * An object there is a map, and its buckets hold maps in turn. In a list it is a dictionary,
+ * as it is to any other helper: `ss({ md: ["p-1", { hover: "p-4" }] })` builds `md:p-1` and
+ * `md:hover`. `bucket` is the one `text` is the value of, when that puts a variant in front.
+ */
+function mapsInLists(
+  name: string,
+  text: string | undefined,
+  report: Report,
+  own: Counts,
+  bucket?: string,
+): void {
+  // A dictionary has to stand in one of these to be one.
+  if (!text || !/\[|\bcn\b|\bclsx\b/.test(text)) return;
+  bucketMapAsDictionary(name, text, report, own, {
+    map: true,
+    dictionary: true,
+    prefix: bucket === undefined ? null : `"${bucket}:"`,
+    fix: (key) => {
+      const entry = `{ ${key}: "…" }`;
+      const bucketKey = bucket && (identifier.test(bucket) ? bucket : `"${bucket}"`);
+      return `Take the map out of it: ${bucketKey ? `{ ${bucketKey}: ${entry} }` : entry}.`;
+    },
+  });
+  for (const map of objectLiterals(text)) {
+    for (const { key, value } of parseObject(map)) {
+      mapsInLists(name, value, report, own, key === "base" ? bucket : key);
+    }
   }
 }
 
@@ -1007,8 +1083,10 @@ function checkPrefix(text: string | undefined, report: (d: Diagnostic) => void):
 /**
  * Where a check sends what it found. `value` is an arbitrary value already reported as
  * one no rule is generated for, so the class built from it is not reported a second time.
+ * `entry` is the same for the entry of a dictionary, which a `cn(…)` that stands in the
+ * classes of another call would be reported for again.
  */
-type Report = (d: Diagnostic, value?: string) => void;
+type Report = (d: Diagnostic, value?: string, entry?: string) => void;
 
 /** `text` without whitespace or underscores, the two spellings of a space in a class. */
 const squash = (text: string): string => text.replace(/[\s_]/g, "");
@@ -1075,7 +1153,7 @@ function checkArguments(call: RawCall, report: Report, own: Counts): void {
         }
       }
       deadClasses(args[2], report);
-      bucketMapAsDictionary(name, args[2], report);
+      bucketMapAsDictionary(name, args[2], report, own);
       return;
     }
 
@@ -1088,7 +1166,7 @@ function checkArguments(call: RawCall, report: Report, own: Counts): void {
       // written in: `withPrefix("[&>svg]", "p-4 p-2")` gets the padding of `p-4`, the class
       // this check called dead. Nor is the merge's idea of a conflict the cascade's: it
       // drops `px-2` before `p-4`, while the stylesheet applies both, one to each axis.
-      bucketMapAsDictionary(name, args[1], report);
+      bucketMapAsDictionary(name, args[1], report, own);
       return;
     }
 
@@ -1106,7 +1184,7 @@ function checkArguments(call: RawCall, report: Report, own: Counts): void {
       if (args.length < 2) return;
       unusableValues(name, args[0] ?? "", report);
       deadClasses(args[1], report);
-      bucketMapAsDictionary(name, args[1], report);
+      bucketMapAsDictionary(name, args[1], report, own);
       return;
     }
 
@@ -1117,7 +1195,7 @@ function checkArguments(call: RawCall, report: Report, own: Counts): void {
     case "container": {
       if (args.length < 3) return;
       deadClasses(args[2], report);
-      bucketMapAsDictionary(name, args[2], report);
+      bucketMapAsDictionary(name, args[2], report, own);
       return;
     }
 
@@ -1125,7 +1203,7 @@ function checkArguments(call: RawCall, report: Report, own: Counts): void {
       if (args.length < 3) return;
       spacedAttribute(name, args, report);
       deadClasses(args[2], report);
-      bucketMapAsDictionary(name, args[2], report);
+      bucketMapAsDictionary(name, args[2], report, own);
       return;
     }
 
@@ -1137,7 +1215,7 @@ function checkArguments(call: RawCall, report: Report, own: Counts): void {
       if (valued) spacedAttribute(name, args, report);
       const classes = args[valued ? 2 : 1];
       deadClasses(classes, report);
-      bucketMapAsDictionary(name, classes, report);
+      bucketMapAsDictionary(name, classes, report, own);
       return;
     }
 
@@ -1156,24 +1234,24 @@ function checkArguments(call: RawCall, report: Report, own: Counts): void {
         }
       }
       deadClasses(args[1], report);
-      bucketMapAsDictionary(name, args[1], report);
+      bucketMapAsDictionary(name, args[1], report, own);
       return;
     }
 
     case "until": {
       deadClasses(args[1], report);
-      bucketMapAsDictionary(name, args[1], report);
+      bucketMapAsDictionary(name, args[1], report, own);
       return;
     }
 
     case "ss": {
       // Every argument of this is (or contains) class values; the literals inside
       // are what matter, and `extractStrings` reaches them wherever they sit.
-      // No `bucketMapAsDictionary` here: an object argument really is a bucket map,
-      // which is the whole point of `ss` — and is what makes it the one place a bucket
-      // the scanner cannot read is worth reporting.
+      // An object argument really is a bucket map, which is the whole point of `ss` — and
+      // is what makes it the one place a bucket the scanner cannot read is worth reporting.
       for (const arg of args) {
         deadClasses(arg, report);
+        mapsInLists(name, arg, report, own);
         dynamicBuckets(arg, report, own);
       }
       return;
@@ -1184,25 +1262,19 @@ function checkArguments(call: RawCall, report: Report, own: Counts): void {
       // Only the second argument is a map of buckets. The first is a class value with no
       // prefix, as an option of `match` is, so `responsive({ hidden: !open }, …)` holds a
       // dictionary. Read as a map, it was reported for a "hidden" bucket nobody can read.
-      bucketMapAsDictionary(
-        name,
-        args[0],
-        report,
-        (key) => `Write it as a map for ss(): ss({ ${key}: "…" }).`,
-        false,
-      );
+      bucketMapAsDictionary(name, args[0], report, own, {
+        prefix: null,
+        fix: (key) => `Write it as a map for ss(): ss({ ${key}: "…" }).`,
+      });
       dynamicBuckets(args[1], report, own, false);
       // A breakpoint's value is a flat class value, not another map:
       // `responsive("p-2", { md: { hover: "p-4" } })` builds `md:hover`, which no
       // utility matches, so `check` skips it as junk and nothing else says a word.
       for (const map of objectLiterals(args[1] ?? "")) {
         for (const { key, value } of parseObject(map)) {
-          bucketMapAsDictionary(
-            name,
-            value,
-            report,
-            (inner) => `Write the stack as a map: ss({ ${key}: { ${inner}: "…" } }).`,
-          );
+          bucketMapAsDictionary(name, value, report, own, {
+            fix: (inner) => `Write the stack as a map: ss({ ${key}: { ${inner}: "…" } }).`,
+          });
         }
       }
       return;
@@ -1214,14 +1286,28 @@ function checkArguments(call: RawCall, report: Report, own: Counts): void {
     case "match": {
       for (const map of objectLiterals(args[1] ?? "")) {
         for (const { value } of parseObject(map)) {
-          bucketMapAsDictionary(
-            name,
-            value,
-            report,
-            (inner) => `Wrap the option in ss(): { …: ss({ ${inner}: "…" }) }.`,
-            false,
-          );
+          bucketMapAsDictionary(name, value, report, own, {
+            prefix: null,
+            fix: (inner) => `Wrap the option in ss(): { …: ss({ ${inner}: "…" }) }.`,
+          });
         }
+      }
+      bucketMapAsDictionary(name, args[2], report, own, {
+        prefix: null,
+        fix: (key) => `Wrap the fallback in ss(): ss({ ${key}: "…" }).`,
+      });
+      return;
+    }
+
+    // And in the helper with nothing but class values to take. A dictionary is what `cn` is
+    // for, so a key says nothing here, and only what it holds does.
+    case "cn": {
+      for (const arg of args) {
+        bucketMapAsDictionary(name, arg, report, own, {
+          prefix: null,
+          dictionary: true,
+          fix: (key) => `Give the map to ss(), which reads one: ss(…, { ${key}: "…" }).`,
+        });
       }
       return;
     }
@@ -1245,7 +1331,9 @@ function checkArguments(call: RawCall, report: Report, own: Counts): void {
       const inView = fieldsInView(args);
       for (const value of recipeValues(args)) {
         deadClasses(value, report);
-        if (inView) dynamicBuckets(value, report, own);
+        if (!inView) continue;
+        mapsInLists(name, value, report, own);
+        dynamicBuckets(value, report, own);
       }
       return;
     }
@@ -1563,11 +1651,15 @@ export interface Links {
 }
 
 /**
- * The names a barrel can hand on that matter here: each helper the checks read a call of —
- * `match` too, scanned apart — and `configure`, for whether the project has a merge of its
- * own. Not `cn`: no check reads a `cn` call, so handing it on changes nothing.
+ * The names a barrel can hand on that make a file worth reading for them: each helper the
+ * checks read a call of — `match` too, scanned apart — and `configure`, for whether the
+ * project has a merge of its own. Not `cn`: nearly every component of a shadcn/ui project
+ * takes one from its own `@/lib/utils`, and reading them all to find that out is what a cold
+ * scan spends most on.
  */
-const passable = new Set<string>([...helperNames, "match", "configure"]);
+const linking = [...helperNames, "match", "configure"];
+/** What a file that is read hands on, or takes. A `cn` that comes along is tailess's as well. */
+const passable = new Set<string>([...linking, "cn"]);
 
 /** `import { a, b as c } from "x"`: the list, and where from. */
 const importFrom =
@@ -1593,7 +1685,7 @@ const exportList = /(?:^|;)[ \t]*export\s+(?!type\b)\{([^}]*)\}\s*(?=;|$)/gm;
  */
 const linkHint = new RegExp(
   "\\b(?:export\\s*(\\*)\\s*from\\b|(?:(import)\\b[^;{}]*|export\\s*)" +
-    `\\{[^}]*\\b(?:${[...passable].join("|")})\\b[^}]*\\}(?:\\s*from\\s*["']([^"']*)["'])?)`,
+    `\\{[^}]*\\b(?:${linking.join("|")})\\b[^}]*\\}(?:\\s*from\\s*["']([^"']*)["'])?)`,
   "g",
 );
 
@@ -1943,6 +2035,13 @@ function bundled(code: string): boolean {
   return false;
 }
 
+/** Whether `inner` is a call in the arguments of `outer`. */
+function standsIn(inner: RawCall, outer: RawCall, code: string): boolean {
+  const { at: from = 0, name } = outer;
+  const { at = 0 } = inner;
+  return from < at && at < from + argumentText(code, name, from).length;
+}
+
 /**
  * Every problem the scanner can prove from the text of one file.
  *
@@ -2005,8 +2104,25 @@ export function diagnosticsIn(
     // Nor a call that does not run: in a comment, or in a README's code fence.
     const inert = inertCode(code, file);
     const counts: Counts = (call) => (call.at === undefined || inert[call.at] !== 1) && own(call);
-    for (const call of [...readCalls(source), ...scanMatchCalls(code)]) {
-      if (counts(call)) check(call, report, own);
+    const misread: { call: RawCall; entry: string }[] = [];
+    for (const call of [...readCalls(source), ...scanUnprefixingCalls(code, "match")]) {
+      if (!counts(call)) continue;
+      const send: Report = (d, value, entry) => {
+        if (entry !== undefined) misread.push({ call, entry });
+        report(d, value);
+      };
+      check(call, send, own);
+    }
+    // Last, for what is left to say: `on("hover", cn({ md: "p-4" }))` is one mistake, and
+    // `on` was reported for it.
+    for (const call of scanUnprefixingCalls(code, "cn")) {
+      if (!counts(call)) continue;
+      const send: Report = (d, value, entry) => {
+        if (!misread.some((of) => of.entry === entry && standsIn(call, of.call, code))) {
+          report(d, value);
+        }
+      };
+      check(call, send, own);
     }
     for (const cls of uncarriedClasses(source, counts)) {
       // `nth("3n{1}", …)` is already named, by the helper that took the value — which the

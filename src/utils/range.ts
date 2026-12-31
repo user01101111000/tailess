@@ -1,7 +1,7 @@
 import { type ScreenKey, screenKeys } from "../constants.js";
 import { isDev } from "../internal/env.js";
 import { firstTime, warn } from "../internal/settings.js";
-import type { ClassValue } from "../types.js";
+import type { PrefixedClass } from "../types.js";
 import { cn } from "./cn.js";
 import { withPrefix } from "./prefix.js";
 
@@ -15,7 +15,7 @@ const warnedRanges = new Set<string>();
  * @example
  * until("md", "hidden"); // => "max-md:hidden"  (applies below md)
  */
-export function until(key: ScreenKey, classes: ClassValue): string {
+export function until<Key extends string>(key: ScreenKey, classes: PrefixedClass<Key>): string {
   return cn(withPrefix(`max-${key}`, classes));
 }
 
@@ -26,7 +26,11 @@ export function until(key: ScreenKey, classes: ClassValue): string {
  * @example
  * between("sm", "lg", "block"); // => "sm:max-lg:block"  (sm up to, not including, lg)
  */
-export function between(min: ScreenKey, max: ScreenKey, classes: ClassValue): string {
+export function between<Key extends string>(
+  min: ScreenKey,
+  max: ScreenKey,
+  classes: PrefixedClass<Key>,
+): string {
   if (
     isDev &&
     screenKeys.indexOf(min) >= screenKeys.indexOf(max) &&

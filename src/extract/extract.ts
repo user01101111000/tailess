@@ -6,7 +6,7 @@ import {
   argCount,
   arrayBody,
   arrayLiterals,
-  dictionaryKeys,
+  dictionaryEntries,
   extractStrings,
   functionValue,
   isObjectLiteral,
@@ -341,7 +341,7 @@ function isSafeCandidate(candidate: string): boolean {
  * Class tokens in one argument: every string literal split on whitespace, plus the
  * keys of any `clsx` dictionary, which names its classes in the *keys* rather than
  * in a literal. `bare` says whether an object standing on its own here is one —
- * see {@link dictionaryKeys}.
+ * see {@link dictionaryEntries}.
  */
 function tokensFrom(argText: string | undefined, bare: boolean): string[] {
   if (!argText) return [];
@@ -354,7 +354,7 @@ function tokensFrom(argText: string | undefined, bare: boolean): string[] {
   // `{ hidden: !open }` is the idiomatic spelling and puts no string literal in the
   // source at all; quoting the key was the only reason the documented
   // `[{ "text-lg": on }]` form ever worked.
-  for (const key of dictionaryKeys(argText, bare)) tokens.push(key);
+  for (const { key } of dictionaryEntries(argText, bare)) tokens.push(key);
   return tokens;
 }
 

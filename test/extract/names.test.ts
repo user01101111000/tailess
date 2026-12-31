@@ -334,7 +334,7 @@ describe("a name that is not that map", () => {
       ],
     );
     // A line that fills a place in it makes no `0:md:p-8`.
-    reads([], [`const list = [{ base: "p-1" }]; list[0] = { md: "p-8" }; ss(list);`]);
+    reads([], [`const list = [{ "p-1": open }]; list[0] = { md: "p-8" }; ss(list);`]);
   });
 
   it("is a method's parameter, and not the argument of a call with a block below it", () => {

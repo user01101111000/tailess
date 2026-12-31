@@ -1,4 +1,4 @@
-import type { ScreenKey, SsKey } from "./constants.js";
+import type { BuiltInKey, ScreenKey, SsKey, StateKey } from "./constants.js";
 
 /**
  * An object whose truthy keys become class names — the `clsx` dictionary form.
@@ -93,3 +93,81 @@ export type ClassArg = Exclude<SsArg, SsInput>;
 
 /** Breakpoint -> classes that apply at that breakpoint and up. */
 export type ResponsiveMap = { [K in ScreenKey]?: ClassValue };
+
+/** A class value with no keys to look at. */
+type FlatClass = string | number | bigint | boolean | null | undefined;
+
+/**
+ * An object by the names of its keys. `unknown` rather than `any` for what they hold: an
+ * `any` swallows what {@link PrefixedClass} says of a key, and the error moves from the key
+ * to the whole argument.
+ */
+type Keyed<Key extends string> = { readonly [K in Key]?: unknown };
+
+/** What a type error says of a key of {@link ss} given where a class goes. */
+type KeyOfSs<Key extends string> = `\`${Key}\` is a key of ss(), not a class`;
+
+/** What a type error says of a function — a recipe nobody called, nearly always. */
+type NotCalled = "a function is not a class: call it";
+
+/** What a dictionary's key may hold and be a class of the project's own: a condition. */
+type Condition<Otherwise extends string> = number | bigint | boolean | null | undefined | Otherwise;
+
+/**
+ * The keys of {@link ss} that are no word a stylesheet names a class with: `base`, the
+ * breakpoints, the container sizes and each state with a dash in it. In the `clsx` calls of
+ * 40 public projects, 103 of 1,531 dictionary keys were one of the others — `active`,
+ * `disabled`, `open` — and none was one of these.
+ */
+type OnlyInSs = Exclude<BuiltInKey, Exclude<StateKey, `${string}-${string}` | "*" | "**">> | "base";
+
+/** Refuses a component built by `variants`, by the one key that tells it from a dictionary. */
+type NoRecipe<Key extends string> = {
+  readonly [K in Extract<Key, "variants">]?: Condition<NotCalled>;
+};
+
+/**
+ * The classes a helper puts a variant in front of: a {@link ClassValue}, but no
+ * {@link ss} map and no recipe that was not called.
+ *
+ * To every helper but `ss` an object is a `clsx` dictionary, whose *keys* are the classes.
+ * `on("hover", { md: "p-4" })` therefore builds `hover:md` and drops the padding, and a
+ * {@link ClassDictionary} is any object at all, so it used to compile. Behind a variant none of
+ * the keys Tailwind gives `ss` is a class, whatever it holds: Tailwind has no utility of such a
+ * name, and a class of the project's own has no variants. (One that an `@utility` declares has,
+ * and is written as a string: `on("hover", isActive && "active")`.) A key from `CustomKeys` may
+ * be: that is a name the project chose, and it can have a utility of the same name.
+ *
+ * `Key` is inferred, as the names of the object's keys and nothing else about it, and that
+ * is the whole trick. Written as optional properties of a plain type, the refused keys were
+ * what an editor offered between the braces. A condition on the type of the argument refused
+ * working code: a generic wrapper's, a recursive type's, `open ? { flex: true } : ["grid"]`.
+ *
+ * It is plain `string`, and nothing is refused, for a value whose keys are not known: a
+ * `Record`, a `ClassValue`, a list, or one of those beside a map — `open ? { md: "p-4" } : list`,
+ * or two options of one `match`. Nor is what is inside a list looked at. Asking about lists
+ * apart cost the error its one line at the key, so these are the build's to report, as
+ * everything is in JavaScript.
+ */
+export type PrefixedClass<Key extends string> =
+  | FlatClass
+  | (string extends Key
+      ? ClassDictionary
+      : Keyed<Key> & {
+          readonly [K in Extract<Key, BuiltInKey | "base">]?: KeyOfSs<K>;
+        } & NoRecipe<Key>);
+
+/**
+ * The classes a helper takes as they are: {@link PrefixedClass} with no variant in front.
+ *
+ * Here a dictionary's key can be a class of the project's own that `ss` has a key for as
+ * well — `{ active: isActive }` — so only the keys no class is named after are refused, and
+ * only for holding something that is no condition: classes, or another map.
+ */
+export type UnprefixedClass<Key extends string> =
+  | FlatClass
+  | (string extends Key
+      ? ClassDictionary
+      : Keyed<Key> & {
+          readonly [K in Extract<Key, OnlyInSs>]?: Condition<KeyOfSs<K>>;
+        } & NoRecipe<Key>);

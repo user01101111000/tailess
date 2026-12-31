@@ -2,7 +2,7 @@ import { warnUnusableValue } from "../internal/arbitrary.js";
 import { escapeCondition } from "../internal/condition.js";
 import { isDev } from "../internal/env.js";
 import { firstTime, warn } from "../internal/settings.js";
-import type { ClassValue } from "../types.js";
+import type { PrefixedClass } from "../types.js";
 import { cn } from "./cn.js";
 import { withPrefix } from "./prefix.js";
 
@@ -65,7 +65,7 @@ function prefixFor(helper: string, variant: string, value: NthValue): string {
  * nth("3n + 1", "border-t");   // => "nth-[3n_+_1]:border-t"
  * nth("-n+3", "font-bold");    // => "nth-[-n+3]:font-bold"
  */
-export function nth(value: NthValue, classes: ClassValue): string {
+export function nth<Key extends string>(value: NthValue, classes: PrefixedClass<Key>): string {
   return cn(withPrefix(prefixFor("nth", "nth", value), classes));
 }
 
@@ -76,7 +76,7 @@ export function nth(value: NthValue, classes: ClassValue): string {
  * nthLast(1, "border-b-0");    // => "nth-last-1:border-b-0"
  * nthLast("-n+2", "text-sm");  // => "nth-last-[-n+2]:text-sm"
  */
-export function nthLast(value: NthValue, classes: ClassValue): string {
+export function nthLast<Key extends string>(value: NthValue, classes: PrefixedClass<Key>): string {
   return cn(withPrefix(prefixFor("nthLast", "nth-last", value), classes));
 }
 
@@ -87,7 +87,10 @@ export function nthLast(value: NthValue, classes: ClassValue): string {
  * nthOfType(2, "mt-4");        // => "nth-of-type-2:mt-4"
  * nthOfType("odd", "bg-white") // => "nth-of-type-[odd]:bg-white"
  */
-export function nthOfType(value: NthValue, classes: ClassValue): string {
+export function nthOfType<Key extends string>(
+  value: NthValue,
+  classes: PrefixedClass<Key>,
+): string {
   return cn(withPrefix(prefixFor("nthOfType", "nth-of-type", value), classes));
 }
 
@@ -97,6 +100,9 @@ export function nthOfType(value: NthValue, classes: ClassValue): string {
  * @example
  * nthLastOfType(1, "mb-0");    // => "nth-last-of-type-1:mb-0"
  */
-export function nthLastOfType(value: NthValue, classes: ClassValue): string {
+export function nthLastOfType<Key extends string>(
+  value: NthValue,
+  classes: PrefixedClass<Key>,
+): string {
   return cn(withPrefix(prefixFor("nthLastOfType", "nth-last-of-type", value), classes));
 }

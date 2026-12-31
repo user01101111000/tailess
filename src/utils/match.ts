@@ -1,5 +1,5 @@
 import { ownOr } from "../internal/lookup.js";
-import type { ClassValue } from "../types.js";
+import type { ClassValue, UnprefixedClass } from "../types.js";
 import { cn } from "./cn.js";
 
 /**
@@ -11,6 +11,14 @@ import { cn } from "./cn.js";
  * nobody passed it — so they ask for nothing and take the fallback.
  */
 type CaseOf<K> = K extends string | number ? K : K extends boolean ? `${K}` : never;
+
+/**
+ * Asks for every case in `Needed`, of options that have the ones in `Given`. A table with an
+ * answer for any string at all, a `Record<string, string>`, has them as far as anyone can say.
+ */
+type Covering<Needed extends PropertyKey, Given> = string extends Given
+  ? unknown
+  : Record<Needed, unknown>;
 
 /**
  * Pick a class value from a lookup keyed by a discriminant (a variant prop, size,
@@ -26,7 +34,7 @@ type CaseOf<K> = K extends string | number ? K : K extends boolean ? `${K}` : ne
  * Extra keys beyond `key`'s type are allowed, which matters more than it sounds:
  * TypeScript narrows a `const size: "sm" | "lg" = "sm"` down to `"sm"` at the call
  * site, and a `Record<K, …>` parameter would then reject the `lg` entry as an excess
- * property. Inferring the object's own type keeps the superset legal while still
+ * property. Inferring which cases the object has keeps the superset legal while still
  * demanding every case be covered.
  *
  * Because every class here is a literal in your source, Tailwind's scanner finds
@@ -45,8 +53,14 @@ type CaseOf<K> = K extends string | number ? K : K extends boolean ? `${K}` : ne
  */
 export function match<
   K extends string | number | boolean | null | undefined,
-  const O extends Record<CaseOf<K>, ClassValue>,
->(key: K, options: O, fallback?: ClassValue): string {
+  Case extends PropertyKey,
+  Key extends string = string,
+  FallbackKey extends string = string,
+>(
+  key: K,
+  options: { readonly [C in Case]?: UnprefixedClass<Key> } & Covering<CaseOf<K>, Case>,
+  fallback?: UnprefixedClass<FallbackKey>,
+): string {
   // Stringified here rather than left to the property read, so `null` and `undefined`
   // cannot find a case that happens to be spelled `"null"` or `"undefined"`.
   const value =

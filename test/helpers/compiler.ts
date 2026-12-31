@@ -44,6 +44,21 @@ export async function diagnose(
   files: readonly string[],
   options: Record<string, unknown>,
 ): Promise<string[]> {
+  return (await diagnoseLines(dir, files, options)).map(({ message }) => message);
+}
+
+/** What the compiler reports, with the line it is reported at, counted from 1. */
+export interface Reported {
+  line: number | undefined;
+  message: string;
+}
+
+/** {@link diagnose}, for a file with a case on every line: which of them are refused. */
+export async function diagnoseLines(
+  dir: string,
+  files: readonly string[],
+  options: Record<string, unknown>,
+): Promise<Reported[]> {
   const json = { lib: ["es2022"], ...options };
   return otherCompiler
     ? await runCompiler(otherCompiler, dir, files, json)
@@ -54,7 +69,7 @@ function callCompiler(
   dir: string,
   files: readonly string[],
   json: Record<string, unknown>,
-): string[] {
+): Reported[] {
   const { options, errors } = ts.convertCompilerOptionsFromJson(json, dir);
   if (errors.length > 0) throw new Error(errors.map((d) => flatten(d.messageText)).join("\n"));
   const program = ts.createProgram(
@@ -62,7 +77,10 @@ function callCompiler(
     options,
     hostWithLibrary(options),
   );
-  const found = ts.getPreEmitDiagnostics(program).map((d) => flatten(d.messageText));
+  const found = ts.getPreEmitDiagnostics(program).map(({ file, start = 0, messageText }) => ({
+    line: file && file.getLineAndCharacterOfPosition(start).line + 1,
+    message: flatten(messageText),
+  }));
   if (!options.noEmit) program.emit();
   return found;
 }
@@ -92,14 +110,14 @@ function flatten(message: string | ts.DiagnosticMessageChain): string {
 const run = promisify(execFile);
 
 /** Where a printed diagnostic came from, which the API's flattened message leaves out. */
-const location = /^(?:.*?\(\d+,\d+\): )?error TS\d+: /;
+const location = /^(?:.*?\((\d+),\d+\): )?error TS\d+: /;
 
 async function runCompiler(
   tsc: string,
   dir: string,
   files: readonly string[],
   options: Record<string, unknown>,
-): Promise<string[]> {
+): Promise<Reported[]> {
   await writeFile(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: options, files }));
   let printed: string;
   try {
@@ -115,6 +133,12 @@ async function runCompiler(
   return printed
     .replace(/\r\n/g, "\n")
     .split(/\n(?=\S)/)
-    .map((entry) => entry.replace(location, "").trimEnd())
-    .filter((entry) => entry !== "");
+    .map((entry) => {
+      const line = location.exec(entry)?.[1];
+      return {
+        line: line === undefined ? undefined : Number(line),
+        message: entry.replace(location, "").trimEnd(),
+      };
+    })
+    .filter(({ message }) => message !== "");
 }

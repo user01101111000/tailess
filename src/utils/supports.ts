@@ -2,7 +2,7 @@ import { warnUnusableValue } from "../internal/arbitrary.js";
 import { escapeCondition } from "../internal/condition.js";
 import { isDev } from "../internal/env.js";
 import { firstTime, warn } from "../internal/settings.js";
-import type { ClassValue } from "../types.js";
+import type { PrefixedClass } from "../types.js";
 import { cn } from "./cn.js";
 import { withPrefix } from "./prefix.js";
 
@@ -131,7 +131,10 @@ function prefixFor(condition: string, negated: boolean): string {
  * supports("gap", "gap-4");              // => "supports-[gap]:gap-4"
  * supports("(display:grid) and (gap:1rem)", "grid gap-4");
  */
-export function supports(condition: string, classes: ClassValue): string {
+export function supports<Key extends string>(
+  condition: string,
+  classes: PrefixedClass<Key>,
+): string {
   return cn(withPrefix(prefixFor(condition, false), classes));
 }
 
@@ -151,6 +154,9 @@ export function supports(condition: string, classes: ClassValue): string {
  * notSupports("display: grid", "flex");  // => "not-supports-[display:_grid]:flex"
  * notSupports("backdrop-filter: blur(1px)", "bg-white");
  */
-export function notSupports(condition: string, classes: ClassValue): string {
+export function notSupports<Key extends string>(
+  condition: string,
+  classes: PrefixedClass<Key>,
+): string {
   return cn(withPrefix(prefixFor(condition, true), classes));
 }

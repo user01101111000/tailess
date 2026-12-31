@@ -82,7 +82,8 @@ are literals beside their variants all the same, and that is what the plugin rea
 Nesting runs one way: a helper goes **inside** an `ss` bucket, never the reverse.
 `ss({ md: on("hover", "underline") })` is right — `"md:hover:underline"`; the bucket key
 and the helper each add their own variant, so do not repeat one in the other.
-`on("hover", { base: … })` builds the class `hover:base`.
+`on("hover", { base: … })` builds the class `hover:base`. The types refuse that, and an
+`ss` map in `responsive` or `match`; the build reports it in a list and in `cn` too.
 
 ## Styles in their own file
 

@@ -1,7 +1,7 @@
 import { warnUnusableValue } from "../internal/arbitrary.js";
 import { escapeCondition } from "../internal/condition.js";
 import { isDev } from "../internal/env.js";
-import type { ClassValue } from "../types.js";
+import type { PrefixedClass } from "../types.js";
 import { cn } from "./cn.js";
 import { withPrefix } from "./prefix.js";
 
@@ -27,7 +27,7 @@ function prefixFor(helper: string, selector: string, variant: string): string {
  * has("> img", "p-0");             // => "has-[>_img]:p-0"
  * has("input[type=text]", "ring-2");
  */
-export function has(selector: string, classes: ClassValue): string {
+export function has<Key extends string>(selector: string, classes: PrefixedClass<Key>): string {
   return cn(withPrefix(prefixFor("has", selector, "has"), classes));
 }
 
@@ -43,7 +43,7 @@ export function has(selector: string, classes: ClassValue): string {
  * @example
  * notHas(":checked", "opacity-50");  // => "not-has-[:checked]:opacity-50"
  */
-export function notHas(selector: string, classes: ClassValue): string {
+export function notHas<Key extends string>(selector: string, classes: PrefixedClass<Key>): string {
   return cn(withPrefix(prefixFor("notHas", selector, "not-has"), classes));
 }
 
@@ -58,6 +58,6 @@ export function notHas(selector: string, classes: ClassValue): string {
  * inside(".dark", "text-white");            // => "in-[.dark]:text-white"
  * inside("[data-theme=dark]", "bg-black");  // => "in-[[data-theme=dark]]:bg-black"
  */
-export function inside(selector: string, classes: ClassValue): string {
+export function inside<Key extends string>(selector: string, classes: PrefixedClass<Key>): string {
   return cn(withPrefix(prefixFor("inside", selector, "in"), classes));
 }

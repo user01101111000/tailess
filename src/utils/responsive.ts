@@ -1,5 +1,5 @@
-import { screenKeys } from "../constants.js";
-import type { ClassValue, ResponsiveMap } from "../types.js";
+import { type ScreenKey, screenKeys } from "../constants.js";
+import type { ClassValue, PrefixedClass, UnprefixedClass } from "../types.js";
 import { cn } from "./cn.js";
 import { withPrefix } from "./prefix.js";
 
@@ -19,9 +19,10 @@ import { withPrefix } from "./prefix.js";
  * responsive("text-sm", isWide && { md: "text-lg" });
  * // isWide === false => "text-sm"
  */
-export function responsive(
-  base: ClassValue,
-  variants?: ResponsiveMap | false | null | undefined,
+export function responsive<Key extends string, VariantKey extends string>(
+  base: UnprefixedClass<Key>,
+  // A `ResponsiveMap`, with each breakpoint's classes looked at as `on` looks at its own.
+  variants?: { [K in ScreenKey]?: PrefixedClass<VariantKey> } | false | null | undefined,
 ): string {
   const parts: ClassValue[] = [base];
 
