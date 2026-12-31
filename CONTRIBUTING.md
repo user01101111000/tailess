@@ -166,14 +166,26 @@ reaches the stylesheet while a dev server runs. `scripts/hmr-smoke.mjs` does: it
 adds a class by an edit and by a new file, and checks that each rule arrives and leaves
 again. A last new file holds only a plain class with no tailess call. Tailwind reads that
 class itself, and it arrives only if the stylesheet is rebuilt for the file. CI runs the
-probe on the example's Vite server and on `next dev` with both bundlers. To run it
-yourself, after `npm run build` and an `npm install` in `examples/vite-react`:
+probe on the example's dev server, once for each Vite the README promises, and on `next dev`
+with both bundlers. To run it yourself, after `npm run build` and an `npm install` in
+`examples/vite-react`:
 
 ```sh
 cd examples/vite-react
 node ../../scripts/hmr-smoke.mjs --url http://127.0.0.1:5180/ --css src/app.css \
   --expect md:space-y-8 --edit src/App.styles.ts --new-file src/HmrProbe.ts \
   -- node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5180 --strictPort
+```
+
+Everything but CI's `example` job has Vite 8, and the README promises 5.2 and up. The commands
+above try an older one once it is in the example, and `TAILESS_VITE` has the tests that build
+with Vite use that one. A plain `npm install` in the example puts Vite 8 back:
+
+```sh
+npm install --no-save vite@5.2.0
+cd ../..
+TAILESS_VITE=examples/vite-react/node_modules/vite \
+  npx vitest run $(grep -rl "helpers/vite.js" test)
 ```
 
 The SvelteKit, Nuxt, React Router and Astro apps beside it carry the same probe as
@@ -259,6 +271,12 @@ reach a consumer before it reached us.
 **Node.** `engines` says what is tested, not the lowest that happens to work — the floor is
 what a Tailwind v4 toolchain already requires, and raising it takes a major. CI loads the
 built package on exactly that version.
+
+**Vite and the browsers.** Both lists are Tailwind's own: what `@tailwindcss/vite` takes, and
+the browsers its CSS is made for. CI's `example` job builds and serves an app on the oldest
+Vite and on the newest of each major, so a new major goes into its matrix as well as the
+README. `test/browsers.test.ts` holds the runtime to the browsers. One that Tailwind drops can
+go from here only in a major.
 
 ## 📦 Versioning & Releases
 

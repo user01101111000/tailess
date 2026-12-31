@@ -174,14 +174,15 @@ describe("the other numbers in the prose", () => {
   });
 });
 
+const ci = load(
+  await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
+  // biome-ignore lint/suspicious/noExplicitAny: a parsed workflow file
+) as any;
+
 describe("the TypeScript the README promises", () => {
-  it("is what CI checks the types on, from the oldest up", async () => {
+  it("is what CI checks the types on, from the oldest up", () => {
     // A promise nothing ran: 5.0 was the floor for as long as the README had one, and no
     // job had it installed. `5.0` without its quotes is the number 5 here, as it is to npm.
-    const ci = load(
-      await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
-      // biome-ignore lint/suspicious/noExplicitAny: a parsed workflow file
-    ) as any;
     const legs: Array<{ typescript: string }> = ci.jobs.typescript.strategy.matrix.include;
     const [oldest, newest] = legs.map((leg) => leg.typescript);
     const row = readme.split("\n").find((line) => line.startsWith("| **TypeScript** |"));
@@ -189,6 +190,19 @@ describe("the TypeScript the README promises", () => {
     expect(row).toContain(
       `CI checks them on ${oldest}, ${ts.versionMajorMinor.split(".")[0]} and ${newest}.`,
     );
+  });
+});
+
+describe("the Vite the README promises", () => {
+  it("is what CI builds the example with, from the oldest up", () => {
+    // Every job had Vite 8, while `@tailwindcss/vite` takes 5.2 as well.
+    const asked: string[] = ci.jobs.example.strategy.matrix.vite;
+    const [oldest = "", ...rest] = [...asked].reverse();
+    expect(oldest).toMatch(/^\d+\.\d+\.0$/);
+    const names = [oldest.replace(/\.0$/, ""), ...rest];
+    const row = readme.split("\n").find((line) => line.startsWith("| **Vite** |"));
+    expect(row).toContain(`| ${names[0]} or later`);
+    expect(row).toContain(`on ${names.slice(0, -1).join(", ")} and ${names.at(-1)} |`);
   });
 });
 

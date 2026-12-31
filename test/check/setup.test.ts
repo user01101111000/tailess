@@ -14,6 +14,7 @@ import {
   wiring,
 } from "../../src/check/setup.js";
 import { withPnp } from "../helpers/pnp.js";
+import { loadVite } from "../helpers/vite.js";
 
 /**
  * Setup is the one failure nothing else catches. Wiring the plugin is four hand-edited
@@ -1083,12 +1084,17 @@ describe("tailess init", () => {
       return { code, output, after: await readFile(join(dir, file), "utf8") };
     }
 
-    /** True when the project's own Vite parses `text` as `file`. */
+    /** True when Vite parses `text` as `file`: with oxc since 8, with esbuild before. */
     async function parses(file: string, text: string): Promise<boolean> {
-      const vite = (await import("vite")) as unknown as {
-        parseSync: (file: string, text: string) => { errors: unknown[] };
+      const { parseSync, transformWithEsbuild } = (await loadVite()) as unknown as {
+        parseSync?: (file: string, text: string) => { errors: unknown[] };
+        transformWithEsbuild: (text: string, file: string) => Promise<unknown>;
       };
-      return vite.parseSync(file, text).errors.length === 0;
+      if (parseSync) return parseSync(file, text).errors.length === 0;
+      return transformWithEsbuild(text, file).then(
+        () => true,
+        () => false,
+      );
     }
 
     /** How many times `text` imports or requires the Vite plugin. */

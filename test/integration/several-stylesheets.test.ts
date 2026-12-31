@@ -9,6 +9,7 @@ import { clearReported } from "../../src/integration/report.js";
 import tailess from "../../src/postcss/index.js";
 import tailessVite from "../../src/vite/index.js";
 import { hasRule } from "../helpers/css.js";
+import { loadVite } from "../helpers/vite.js";
 
 /**
  * A project with a stylesheet for its site and one for its admin area, through both plugins,
@@ -222,7 +223,11 @@ describe("tailess/vite", () => {
 describe("a Vite build with an HTML file for each area", () => {
   /** The classes in each CSS file it writes. */
   async function built(cssCodeSplit: boolean): Promise<string[][]> {
-    const { build } = await import("vite");
+    // From the real working directory. Before 8, Vite calls esbuild, which leaves a process
+    // running in the folder it was called from, and Windows deletes no folder like that. The
+    // pages have their full paths for it: Rollup looks for them from there, not from `root`.
+    vi.mocked(process.cwd).mockRestore();
+    const { build } = await loadVite();
     const output = await build({
       root: dir,
       configFile: false,
@@ -232,7 +237,10 @@ describe("a Vite build with an HTML file for each area", () => {
       build: {
         write: false,
         cssCodeSplit,
-        rollupOptions: { input: ["site.html", "admin.html"], external: ["tailess"] },
+        rollupOptions: {
+          input: ["site.html", "admin.html"].map((page) => join(dir, page)),
+          external: ["tailess"],
+        },
       },
     });
     const bundle = (Array.isArray(output) ? output : [output]) as Array<{

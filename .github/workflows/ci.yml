@@ -290,8 +290,19 @@ jobs:
     # A real Vite build, where everything but the `frameworks` job below calls the
     # plugin's hooks directly — which cannot catch a plugin that is shaped wrong for the
     # host — and the one place the gate is proved to fail when the plugin is missing.
+    #
+    # On every major the README promises, which are the ones `@tailwindcss/vite` takes.
+    # 5.2.0 is the oldest of all, and the others are the newest of theirs. Every other job
+    # has Vite 8, and a major can change what the plugin is handed, the types it has to fit
+    # and what builds the app: 8 has Rolldown, Lightning CSS and oxc where the ones before it
+    # have Rollup and esbuild.
+    name: example (Vite ${{ matrix.vite }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        vite: ["8", "7", "6", "5.2.0"]
     steps:
       - uses: actions/checkout@v7
 
@@ -307,9 +318,12 @@ jobs:
         run: npm run build
 
       # `file:../..` links the package itself, so this is the built artifact a consumer
-      # would install rather than a copy of `src/`.
-      - name: Install the example
-        run: npm install --no-audit --no-fund
+      # would install rather than a copy of `src/`. The Vite named here goes before the range
+      # in the example's package.json.
+      - name: Install the example with Vite ${{ matrix.vite }}
+        run: |
+          npm install --no-save --no-audit --no-fund "vite@${{ matrix.vite }}"
+          node -p "'vite ' + require('vite/package.json').version"
         working-directory: examples/vite-react
 
       - name: Typecheck the example
@@ -368,6 +382,24 @@ jobs:
           npm run build
           expect_1 npm run check
           echo "the gate failed with exit 1 both ways, as it must"
+
+      # The config has just lost the plugin. Without its import as well, it is the config of a
+      # project that starts with tailess. `init` parses what it writes with the project's own
+      # Vite, which is oxc on 8 and esbuild before it, and the gate says whether it works.
+      - name: tailess init puts the plugin back
+        working-directory: examples/vite-react
+        run: |
+          sed -i '/tailess\/vite/d' vite.config.ts
+          npx tailess init --write
+          npm run verify
+
+      # The example has Tailwind from `@tailwindcss/vite`. With a postcss.config it is Vite's
+      # own postcss-import that reads the `@import`s, and the package's tests build those. The
+      # files that do are the ones that import the helper this names a Vite for.
+      - name: The tests that build with Vite, on this one
+        run: npx vitest run $(grep -rl "helpers/vite.js" test)
+        env:
+          TAILESS_VITE: ${{ github.workspace }}/examples/vite-react/node_modules/vite
 
   nextjs:
     # Next.js is the first setup the README documents and the reason `postbuild.mjs`

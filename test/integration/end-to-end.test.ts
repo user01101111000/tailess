@@ -18,7 +18,8 @@ import { clearReported } from "../../src/integration/report.js";
 import { createSidecar } from "../../src/integration/sidecar.js";
 import tailess, { type TailessPostcssOptions } from "../../src/postcss/index.js";
 import tailessVite, { type TailessViteOptions } from "../../src/vite/index.js";
-import { missingRules } from "../helpers/css.js";
+import { missingFromBuild, missingRules } from "../helpers/css.js";
+import { loadVite } from "../helpers/vite.js";
 
 /**
  * The regression suite for the bug this package existed to have: tailess builds
@@ -1128,7 +1129,7 @@ describe("a stylesheet the Vite plugin got to first, through PostCSS", () => {
     plugins: { vite: unknown[]; postcss: unknown[] },
     said: string[] = [],
   ) => {
-    const { build, createLogger } = await import("vite");
+    const { build, createLogger } = await loadVite();
     const customLogger = createLogger("silent");
     customLogger.warn = (text) => said.push(text);
     customLogger.warnOnce = (text) => said.push(text);
@@ -1191,7 +1192,7 @@ describe("a stylesheet the Vite plugin got to first, through PostCSS", () => {
       },
       said,
     );
-    expect(missingRules(css, expected)).toEqual([]);
+    expect(missingFromBuild(css, expected)).toEqual([]);
     expect(said).toEqual([]);
   });
 
@@ -1228,7 +1229,7 @@ describe("a stylesheet the Vite plugin got to first, through PostCSS", () => {
       vite: [tailessVite({ content: [dir] })],
       postcss: [postcssPlugin(), compiler()],
     });
-    expect(missingRules(css, expected)).toEqual([]);
+    expect(missingFromBuild(css, expected)).toEqual([]);
   });
 
   it("has every class from the Vite plugin alone, after a statement like shadcn/ui's", async () => {
@@ -1236,7 +1237,7 @@ describe("a stylesheet the Vite plugin got to first, through PostCSS", () => {
     // deletes, and with Tailwind compiled through PostCSS every runtime-built class went.
     await writeFile(entry(), `${shadcn}\n`);
     const css = await viteBuild({ vite: [tailessVite({ content: [dir] })], postcss: [compiler()] });
-    expect(missingRules(css, expected)).toEqual([]);
+    expect(missingFromBuild(css, expected)).toEqual([]);
   });
 
   it("has every class where the entry names the file beside without a dot", async () => {
@@ -1244,7 +1245,7 @@ describe("a stylesheet the Vite plugin got to first, through PostCSS", () => {
     await writeFile(join(dir, "base.css"), `${shadcn}\n`);
     await writeFile(entry(), `@import "base.css";\n`);
     const css = await viteBuild({ vite: [tailessVite({ content: [dir] })], postcss: [compiler()] });
-    expect(missingRules(css, expected)).toEqual([]);
+    expect(missingFromBuild(css, expected)).toEqual([]);
   });
 
   it("still injects into a stylesheet that imports a tailess.css of its own", async () => {
@@ -1555,7 +1556,7 @@ describe("two apps that share a cache directory, built at once", () => {
 
   /** The CSS a real Vite build of `app` emits, with Tailwind compiled through PostCSS. */
   const viteBuild = async (app: string, plugins: unknown[]) => {
-    const { build } = await import("vite");
+    const { build } = await loadVite();
     const output = await build({
       root: join(dir, app),
       configFile: false,
