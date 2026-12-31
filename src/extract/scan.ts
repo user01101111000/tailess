@@ -917,7 +917,7 @@ function matchBrace(text: string, open: number): number {
  * is a `clsx` dictionary, not a nested map — its keys are class names, and the
  * caller reads them as such.
  *
- * Braces inside another *call* are skipped for the reason {@link dictionaryKeys}
+ * Braces inside another *call* are skipped for the reason {@link dictionaryEntries}
  * skips them: `match(tone, { danger: "bg-red-50" })` is a lookup whose keys are
  * discriminant values, not breakpoints, and `ss(…, match(tone, {…}), …)` is the
  * documented way to write one. Reading it as a bucket map safelists `danger:bg-red-50`
@@ -1053,9 +1053,15 @@ export function callOpens(text: string, i: number): number {
   return text[j] === "(" ? j : -1;
 }
 
+/** A key of a `clsx` dictionary, and the text of what it holds: `hidden` for `{ hidden }`. */
+export interface DictionaryEntry {
+  key: string;
+  value: string;
+}
+
 /**
- * Every statically-known property key of the `{ … }` groups in `text` that sit
- * where a *class value* goes.
+ * Every statically-known entry of the `{ … }` groups in `text` that sit where a
+ * *class value* goes.
  *
  * A `clsx` dictionary spells a class as a **key** — `{ hidden: !open }` — so the
  * class never appears as a string literal and the sweep that collects those cannot
@@ -1078,11 +1084,16 @@ export function callOpens(text: string, i: number): number {
  *   {@link parseObject} reads those keys as variants instead.
  *
  * `listing` is false for the check that asks what an object was *meant* as. It takes no
- * shorthand for an answer (see {@link collectKeys}), and leaves the options of a `match`
+ * shorthand for an answer (see {@link collectEntries}), and leaves the options of a `match`
  * out: that call is checked by itself. `depth` is how many others this value stands in.
  */
-export function dictionaryKeys(text: string, bare: boolean, listing = true, depth = 0): string[] {
-  const out: string[] = [];
+export function dictionaryEntries(
+  text: string,
+  bare: boolean,
+  listing = true,
+  depth = 0,
+): DictionaryEntry[] {
+  const out: DictionaryEntry[] = [];
   if (depth > maxValueNesting) return out;
   // `regions` counts enclosing class-value scopes, `foreign` enclosing calls that are
   // neither. A group is read by itself, and is transparent to both.
@@ -1130,12 +1141,12 @@ export function dictionaryKeys(text: string, bare: boolean, listing = true, dept
       if (foreign === 0) {
         const group = gives ? butObjects(text.slice(i, end)) : text.slice(i, end);
         const inValue = (regions > 0 || bare) && !isCall;
-        const keys = isMatch
-          ? matchKeys(group, listing, depth + 1)
+        const entries = isMatch
+          ? matchEntries(group, listing, depth + 1)
           : lookupFollows(text, end) && !isCall
-            ? optionKeys(group, inValue, listing, depth + 1)
-            : groupKeys(group, inValue, listing, depth + 1);
-        for (const key of keys) out.push(key);
+            ? optionEntries(group, inValue, listing, depth + 1)
+            : groupEntries(group, inValue, listing, depth + 1);
+        for (const entry of entries) out.push(entry);
       }
       last = end - 1;
       if (isCall || isMatch || gives) called = last;
@@ -1173,37 +1184,47 @@ const butObjects = (args: string): string =>
     .filter((part) => !part.startsWith("{"))
     .join()})`;
 
-/** {@link dictionaryKeys} of a group: `(…)`, or an object, which is a dictionary if `bare`. */
-function groupKeys(group: string, bare: boolean, listing: boolean, depth: number): string[] {
-  if (group.startsWith("(")) return dictionaryKeys(inParens(group), bare, listing, depth);
-  return bare ? collectKeys(group, listing, depth) : [];
+/** {@link dictionaryEntries} of a group: `(…)`, or an object, which is a dictionary if `bare`. */
+function groupEntries(
+  group: string,
+  bare: boolean,
+  listing: boolean,
+  depth: number,
+): DictionaryEntry[] {
+  if (group.startsWith("(")) return dictionaryEntries(inParens(group), bare, listing, depth);
+  return bare ? collectEntries(group, listing, depth) : [];
 }
 
 /**
- * {@link dictionaryKeys} of what `match(size, options, fallback)` may hand on, given its
+ * {@link dictionaryEntries} of what `match(size, options, fallback)` may hand on, given its
  * arguments. Wherever it stands they are class values, and never a map.
  */
-function matchKeys(args: string, listing: boolean, depth: number): string[] {
+function matchEntries(args: string, listing: boolean, depth: number): DictionaryEntry[] {
   const [, options = "", fallback = ""] = splitArgs(inParens(args));
   return [
-    ...optionKeys(options, true, listing, depth),
-    ...dictionaryKeys(fallback, true, listing, depth),
+    ...optionEntries(options, true, listing, depth),
+    ...dictionaryEntries(fallback, true, listing, depth),
   ];
 }
 
 /**
- * {@link dictionaryKeys} of what is picked from: the options of a `match`, or the object in
+ * {@link dictionaryEntries} of what is picked from: the options of a `match`, or the object in
  * `{ … }[size]`. An option's own key is what is asked for, so it is its value that is read.
  */
-function optionKeys(text: string, bare: boolean, listing: boolean, depth: number): string[] {
+function optionEntries(
+  text: string,
+  bare: boolean,
+  listing: boolean,
+  depth: number,
+): DictionaryEntry[] {
   // A list is picked from by number, and what stands in one is read wherever it stands.
-  const out = dictionaryKeys(text, false, listing, depth);
+  const out = dictionaryEntries(text, false, listing, depth);
   if (depth > maxValueNesting) return out;
-  for (const entry of objectLiterals(text).flatMap(entriesOf)) {
-    const keys = entry.startsWith("...")
-      ? optionKeys(entry.slice(3), bare, listing, depth + 1)
-      : dictionaryKeys(entryValue(entry) ?? "", bare, listing, depth);
-    for (const key of keys) out.push(key);
+  for (const option of objectLiterals(text).flatMap(entriesOf)) {
+    const entries = option.startsWith("...")
+      ? optionEntries(option.slice(3), bare, listing, depth + 1)
+      : dictionaryEntries(entryValue(option) ?? "", bare, listing, depth);
+    for (const entry of entries) out.push(entry);
   }
   return out;
 }
@@ -1222,7 +1243,7 @@ export function entryValue(entry: string): string | undefined {
 }
 
 /**
- * The statically-known keys of one `{ … }` group.
+ * The statically-known entries of one `{ … }` group.
  *
  * `listing` says whether `{ hidden }` counts. For enumeration it does — its key is also
  * its value, so `hidden` really is a class the runtime can build. For deciding whether an
@@ -1230,20 +1251,20 @@ export function entryValue(entry: string): string | undefined {
  * `({ open, dark }) =>` and is the commonest object literal in a React file, while the
  * mistake being looked for always spells its entries out.
  */
-function collectKeys(group: string, listing: boolean, depth: number): string[] {
-  const out: string[] = [];
+function collectEntries(group: string, listing: boolean, depth: number): DictionaryEntry[] {
+  const out: DictionaryEntry[] = [];
   for (const entry of entriesOf(group)) {
     if (entry === "") continue;
     if (entry.startsWith("...")) {
       // `...(dense && { hidden: true })` adds the keys of an object written right there.
-      for (const key of dictionaryKeys(entry.slice(3), true, listing, depth)) out.push(key);
+      for (const own of dictionaryEntries(entry.slice(3), true, listing, depth)) out.push(own);
       continue;
     }
     const colon = topLevelColon(entry);
     // No colon is shorthand — `{ hidden }` — whose key is also its value.
     if (colon === -1 && !listing) continue;
     const key = normalizeKey(colon === -1 ? entry : entry.slice(0, colon).trim());
-    if (key !== null) out.push(key);
+    if (key !== null) out.push({ key, value: entry.slice(colon + 1).trim() });
   }
   return out;
 }
@@ -1625,18 +1646,19 @@ export function argumentText(code: string, name: string, at: number): string {
 }
 
 /**
- * `match(` — which is not in {@link helperNames}: its options are literals Tailwind
- * reads itself, so there is nothing to enumerate, and a renamed `match` loses nothing.
- * Only the diagnostics read it, for an `ss` map written where a class value goes.
+ * `match(` and `cn(` — which are not in {@link helperNames}: what they are given are literals
+ * Tailwind reads itself, so there is nothing to enumerate, and renaming either loses nothing.
+ * Only the diagnostics read them, for an `ss` map written where a class value goes.
  */
-const matchPattern = callOf("match");
+const unprefixingCalls = { match: callOf("match"), cn: callOf("cn") };
 
-/** Every `match(…)` call, for the diagnostics. See {@link matchPattern}. */
-export function scanMatchCalls(code: string): RawCall[] {
-  return callsMatching(code, matchPattern);
+/** Every call of `name` in `code` with an object in it somewhere. See {@link unprefixingCalls}. */
+export function scanUnprefixingCalls(code: string, name: keyof typeof unprefixingCalls): RawCall[] {
+  return callsMatching(code, unprefixingCalls[name], true);
 }
 
-function callsMatching(code: string, pattern: RegExp): RawCall[] {
+/** `withObject` leaves a call out that has no `{` between its parentheses. */
+function callsMatching(code: string, pattern: RegExp, withObject = false): RawCall[] {
   const calls: RawCall[] = [];
   pattern.lastIndex = 0;
   for (let match = pattern.exec(code); match !== null; match = pattern.exec(code)) {
@@ -1644,9 +1666,16 @@ function callsMatching(code: string, pattern: RegExp): RawCall[] {
     if (name === undefined) continue;
     // The pattern ends at the `(`, so the match's last character is the paren.
     const open = match.index + match[0].length - 1;
+    const args = readParen(code, open, name === "variants");
+    if (withObject && !args.includes("{")) {
+      // Nor has any call in there. Read one by one, a deep nest of them is read as often as
+      // it is deep.
+      pattern.lastIndex = open + 1 + args.length;
+      continue;
+    }
     calls.push({
       name,
-      args: splitArgs(readParen(code, open, name === "variants")),
+      args: splitArgs(args),
       receiver: receiverBefore(code, match.index),
       at: open,
     });

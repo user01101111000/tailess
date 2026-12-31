@@ -2,7 +2,7 @@ import { isDev } from "../internal/env.js";
 import { join } from "../internal/join.js";
 import { firstTime, keep, prefixLead, warn } from "../internal/settings.js";
 import { verifyIntegration } from "../internal/verify.js";
-import type { ClassValue } from "../types.js";
+import type { PrefixedClass } from "../types.js";
 
 const unicodeSpace = /\s/;
 
@@ -60,7 +60,7 @@ const unicodeSpaceGlobal = /\s/g;
  * withPrefix("md", "text-lg font-bold");   // => "md:text-lg md:font-bold"
  * withPrefix("supports-[display:grid]", "grid"); // => "supports-[display:grid]:grid"
  */
-export function withPrefix(prefix: string, value: ClassValue): string {
+export function withPrefix<Key extends string>(prefix: string, value: PrefixedClass<Key>): string {
   // `clsx` returns a string unchanged, so skip the call for the common case of
   // one already-flat class string.
   const flat = typeof value === "string" ? value : join(value);

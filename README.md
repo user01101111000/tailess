@@ -682,8 +682,8 @@ cn("px-2 py-1", isActive && "bg-blue-500", "px-4");
 
 Its argument type is `clsx`'s own, so it accepts any object — a function included. A
 recipe handed over uncalled, `cn(button, className)`, type-checks and contributes
-nothing; call it — `button({ tone }, className)` takes the extra classes itself. `ss`
-refuses a function outright.
+nothing; call it — `button({ tone }, className)` takes the extra classes itself. Every
+other helper refuses an uncalled recipe, and `ss` any function at all.
 
 ### `responsive` — mobile-first
 
@@ -2002,12 +2002,12 @@ The plugin reports what it can prove wrong from your source, while the project b
 Twelve things are checked: two conflicting utilities in **one** string, a `between` range
 no viewport can satisfy, an empty prefix, whitespace inside a variant, an arbitrary value
 no variant can hold — a `supports` query, a `has`/`inside` selector, an `nth` position — a
-helper imported under another name, an `ss` map handed to a helper that takes a flat class
-value, a prefixed bucket or a helper argument whose value the scanner cannot read, a
-prefixed class holding a `{`, `}` or `\`, or both kinds of quote, which cannot be handed
-to Tailwind, CSS that moves the variants out from under the keys, CSS that imports
-Tailwind with a `prefix(…)` no `configure({ prefix })` hands over as a string, and a class
-your CSS adds that the default merge files under another group. Each is a class that
+helper imported under another name, an `ss` map where an object is a `clsx` dictionary and
+its keys become the classes, a prefixed bucket or a helper argument whose value the scanner
+cannot read, a prefixed class holding a `{`, `}` or `\`, or both kinds of quote, which
+cannot be handed to Tailwind, CSS that moves the variants out from under the keys, CSS that
+imports Tailwind with a `prefix(…)` no `configure({ prefix })` hands over as a string, and a
+class your CSS adds that the default merge files under another group. Each is a class that
 cannot work, or a note that says it works — nothing is reported for code that merely looks
 unusual, and a later argument overriding an earlier one is never flagged, since that is
 the point of passing `className` last.
@@ -2026,7 +2026,8 @@ when exactly one file fits it and that file is a barrel: where a scan holds two
 `lib/utils` files, a file that imports `@/lib/utils` is left unchecked rather than
 checked against the wrong one. Import from `"tailess"`, or by a relative path, in a file
 you want checked there. A barrel reached as a namespace (`import * as u from
-"@/lib/utils"`) is not followed.
+"@/lib/utils"`) is not followed, and neither is one that a file takes nothing but `cn` from,
+as nearly every component of a shadcn/ui project does.
 
 Two conflicting utilities are judged with the default `tailwind-merge`, because the build
 cannot run yours. A project that calls `configure({ merge })` — shorthand or not — gets
@@ -2137,23 +2138,34 @@ reported, which is dead whatever the shape turns out to be. A spread further in 
 nothing for what stands beside it.
 
 **An `ss` map in the wrong place.** Composition runs one way — a helper nests *inside*
-an `ss` bucket, never the reverse. Every helper's class argument is a `ClassValue`, where
-an object is a `clsx` dictionary (`until("md", { hidden: !open })` is the documented
-shape), so an `ss` map handed to one is read as a dictionary and its **keys** become the
+an `ss` bucket, never the reverse. To every other helper an object is a `clsx` dictionary
+(`until("md", { hidden: !open })` is the documented shape), and in a list it is one to `ss`
+as well. So an `ss` map handed over there is read as a dictionary, and its **keys** become the
 classes: `on("hover", { base: "underline", md: "font-bold" })` builds
-`"hover:base hover:md"`. The types cannot refuse it — a `clsx` dictionary is any object,
-so an `ss` map is one too — and the runtime is completely silent, so this check is what
-catches it. It reads the same mistake in a `responsive` breakpoint
-(`responsive("p-2", { md: { hover: "p-4" } })` builds `md:hover`), in its first argument
-and in a `match` option. Those last two add no prefix, so there a key that is also a class
-name is taken for one of yours — `{ active: isActive }` for a `.active` your CSS defines,
-`{ dark: true }` for the class that dark mode's class strategy looks for — unless its value
-is a class list: `{ hover: "underline" }` meant a bucket.
+`"hover:base hover:md"`, and the runtime is completely silent.
 
 ```ts
-ss({ md: on("hover", "underline") })      // ✅ this way round — "md:hover:underline"
-on("hover", { base: "underline" })        // ❌ "hover:base"
+ss({ md: on("hover", "underline") })            // ✅ this way round — "md:hover:underline"
+on("hover", { base: "underline" })              // ❌ "hover:base", and a compile error
+responsive("p-2", { md: { hover: "p-4" } })     // ❌ "md:hover", and a compile error
+match(size, { sm: { md: "p-4" }, lg: "p-8" })   // ❌ "md", and a compile error
+on("hover", ["flex", { md: "p-4" }])            // ❌ "hover:md"
+ss({ lg: ["flex", { hover: "p-4" }] })          // ❌ "lg:hover"
+cn("flex", { md: "p-4" })                       // ❌ "md"
 ```
+
+The types refuse a map where they can tell it from a dictionary, with the error on its key.
+In a list and in `cn` they cannot, and JavaScript has no types to ask, so the build reports
+each of these.
+
+Where nothing goes in front of the classes, a key can also be a class of your own:
+`{ active: isActive }` for a `.active` your CSS defines, `{ dark: true }` for the class that
+dark mode's class strategy looks for. That is in `cn`, in an option and the fallback of
+`match`, in the first argument of `responsive` and in a list with no bucket around it. What
+the key holds tells the two apart there: a condition makes it a class, while a class list or
+another map, as in `{ hover: "underline" }`, was meant for a bucket. Behind a variant such a
+class has a rule only if an `@utility` declares it. Write that one as a string:
+`on("hover", isActive && "active")`.
 
 **A Tailwind `prefix(…)` nothing configures** is the one failure that is total rather
 than local. `@import "tailwindcss" prefix(tw)` gives a rule only to a class that starts

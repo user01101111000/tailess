@@ -96,7 +96,9 @@ and asserts they agree.
 A helper touches seven places. Miss the second one and everything is green while every
 class it builds is unstyled.
 
-1. `src/utils/<name>.ts` — the helper, with `@example` JSDoc.
+1. `src/utils/<name>.ts` — the helper, with `@example` JSDoc. Its class argument is a
+   `PrefixedClass<Key>` of `types.ts`, which refuses an `ss` map and a recipe nobody called.
+   `test/types/class-values.test.ts` fails until the helper has a call in it.
 2. `src/extract/scan.ts` — add its name to `helperNames`. **The scanner finds calls by
    identifier; without this it does not exist.** One that takes a bucket map, as `ss` and
    `responsive` do, goes into `readers` in `names.ts` as well: only there is a map held in a

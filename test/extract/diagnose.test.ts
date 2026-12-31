@@ -678,7 +678,7 @@ describe("an ss map handed to a helper that takes a flat class value", () => {
   it("reports it, because the keys become the class names", () => {
     // Composition runs one way: a helper nests *inside* an `ss` bucket. The other way
     // round, the object is a clsx dictionary and `on("hover", { base: "underline" })`
-    // builds "hover:base" — silently, and only where a cast let it past the types.
+    // builds "hover:base" — silently, in JavaScript or where a cast let it past the types.
     const [first] = diag(`on("hover", { base: "underline", md: "font-bold" })`);
     expect(first?.kind).toBe("bucket-as-dictionary");
     expect(first?.message).toContain("ss({ base: on(…) })");
@@ -741,14 +741,218 @@ describe("an ss map handed to a helper that takes a flat class value", () => {
     expect(found?.kind).toBe("bucket-as-dictionary");
     expect(found?.message).toContain('ss({ hover: "…" })');
     // There is no prefix to blame, so the other reading is not offered.
-    expect(found?.message).not.toContain("really is your own class name");
+    expect(found?.message).not.toContain("a class of your own");
     expect(kinds(`match(size, { sm: { hover: wide ? "p-4" : "p-2" }, lg: "p-8" })`)).toEqual([
       "bucket-as-dictionary",
     ]);
-    // A key nobody names a class is a bucket whatever its value is.
+    // A key nobody names a class is a bucket, whatever `dense` is.
     expect(kinds(`match(size, { sm: { md: dense }, lg: "p-8" })`)).toEqual([
       "bucket-as-dictionary",
     ]);
+    // Holding a map says it as plainly as holding classes does.
+    expect(kinds(`match(size, { sm: { dark: { hover: "p-4" } }, lg: "p-8" })`)).toEqual([
+      "bucket-as-dictionary",
+    ]);
+    expect(kinds(`responsive({ dark: { hover: "p-4" } }, { lg: "p-4" })`)).toEqual([
+      "bucket-as-dictionary",
+    ]);
+  });
+
+  it("says nothing about such a key when what it holds is plainly a condition", () => {
+    // The types take these too: a class `md` is the project's own, however odd its name.
+    expect(kinds(`match(size, { sm: { md: !dense }, lg: "p-8" })`)).toEqual([]);
+    expect(kinds(`match(size, { sm: { "group-hover": true, md: a === b }, lg: "" })`)).toEqual([]);
+    expect(kinds(`responsive({ md: size === "md" }, { lg: "p-4" })`)).toEqual([]);
+    // One answer that is a condition says nothing of the other.
+    expect(kinds(`match(size, { sm: { md: dense ? true : size }, lg: "" })`)).toEqual([
+      "bucket-as-dictionary",
+    ]);
+    // Behind a prefix no such class can be.
+    expect(kinds(`responsive("p-1", { md: { lg: !dense } })`)).toEqual(["bucket-as-dictionary"]);
+  });
+
+  it("reads the fallback of match() as it reads an option", () => {
+    const [found] = diag(`match(size, { sm: "p-1" }, { md: "p-4" })`);
+    expect(found?.kind).toBe("bucket-as-dictionary");
+    expect(found?.message).toContain('Wrap the fallback in ss(): ss({ md: "…" })');
+    expect(kinds(`match(size, { sm: "p-1" }, { hover: "p-4" })`)).toEqual(["bucket-as-dictionary"]);
+    expect(kinds(`match(size, { sm: "p-1" }, { active: isActive })`)).toEqual([]);
+    expect(kinds(`match(size, { sm: "p-1" }, ["p-2", { "p-3": dense }])`)).toEqual([]);
+    expect(kinds(`match(size, { sm: "p-1" }, ss({ md: "p-4" }))`)).toEqual([]);
+  });
+});
+
+/**
+ * The places where a dictionary is what an object is *for*: `cn`, and a list handed to `ss`
+ * or a recipe. The types let everything through there, so this check is all there is — and
+ * any key can be a class of the project's own. In the `clsx` calls of 40 public projects, 103
+ * of 1,531 dictionary keys were a word `ss` has a key for: `active`, `disabled`, `open`.
+ */
+describe("an ss map where a clsx dictionary goes", () => {
+  it("says nothing about a dictionary of conditions, whatever its keys are", () => {
+    for (const code of [
+      `cn("tab", { active: isActive, open, disabled: !enabled })`,
+      `cn("tab", { active: tab ? tab === id : false, first: i === 0, last: i === n - 1 })`,
+      `cn("button", { sm: size === "sm", lg: isLarge, "@md": wide })`,
+      `cn("card", { dark: theme === "dark", base: isBase, "p-4": open, hidden: !open })`,
+      `cn("tab", { active: styles.active && isActive, checked: value ?? false })`,
+      `cn("tab", { disabled: "", open: null, invalid: undefined })`,
+      // Conditions that start as classes, a list or a map would.
+      `cn("tab", { active: "/" + locale === pathname })`,
+      `cn("tab", { active: "href" in props })`,
+      `cn("tab", { active: ["home", "about"].includes(page) })`,
+      `cn("tab", { active: (["home", "about"] as const).includes(page) })`,
+      `cn("tab", { active: [a, b].some(Boolean) })`,
+      `cn("tab", { active: { home: true, about: false }[page] })`,
+      // Calls nobody here knows the answer of.
+      `cn("tab", { active: pathname.startsWith("/home"), open: isOpen("menu") })`,
+      `cn("tab", { active: useMatch({ to: "/home" }) })`,
+      // A pattern, and a map that is picked before it is handed over.
+      `cn(({ open, active }) => "p-1")`,
+      `cn({ hover: "p-1", focus: "p-2" }[state])`,
+      // The same in a list.
+      `ss(["tab", { active: isActive, open, disabled: !enabled }])`,
+      `ss({ base: ["tab", { active: ["home", "about"].includes(page), lg: size === "lg" }] })`,
+      `variants({ base: ["tab", { active: isActive }] })`,
+      `variants({ variants: { size: { sm: ["tab", { active: isActive }] } } })`,
+    ]) {
+      expect(kinds(code), code).toEqual([]);
+    }
+  });
+
+  it("reports one given to cn(), by what its keys hold", () => {
+    const [found] = diag(`cn("p-2", { md: "p-4" })`);
+    expect(found?.kind).toBe("bucket-as-dictionary");
+    expect(found?.message).toContain('Give the map to ss(), which reads one: ss(…, { md: "…" })');
+    // There is no prefix to blame here either.
+    expect(diag(`cn({ hover: "p-4" })`)[0]?.message).not.toContain("a class of your own");
+    for (const code of [
+      `cn("p-2", open && { hover: "p-4" })`,
+      `cn(open ? { md: "p-4" } : "p-2")`,
+      `cn("p-2", { hover: open ? "p-4" : "p-2" })`,
+      `cn("p-2", { hover: open && "p-4" })`,
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the placeholder is the fixture
+      "cn({ hover: `bg-${tone}` })",
+      `cn({ hover: "bg-" + tone })`,
+      `cn({ dark: { hover: "p-4" } })`,
+      `cn({ md: ["p-1", size] })`,
+      `cn({ md: on("hover", "p-1") })`,
+      `cn(["p-1", { md: "p-4" }])`,
+      `cn({ md: "p-4" } as const)`,
+    ]) {
+      expect(kinds(code), code).toEqual(["bucket-as-dictionary"]);
+    }
+  });
+
+  it("offers a rewrite that runs, for a key that needs quotes too", () => {
+    expect(diag(`cn({ "group-hover": "p-4" })`)[0]?.message).toContain(
+      'ss(…, { "group-hover": "…" })',
+    );
+    expect(diag(`on("hover", { "@md": "p-4" })`)[0]?.message).toContain('ss({ "@md": on(…) })');
+    expect(diag(`ss({ "@md": ["p-1", { hover: "p-4" }] })`)[0]?.message).toContain(
+      '{ "@md": { hover: "…" } }',
+    );
+  });
+
+  it("reports one in a list given to ss(), at any depth", () => {
+    // Everywhere else in `ss` an object is a map, which is what makes this easy to miss.
+    const [found] = diag(`ss(["p-1", { md: "p-4" }])`);
+    expect(found?.kind).toBe("bucket-as-dictionary");
+    expect(found?.message).toContain('Take the map out of it: { md: "…" }.');
+    expect(diag(`ss({ md: ["p-1", { hover: "p-4" }] })`)[0]?.message).toContain(
+      'Take the map out of it: { md: { hover: "…" } }.',
+    );
+    for (const code of [
+      `ss({ base: ["p-1", { md: "p-4" }] })`,
+      `ss({ md: ["p-1", ["p-2", { hover: "p-4" }]] })`,
+      `ss({ md: { dark: ["p-1", { hover: "p-4" }] } })`,
+      `ss({ md: open ? ["p-1", { hover: "p-4" }] : "p-2" })`,
+      `ss("p-1", ["p-1", { md: "p-4" }], className)`,
+      `const row = ["p-1", { hover: "p-4" }];\nss({ md: row });`,
+    ]) {
+      expect(kinds(code), code).toEqual(["bucket-as-dictionary"]);
+    }
+  });
+
+  it("knows which lists have a variant in front, where no key can be a class", () => {
+    // `md:active`: Tailwind has no utility of that name, and the project's own class no variants.
+    const [found] = diag(`ss({ md: ["p-1", { active: isActive }] })`);
+    expect(found?.kind).toBe("bucket-as-dictionary");
+    expect(found?.message).toContain('it still takes the "md:" prefix');
+    expect(kinds(`ss({ md: { base: ["p-1", { active: isActive }] } })`)).toEqual([
+      "bucket-as-dictionary",
+    ]);
+    // `base` adds none.
+    expect(kinds(`ss({ base: ["p-1", { active: isActive }] })`)).toEqual([]);
+    expect(kinds(`ss({ md: ["p-1", { hidden: !open }] })`)).toEqual([]);
+  });
+
+  it("says nothing about a map in a list that is picked from, or walked", () => {
+    for (const code of [
+      `ss([{ hover: "p-1" }, { hover: "p-2" }][i])`,
+      `ss({ md: [{ hover: "p-1" }, { hover: "p-2" }][i] })`,
+      `ss(...[{ md: "p-4" }])`,
+      `ss(["a", "b"].includes(x) ? { hover: "p-1" } : { hover: "p-2" })`,
+      `const looks = [{ hover: "p-1" }, { hover: "p-2" }];\nss(looks[i]);`,
+      `const looks = [{ hover: "p-1" }, { hover: "p-2" }];\nlooks.map((look) => ss(look));`,
+    ]) {
+      expect(kinds(code), code).toEqual([]);
+    }
+  });
+
+  it("reports one in a list of a recipe, and none of the keys that are its own", () => {
+    for (const code of [
+      `variants({ base: ["p-1", { md: "p-4" }] })`,
+      `variants(["p-1", { md: "p-4" }], { variants: { size: { sm: "p-1" } } })`,
+      `variants({ variants: { size: { sm: ["p-1", { hover: "p-4" }] } } })`,
+      `variants({ variants: { size: { sm: { md: ["p-1", { active: isActive }] } } } })`,
+      `variants({ slots: { root: { md: ["p-1", { hover: "p-4" }] } } })`,
+      `variants({ variants: { a: { true: "p-1" } }, compound: [{ a: true, class: ["p-1", { hover: "p-4" }] }] })`,
+    ]) {
+      expect(kinds(code), code).toEqual(["bucket-as-dictionary"]);
+    }
+    // A group called `open`, options `sm` and `md`, a slot called `base`, a list of rules.
+    for (const code of [
+      `variants({ base: { md: "p-4" }, variants: { open: { true: { hover: "p-4" } } } })`,
+      `variants({ variants: { size: { sm: "p-1", md: "p-2" } }, compound: [{ size: ["sm", "md"], class: { md: "p-4" } }] })`,
+      `variants({ slots: { base: ["p-1"], md: "p-1" }, variants: { active: { true: { base: ["p-1"], md: "p-4" } } } })`,
+      `variants({ compound: [{ active: true, class: "p-4" }], variants: { active: { true: "p-1" } } })`,
+      // The spread may bring `slots`, and then `md` is a part of the component.
+      `variants({ ...shared, variants: { size: { sm: { md: ["p-1", { hover: "p-4" }] } } } })`,
+    ]) {
+      expect(kinds(code), code).toEqual([]);
+    }
+  });
+
+  it("reports a mistake once, by the call that puts its classes on the element", () => {
+    const names = (code: string): string[] =>
+      diag(code).map((d) => /^\w+\(\)/.exec(d.message)?.[0] ?? d.message);
+    expect(names(`on("hover", cn("p-1", { md: "p-4" }))`)).toEqual(["on()"]);
+    expect(names(`ss({ md: cn("p-1", { hover: "p-4" }) })`)).toEqual(["ss()"]);
+    expect(names(`match(size, { sm: cn("p-1", { hover: "p-4" }), lg: "" })`)).toEqual(["match()"]);
+    expect(names(`cn("p-1", cn("p-2", { md: "p-4" }))`)).toEqual(["cn()"]);
+    // Calls with nothing to find in them, before it and around it.
+    expect(names(`cn("p-1", cn("p-2"));\ncn(size, cn("p-1", { md: "p-4" }));`)).toEqual(["cn()"]);
+    // Another map in there is another mistake.
+    expect(names(`on("hover", [{ md: "p-4" }, cn({ focus: "p-2" })])`)).toEqual(["on()", "cn()"]);
+    // So is the same one in a call of its own.
+    expect(names(`on("hover", { md: "p-4" });\ncn({ md: "p-4" });`)).toEqual(["on()", "cn()"]);
+    expect(names(`cn({ md: "p-4" });\non("hover", { md: "p-4" });`)).toEqual(["on()", "cn()"]);
+  });
+
+  it("leaves a cn() that is not tailess's alone", () => {
+    // shadcn/ui's own, a class-name library's, one the file wrote itself.
+    for (const code of [
+      `import { ss } from "tailess";\nimport { cn } from "@/lib/utils";\ncn({ hover: "p-4" });`,
+      `import { ss } from "tailess";\nconst cn = (...c) => twMerge(clsx(c));\ncn({ hover: "p-4" });`,
+      `import { cn } from "@bem-react/classname";\ncn("Button")({ hover: "p-4" });`,
+      `import { cn } from "tailess";\nstyles.cn({ hover: "p-4" });`,
+      `import { cn } from "tailess";\n// cn({ hover: "p-4" });`,
+    ]) {
+      expect(diagnose(code, "src/a.tsx"), code).toEqual([]);
+    }
+    const whole = `import * as tl from "tailess";\ntl.cn({ hover: "p-4" });`;
+    expect(diagnose(whole, "src/a.tsx").map((d) => d.kind)).toEqual(["bucket-as-dictionary"]);
   });
 });
 
@@ -760,7 +964,21 @@ describe("when a bucket key is also a plausible class name", () => {
     const [first] = diag(`until("md", cn(styles.row, { first: i === 0, last: i === n - 1 }))`);
     expect(first?.kind).toBe("bucket-as-dictionary");
     expect(first?.message).toContain("ss({ first: until(…) })");
-    expect(first?.message).toContain('If "first" really is your own class name');
+    expect(first?.message).toContain('If "first" is a class of your own');
+    // What this one holds has said already which of the two it is.
+    const [bucket] = diag(`until("md", { first: "mt-0" })`);
+    expect(bucket?.message).toContain("ss({ first: until(…) })");
+    expect(bucket?.message).not.toContain("a class of your own");
+  });
+
+  it("says when such a class works, and takes it in the spelling it asks for", () => {
+    // `@utility active` has variants, which `.active` has not. There are projects with one.
+    const [found] = diag(`on("hover", { active: isActive })`);
+    expect(found?.message).toContain('only an "@utility active" in your CSS gives that a rule');
+    const [listed] = diag(`ss({ md: ["p-4", { active: isActive }] })`);
+    expect(listed?.message).toContain('it still takes the "md:" prefix');
+    expect(kinds(`on("hover", isActive && "active")`)).toEqual([]);
+    expect(kinds(`ss({ md: ["p-4", isActive && "active"] })`)).toEqual([]);
   });
 
   it("says nothing extra for a key nobody would name a class", () => {
@@ -774,7 +992,7 @@ describe("when a bucket key is also a plausible class name", () => {
     ]) {
       const [found] = diag(code);
       expect(found?.kind).toBe("bucket-as-dictionary");
-      expect(found?.message).not.toContain("really is your own class name");
+      expect(found?.message).not.toContain("a class of your own");
     }
   });
 });
@@ -2072,7 +2290,9 @@ describe("what a file hands on, and takes, from tailess", () => {
     );
     // Renamed on the way out is handed on under a name the scanner does not look for.
     expect(linksOf(`export { ss as tw } from "tailess";`).fromTailess).toEqual([]);
-    // No check reads a `cn` call, so handing it on is nothing to follow.
+    // A `cn` comes along with another helper. Alone it is nothing to follow: nearly every
+    // file of a shadcn/ui project takes one, and reading them all would double a cold scan.
+    expect(linksOf(`export { ss, cn } from "tailess";`).fromTailess).toEqual(["cn", "ss"]);
     expect(linksOf(`export { cn } from "tailess";`).fromTailess).toEqual([]);
   });
 
@@ -2142,6 +2362,12 @@ describe("a call made through the project's own barrel", () => {
   it("is left alone when nothing says so — the file never names tailess", () => {
     expect(diagnose(card, "src/Card.tsx")).toEqual([]);
     expect(through(card)).toEqual([]);
+  });
+
+  it("has its cn() checked when that came through as well", () => {
+    const cls = `import { cn, ss } from "@/lib/utils";\ncn("p-1", { md: "p-4" });`;
+    expect(through(cls, "cn", "ss").map((d) => d.kind)).toEqual(["bucket-as-dictionary"]);
+    expect(through(cls, "ss")).toEqual([]);
   });
 
   it("checks only the names that came through it", () => {

@@ -1,4 +1,4 @@
-import type { ClassValue } from "../types.js";
+import type { ClassValue, PrefixedClass } from "../types.js";
 import { cn } from "./cn.js";
 import { withPrefix } from "./prefix.js";
 
@@ -19,7 +19,11 @@ function attribute(kind: "data" | "aria", name: string, value: AttributeValue): 
  * data("state", "open", "opacity-100");              // => "data-[state=open]:opacity-100"
  * data("disabled", null, "pointer-events-none");     // => "data-[disabled]:pointer-events-none"
  */
-export function data(name: string, value: AttributeValue, classes: ClassValue): string {
+export function data<Key extends string>(
+  name: string,
+  value: AttributeValue,
+  classes: PrefixedClass<Key>,
+): string {
   return cn(withPrefix(attribute("data", name, value), classes));
 }
 
@@ -40,8 +44,12 @@ export function data(name: string, value: AttributeValue, classes: ClassValue): 
  * aria("current", "page", "font-semibold");     // => "aria-[current=page]:font-semibold"
  * aria("sort", "ascending", "text-blue-700");   // => "aria-[sort=ascending]:text-blue-700"
  */
-export function aria(name: string, classes: ClassValue): string;
-export function aria(name: string, value: AttributeValue, classes: ClassValue): string;
+export function aria<Key extends string>(name: string, classes: PrefixedClass<Key>): string;
+export function aria<Key extends string>(
+  name: string,
+  value: AttributeValue,
+  classes: PrefixedClass<Key>,
+): string;
 export function aria(name: string, ...rest: [ClassValue] | [AttributeValue, ClassValue]): string {
   // Told apart by how many arguments there are, never by what they hold: a class value
   // and an attribute value are both strings, and `aria("expanded", undefined)` is still

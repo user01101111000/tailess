@@ -1,5 +1,5 @@
 import type { CustomKeys, StateKey } from "../constants.js";
-import type { ClassValue } from "../types.js";
+import type { PrefixedClass } from "../types.js";
 import { cn } from "./cn.js";
 import { withPrefix } from "./prefix.js";
 
@@ -22,7 +22,10 @@ type OnKey = StateKey | (keyof CustomKeys & string);
  * on("hover", "bg-blue-600 text-white"); // => "hover:bg-blue-600 hover:text-white"
  * on(["dark", "hover"], "bg-black");     // => "dark:hover:bg-black"
  */
-export function on(state: OnKey | readonly OnKey[], classes: ClassValue): string {
+export function on<Key extends string>(
+  state: OnKey | readonly OnKey[],
+  classes: PrefixedClass<Key>,
+): string {
   const prefix = typeof state === "string" ? state : state.join(":");
   if (prefix === "") return "";
   return cn(withPrefix(prefix, classes));

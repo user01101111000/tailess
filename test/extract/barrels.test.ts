@@ -167,6 +167,23 @@ describe("staying quiet", () => {
     expect(await said()).toEqual([]);
   });
 
+  it("checks a `cn` taken together with another helper, and not one taken alone", async () => {
+    // Alone it says nothing about whose it is until the barrel is read, and nearly every
+    // component of a shadcn/ui project takes one that is its own.
+    const row = (names: string) =>
+      `import { ${names} } from "@/lib/utils";\nexport const row = cn("p-1", { md: "p-4" });\n`;
+    await files({
+      "src/lib/utils.ts": barrel,
+      "src/Both.tsx": row("cn, ss"),
+      "src/Alone.tsx": row("cn"),
+      "src/own/utils.ts": `export { ss } from "tailess";\nexport const cn = (...c) => c.join(" ");\n`,
+      "src/own/Row.tsx": row("cn, ss").replace("@/lib/utils", "./utils"),
+      // A rename costs it nothing either.
+      "src/Renamed.tsx": `import { cn as cx, ss } from "@/lib/utils";\nexport const c = cx(ss("p-1"));\n`,
+    });
+    expect(await said()).toEqual(["src/Both.tsx: bucket-as-dictionary"]);
+  });
+
   it("does not count a barrel's `configure` as anything to check", async () => {
     await files({
       "src/lib/utils.ts": `export { cn, configure } from "tailess";\n`,

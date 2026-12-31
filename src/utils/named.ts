@@ -1,7 +1,7 @@
 import type { ContainerKey, ElementStateKey, MaxContainerKey } from "../constants.js";
 import { isDev } from "../internal/env.js";
 import { firstTime, warn } from "../internal/settings.js";
-import type { ClassValue } from "../types.js";
+import type { PrefixedClass } from "../types.js";
 import { cn } from "./cn.js";
 import { withPrefix } from "./prefix.js";
 
@@ -97,7 +97,11 @@ function named(helper: string, name: string, prefix: string): string {
  * group("row", "hover", "underline");     // => "group-hover/row:underline"
  * group("card", "focus-within", "ring-2") // => "group-focus-within/card:ring-2"
  */
-export function group(name: string, state: ElementStateKey, classes: ClassValue): string {
+export function group<Key extends string>(
+  name: string,
+  state: ElementStateKey,
+  classes: PrefixedClass<Key>,
+): string {
   return cn(withPrefix(named("group", name, `group-${state}`), classes));
 }
 
@@ -114,7 +118,11 @@ export function group(name: string, state: ElementStateKey, classes: ClassValue)
  * peer("email", "invalid", "text-red-600");  // => "peer-invalid/email:text-red-600"
  * peer("terms", "checked", "font-bold");     // => "peer-checked/terms:font-bold"
  */
-export function peer(name: string, state: ElementStateKey, classes: ClassValue): string {
+export function peer<Key extends string>(
+  name: string,
+  state: ElementStateKey,
+  classes: PrefixedClass<Key>,
+): string {
   return cn(withPrefix(named("peer", name, `peer-${state}`), classes));
 }
 
@@ -140,6 +148,10 @@ export function peer(name: string, state: ElementStateKey, classes: ClassValue):
  * container("sidebar", "@md", "grid-cols-2");  // => "@md/sidebar:grid-cols-2"
  * container("main", "@max-lg", "hidden");      // => "@max-lg/main:hidden"
  */
-export function container(name: string, key: AnyContainerKey, classes: ClassValue): string {
+export function container<Key extends string>(
+  name: string,
+  key: AnyContainerKey,
+  classes: PrefixedClass<Key>,
+): string {
   return cn(withPrefix(named("container", name, key), classes));
 }

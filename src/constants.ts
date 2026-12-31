@@ -288,14 +288,11 @@ export const stateKeys: readonly StateKey[] = freeze([
 // biome-ignore lint/suspicious/noEmptyInterface: the point is for a consumer to fill it
 export interface CustomKeys {}
 
+/** The keys {@link ss} knows without being told: Tailwind's own, `base` aside. */
+export type BuiltInKey = ScreenKey | MaxScreenKey | ContainerKey | MaxContainerKey | StateKey;
+
 /** Every key {@link ss} accepts besides `base`. */
-export type SsKey =
-  | ScreenKey
-  | MaxScreenKey
-  | ContainerKey
-  | MaxContainerKey
-  | StateKey
-  | (keyof CustomKeys & string);
+export type SsKey = BuiltInKey | (keyof CustomKeys & string);
 
 /**
  * Emission order for {@link ss}: `base`, then breakpoints mobile-first, then
