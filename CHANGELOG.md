@@ -1,5 +1,42 @@
 # tailess
 
+## 0.34.0
+
+### Minor Changes
+
+- [#191](https://github.com/user01101111000/tailess/pull/191) [`4fae2ec`](https://github.com/user01101111000/tailess/commit/4fae2ec0f2e8b410a7e63bd865751ceb1887ba6b) Thanks [@user01101111000](https://github.com/user01101111000)! - **Breaking, in the types: a map for `ss` is a compile error where a helper takes classes.** To every helper but `ss` an object is a `clsx` dictionary, whose keys are the classes. So each of these compiled, and what stood in the map never reached the element. The error is on the key:
+  
+  | Refused now | It built | Write |
+  | --- | --- | --- |
+  | `on("hover", { md: "p-4" })` | `hover:md` | `ss({ md: on("hover", "p-4") })` |
+  | `responsive("p-2", { md: { hover: "p-4" } })` | `p-2 md:hover` | `ss({ base: "p-2", md: { hover: "p-4" } })` |
+  | `match(size, { sm: { md: "p-4" }, lg: "p-8" })` | `md` | `match(size, { sm: ss({ md: "p-4" }), lg: "p-8" })` |
+  
+  A recipe that nobody called is refused in the same places. `match(size, { sm: button, lg: "p-8" })` built nothing for `sm`: write `button()`.
+  
+  Dictionaries go where they went, and `cn` takes any object, as `clsx` does. Where no variant goes in front, a class of your own can still have the name of a state: `match(size, { sm: { active: isActive }, lg: "p-8" })`.
+  
+  Two things that worked have to change:
+  
+  - **Such a class behind a variant**, as in `on("hover", { active: isActive })` with an `@utility active` in your CSS. Write it as a string: `on("hover", isActive && "active")`.
+  - **`match` with its type arguments written out**, `match<Size, Options>(…)`. It has others now. Leave them out.
+
+### Patch Changes
+
+- [#191](https://github.com/user01101111000/tailess/pull/191) [`4fae2ec`](https://github.com/user01101111000/tailess/commit/4fae2ec0f2e8b410a7e63bd865751ceb1887ba6b) Thanks [@user01101111000](https://github.com/user01101111000)! - The build reports an `ss` map in every place where its keys become the classes. It knew the helpers that put a variant in front, `responsive` and the options of `match`, and passed these:
+  
+  - **In `cn`:** `cn("p-2", { md: "p-4" })` builds `p-2 md`.
+  - **In a list** that `ss` or a recipe is given: `ss({ md: ["p-1", { hover: "p-4" }] })` builds `md:p-1 md:hover`.
+  - **As the fallback of `match`.**
+  - **With a map in it**, in `match` and in the first argument of `responsive`: `match(size, { sm: { hover: { md: "p-4" } } })` builds `hover`.
+  
+  `tailess check --strict` and a build with `diagnostics: "error"` fail on these now. A dictionary is left alone, as `cn({ active: isActive })` and `cn({ md: isWide })` are.
+  
+  Two reports were wrong:
+  
+  - `match(size, { sm: { md: !dense } })` has none any more. What `md` holds is a condition, so it is a class of your own.
+  - For `on("hover", { active: isActive })` it said that nothing gives `active` a rule there. An `@utility active` in your CSS does. The report says so, and how to write that one: `on("hover", isActive && "active")`.
+
 ## 0.33.0
 
 ### Minor Changes
