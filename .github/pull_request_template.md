@@ -11,7 +11,7 @@ command in its first box runs the same steps CI does.
 
 - [ ] `npm run lint && npm run typecheck && npm run build && npm test` all pass
 - [ ] Tests cover the change, and fail without it
-- [ ] `npm run changeset` if this changes published behaviour ([why](../CONTRIBUTING.md#-versioning--releases))
+- [ ] `npm run changeset` if this changes published behaviour ([why](../CONTRIBUTING.md#-versioning--releases), and [which bump](../CONTRIBUTING.md#-what-counts-as-stable))
 
 <!--
 Adding a helper? It touches seven places, and missing the second one leaves everything

@@ -84,12 +84,14 @@ describe.runIf(built)("built plugin entry points", () => {
     expect(namespace.default().name).toBe("tailess");
   });
 
-  it("answers --help and --version in JSON when asked to", async () => {
-    // `--json` promises one object on stdout, and these were the two paths that printed
+  it("answers --help, --version and a bad option in JSON when asked to", async () => {
+    // `--json` promises one object on stdout, and the first two were the paths that printed
     // prose instead.
-    const { execFileSync } = await import("node:child_process");
+    const { spawnSync } = await import("node:child_process");
     const cli = (...args: string[]) =>
-      JSON.parse(execFileSync(process.execPath, [dist("cli.js"), ...args], { encoding: "utf8" }));
+      JSON.parse(
+        spawnSync(process.execPath, [dist("cli.js"), ...args], { encoding: "utf8" }).stdout,
+      );
     expect(cli("--version", "--json")).toMatchObject({
       tailess: 1,
       ok: true,
@@ -100,6 +102,14 @@ describe.runIf(built)("built plugin entry points", () => {
       command: "doctor",
       ok: true,
       help: expect.stringContaining("npx tailess doctor"),
+    });
+    expect(cli("emit", "--nope", "--json")).toEqual({
+      tailess: 1,
+      command: "emit",
+      ok: false,
+      code: 2,
+      error: "crashed",
+      message: expect.stringContaining("--nope"),
     });
   });
 

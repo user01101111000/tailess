@@ -97,4 +97,6 @@ npm run lint && npm run typecheck && npm run build && npm test
   cases that must stay quiet — matters more than the loud half.
 - **Do not widen the runtime.** It has one dependency and no Node imports. Anything that
   walks the file system belongs in `src/extract`, `src/integration` or `src/check`.
-- Add a changeset for anything that changes published behaviour.
+- Add a changeset for anything that changes published behaviour. A fix that lets `check` or a
+  type fail a project that passed is a `minor`, not a `patch`: the table under **What counts
+  as stable** in `CONTRIBUTING.md` has the rest.
