@@ -15,8 +15,8 @@ import { missingRules } from "./helpers/css.js";
 
 /**
  * `tailess/build`, the entry for builds that the plugins do not cover. What it exports is a
- * promise to callers nobody here can see, so this file holds the list of it, and holds what
- * it says to what the plugins say.
+ * promise to callers nobody here can see. `surface.test.ts` has the list of it, and this file
+ * holds what it says to what the plugins say.
  */
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -43,23 +43,6 @@ async function put(files: Record<string, string>): Promise<void> {
 }
 
 describe("what tailess/build exports", () => {
-  it("is this list, and a name on it stays", () => {
-    // Taking one off is a breaking change. Before one goes on, think of the caller it is for:
-    // the entry had 29, and most were parts that tailess itself is made of.
-    expect(Object.keys(build).sort()).toEqual([
-      "buildPrelude",
-      "clearCache",
-      "collect",
-      "defaultExtensions",
-      "diagnose",
-      "diagnoseStylesheet",
-      "extractClasses",
-      "hasRule",
-      "isTailwindEntry",
-      "reportDiagnostics",
-    ]);
-  });
-
   describe.runIf(built)("as types", () => {
     it("has a name for every type its functions take and give", async () => {
       // A wrapper around one of them gets a declaration file of its own, and TypeScript fails

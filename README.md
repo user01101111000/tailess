@@ -2356,6 +2356,15 @@ finding is `"list-out-of-date"`, or `"no-list"` where it imports none: the `erro
 `"error": "unresolved-import"`: the `import`, the `stylesheet` it is in, and in `fits` the
 files it may mean.
 
+The other commands answer `--json` as well, with the same first four fields. `doctor` adds the
+`host`, the `file` it read and `wired`: `true`, `false`, or `null` where it cannot tell.
+`init` adds `written` and the `diff`, and `emit` the `classes`, each with its files, or their
+number once `--out` has put the list in a file.
+
+`"tailess": 1` is the version of all this. It goes up when a field goes or holds something
+else, and that [takes a major](#versioning). A minor can add a field, or a value to `error`,
+`warning` and `kind`, so have your script pass over what it does not know.
+
 | Exit | Meaning |
 | ---: | --- |
 | `0` | every runtime-built class has a rule — or the scan ran and found no tailess calls |
@@ -2965,16 +2974,40 @@ this, a `vite.config.cjs` got a namespace object that Vite rejects.
 
 ## Versioning
 
-tailess is `0.x`, which on its own promises nothing. What it does promise
-([the full table](https://github.com/user01101111000/tailess/blob/main/CONTRIBUTING.md#-what-counts-as-stable)):
+tailess follows [semantic versioning](https://semver.org). For your project that means:
 
-- A breaking change to a helper, a plugin or a plugin option comes only in a **minor**,
-  called out at the top of its changelog entry with the line to change. Fixes are patches.
-- Keys are only ever added. One goes away only if Tailwind removes the variant.
-- `tailess check` keeps its exit codes: `0`, `1` and `2` mean what this README says.
-- `tailess/build` keeps the promise the helpers do. It can grow, and so can what it returns.
-- Anything reachable only through `dist/` internals is not a surface, and may change in a
-  patch.
+- **A patch** fixes something. What built, type-checked and passed `tailess check` still does.
+- **A minor** adds something, and can find mistakes that went unseen before. `tailess check`,
+  `tailess doctor`, a build with `diagnostics: "error"` or TypeScript may then fail on code
+  that never worked, such as a class that had no CSS all along. If they fail on code that
+  works, that is a bug: please [open an issue](https://github.com/user01101111000/tailess/issues).
+- **A major** can ask you to change code that works. Nothing else can.
+
+To take a minor only when you choose to, put a `~` in front of the version in your
+`package.json`: `~1.2.0` installs no 1.3.
+
+Until 1.0.0, what takes a major comes in a minor, called out at the top of its changelog entry
+with the line to change. npm does not bring you one by itself: `^0.34.0` installs no 0.35.
+
+Each of these takes a major:
+
+| | |
+| --- | --- |
+| **`tailess`** | a name goes, or a call that works gives other classes |
+| **Keys** | one goes, and only after Tailwind has dropped the variant |
+| **Types** | one goes, or refuses code that works |
+| **Plugins** | an option goes, or does something else |
+| **Commands** | a command or a flag goes, or an [exit code](#checking-your-build) means something else |
+| **`--json`** | a field goes, or holds something else |
+| **`tailess/build`** | a name goes, or code that calls it has to change |
+| **[Requirements](#requirements)** | support ends for a version of Tailwind CSS, Node.js or TypeScript |
+
+All of them can grow in a minor. A helper, an option or a flag that is to go is deprecated in
+one first: it works until the major, and says what to use instead.
+
+The words of a message are no part of this, and neither are the order of the classes in a
+string, the bytes of the CSS, what is in `dist/` beside the four entries, or a release under
+npm's `next` tag.
 
 Every release, and the reason for each change in it, is in the
 [changelog](https://github.com/user01101111000/tailess/blob/main/CHANGELOG.md).

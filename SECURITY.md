@@ -52,5 +52,4 @@ pinned to a commit SHA rather than a moving tag, since that job can publish.
 
 ## Supported versions
 
-The latest minor. This is a `0.x` package: fixes go into the next release rather than
-being backported.
+The latest release, and no older one: a fix goes into the next release and is not backported.

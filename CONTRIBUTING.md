@@ -108,7 +108,8 @@ class it builds is unstyled.
 4. `src/extract/diagnose.ts` — a `case` in `check()` if any argument can be proven wrong
    (a dead class, an unusable arbitrary value).
 5. `test/extract/runtime-parity.test.ts` — a case pinning that 2 and 3 agree with 1.
-6. `src/index.ts` — the export, plus its types.
+6. `src/index.ts` — the export, plus its types. `test/surface.test.ts` fails until each name
+   is on its list, and a name on that list [stays](#-what-counts-as-stable).
 7. `README.md` — the API section, and the two editor lists in *Sorting classes* and
    *Editor setup*. Add it to the prettier `tailwindFunctions` list **only** if every one
    of its string arguments is a class list; the plugin sorts all of them, and sorting a
@@ -213,29 +214,51 @@ stylesheet for it to read.
 
 ## 🧭 What counts as stable
 
-tailess is `0.x`, so semver's own answer is "nothing" — which is not useful. What the
-project actually promises:
+The README's [Versioning](README.md#versioning) is the promise: what a release may ask of a
+project that uses tailess. This table keeps it. Go down the rows, and the first that fits is
+the bump:
 
-| Surface | Promise |
+| The change | Bump |
 | --- | --- |
-| The runtime helpers and their signatures | A breaking change is a **minor**, called out at the top of the changeset with the line to change. |
-| The key set | Keys are only ever **added**. One is removed only if Tailwind removes the variant. |
-| `tailess/vite`, `tailess/postcss` and their options | Same as the helpers. The plugin's *shape* — a default export that is the creator itself — never changes; a named export there breaks every string-named PostCSS config. |
-| `tailess check` exit codes | `0`, `1` and `2` mean what the README says and will not be renumbered. New failures reuse the existing three. |
-| `tailess/build` | Same as the helpers. It can grow, and so can what it returns: a result gains a field, a diagnostic's `kind` a value. A name goes in only when a caller outside this repository needs it, since taking one back is a breaking change. |
-| Anything reachable only through `dist/` internals | Not a surface. It may change in a patch. |
+| Code that works has to change for it. A name, a key, an option, a flag or a `--json` field goes or means something else, a call gives other classes, a type refuses what worked, or support for a version ends. | **major** |
+| A project that passed can fail, on code that never worked. `check`, `doctor`, `diagnostics: "error"`, a type or a warning in development catches more, the scanner finds a class it missed, or a build stops where it went on without one. | **minor** |
+| There is something new to use, or something is deprecated. | **minor** |
+| None of these. | **patch** |
 
-**Deprecation.** A helper on the way out keeps working for at least one minor, with a
-dev-time warning naming its replacement, before it is removed.
+The second row is easy to miss, since the change is a bug fix. 0.32.3 read the files that a
+scan had lost, and went out as a patch. But `check` could then fail on a class in one of them,
+so it should have been a minor.
+
+**While the version is `0.x`, a major is a minor too**, because `major` would release 1.0.0.
+Start its changeset with **Breaking** and give the line to change: the README sends people to
+the top of the entry for that.
+
+`test/surface.test.ts` has the names written down that a script, a config or a component goes
+by. Put a new one on its list. If one has to come off for the tests to pass, the change is a
+major.
+
+Some have a rule of their own:
+
+- **Keys.** One is removed only if Tailwind removes the variant.
+- **The plugins' shape**, a default export that is the creator itself, never changes. A named
+  export there breaks every string-named PostCSS config.
+- **Exit codes.** There are `0`, `1` and `2`, and a new failure takes one of them.
+- **`--json`.** `test/check/answers.test.ts` has every answer, field by field. The
+  `"tailess": 1` in `src/check/result.ts` goes up with a field that goes or holds something
+  else.
+- **`tailess/build`.** A name goes in only when a caller outside this repository needs it,
+  since taking one back is a major.
+- **Deprecation.** What is on its way out keeps working until the major, with a warning that
+  names its replacement: a helper gives it in development, an option or a flag when it is used.
 
 **Tailwind.** `tailwindcss` is a peer dependency at `^4.1.0`. A weekly CI job runs the
 whole suite against the *latest* Tailwind rather than the pinned one, because the 305
 keys are a contract with Tailwind's variant registry and a change there would otherwise
 reach a consumer before it reached us.
 
-**Node.** `engines` says what is tested, not the lowest that happens to work — the floor
-tracks what a Tailwind v4 toolchain already requires. CI loads the built package on
-exactly that version.
+**Node.** `engines` says what is tested, not the lowest that happens to work — the floor is
+what a Tailwind v4 toolchain already requires, and raising it takes a major. CI loads the
+built package on exactly that version.
 
 ## 📦 Versioning & Releases
 
@@ -247,12 +270,9 @@ changeset:
 npm run changeset
 ```
 
-Pick the bump type when prompted:
-
-- **patch** — bug fixes, internal changes with no API impact
-- **minor** — new helpers or backwards-compatible features and, while the version is
-  `0.x`, a breaking change too ([what counts as stable](#-what-counts-as-stable))
-- **major** — not while the version is `0.x`: it would release 1.0.0
+Pick the bump type when prompted. [What counts as stable](#-what-counts-as-stable) says which
+one a change takes. While the version is `0.x`, **major** is for releasing 1.0.0 and nothing
+else.
 
 This creates a small markdown file under `.changeset/`. Commit it with your PR. On merge to
 `main`, Changesets opens a release PR, or updates the open one: it bumps the version and
@@ -293,7 +313,7 @@ the version is already bumped, and the job publishes whatever is not on the regi
 An npm version cannot be unpublished, so anything large goes out on a tag first:
 
 ```sh
-npx changeset pre enter next   # subsequent releases publish as 0.x.y-next.N under `next`
+npx changeset pre enter next   # from here on, releases are x.y.z-next.N under `next`
 npx changeset pre exit         # back to `latest`
 ```
 
