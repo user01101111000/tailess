@@ -32,28 +32,26 @@ const cjsDefaultEntries = [
   {
     file: "postcss/index.d.cts",
     fn: "tailessPostcss",
-    expected:
-      "export { type TailessPostcssOptions, type TailessPostcssPlugin, tailessPostcss as default };",
     types: ["TailessPostcssOptions", "TailessPostcssPlugin"],
   },
   {
     file: "vite/index.d.cts",
     fn: "tailess",
-    expected: "export { type TailessViteOptions, type TailessVitePlugin, tailess as default };",
     types: ["TailessViteOptions", "TailessVitePlugin"],
   },
 ];
 
 async function fixCjsDefaultTypes() {
-  for (const { file: name, fn, expected, types } of cjsDefaultEntries) {
+  for (const { file: name, fn, types } of cjsDefaultEntries) {
     const file = new URL(name, dist);
     const source = await readFile(file, "utf8");
+    const expected = `export { ${fn} as default };\nexport type { ${types.join(", ")} };`;
 
     if (!source.includes(expected)) {
       // Already correct is fine; anything else means the output shape moved.
       if (source.includes(`export = ${fn};`)) continue;
       problems.push(
-        `dist/${name} does not contain the expected export line.\n` +
+        `dist/${name} does not contain the expected export lines.\n` +
           `  looked for: ${expected}\n` +
           `  Check what tsup emitted and update scripts/postbuild.mjs.`,
       );

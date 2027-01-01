@@ -188,7 +188,7 @@ Add a class and it appears without restarting; delete it and it stops being emit
 | | |
 | --- | --- |
 | **Tailwind CSS** | v4.1 or later — the plugins inject `@source inline(…)`, which 4.0 cannot parse; v3 is not supported |
-| **Node** | 20.19+ for the build plugins and the CLI (what `engines` enforces, and what Vite 8 needs); the runtime has no Node dependency |
+| **Node** | 22.12+ for the build plugins and the CLI, which is what Vite 8 asks of Node 22. CI runs the tests on 22, 24 and 26. The runtime has no Node dependency |
 | **Bundler** | anything using `@tailwindcss/vite` or `@tailwindcss/postcss` — anything else via [`tailess emit`](#tailess-emit--the-stylesheet-as-a-file) |
 | **Vite** | 5.2 or later, as for `@tailwindcss/vite`. CI builds an app and runs its dev server on 5.2, 6, 7 and 8 |
 | **Browsers** | the ones Tailwind CSS v4 is made for: Chrome 111, Safari 16.4, Firefox 128 and later. What tailess runs in them needs nothing newer |

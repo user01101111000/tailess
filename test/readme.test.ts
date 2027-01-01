@@ -179,6 +179,28 @@ const ci = load(
   // biome-ignore lint/suspicious/noExplicitAny: a parsed workflow file
 ) as any;
 
+interface Step {
+  with?: { "node-version"?: number | string };
+}
+
+describe("the Node the README promises", () => {
+  it("is what CI runs the tests on, from the floor in `engines` up", async () => {
+    const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+    const floor = pkg.engines.node.replace(">=", "");
+    const versions: number[] = ci.jobs.verify.strategy.matrix.node;
+    expect(versions[0]).toBe(Number.parseInt(floor, 10));
+    // The newest 22 is what `22` gives a job, so one of them has to ask for the floor itself.
+    const asked = ci.jobs.engines.steps.map((step: Step) => step.with?.["node-version"]);
+    expect(String(asked.filter(Boolean).at(-1))).toBe(floor);
+
+    const row = readme.split("\n").find((line) => line.startsWith("| **Node** |"));
+    expect(row).toContain(`| ${floor}+ for the build plugins and the CLI`);
+    expect(row).toContain(
+      `CI runs the tests on ${versions.slice(0, -1).join(", ")} and ${versions.at(-1)}.`,
+    );
+  });
+});
+
 describe("the TypeScript the README promises", () => {
   it("is what CI checks the types on, from the oldest up", () => {
     // A promise nothing ran: 5.0 was the floor for as long as the README had one, and no

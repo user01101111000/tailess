@@ -129,7 +129,8 @@ class it builds is unstyled.
 ## 🛠 How to Contribute
 
 1. **Fork** the project and clone your fork.
-2. Install dependencies: `npm install`.
+2. Install dependencies: `npm install`, on Node 22 from 22.18, 24 from 24.11, or 26. Those are
+   what tsup asks for, which builds the package.
 3. Create a new branch from `main` (e.g. `feat/until-helper` or `fix/ss-warning`).
 4. Add your helper/fix following the existing structure, **with tests**.
 5. Run the full check suite locally (see below) and make sure it is green.
@@ -271,8 +272,9 @@ keys are a contract with Tailwind's variant registry and a change there would ot
 reach a consumer before it reached us.
 
 **Node.** `engines` says what is tested, not the lowest that happens to work — the floor is
-what a Tailwind v4 toolchain already requires, and raising it takes a major. CI loads the
-built package on exactly that version.
+what Vite 8 asks of the oldest Node that still gets fixes, and raising it takes a major. CI
+loads the built package on exactly that version, and runs the tests on the newest of each line
+from there up.
 
 **Vite and the browsers.** Both lists are Tailwind's own: what `@tailwindcss/vite` takes, and
 the browsers its CSS is made for. CI's `example` job builds and serves an app on the oldest
