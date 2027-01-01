@@ -1,5 +1,21 @@
 # tailess
 
+## 0.36.0
+
+### Minor Changes
+
+- [#197](https://github.com/user01101111000/tailess/pull/197) [`3c80cb8`](https://github.com/user01101111000/tailess/commit/3c80cb8ba09d7e60eed58ac359bc78d8bf896e77) Thanks [@user01101111000](https://github.com/user01101111000)! - **Breaking: the build plugins and the `tailess` command ask for Node 22.12 or later.** They asked for 20.19, and Node's own project ended support for 20 on 30 April 2026.
+  
+  If an older one builds your project, change that. In a CI workflow it is a line like this:
+  
+  ```yaml
+  node-version: 24
+  ```
+  
+  22 is supported until April 2027, 24 until April 2028 and 26 until April 2029. Or stay on the release before this one, which takes 20.19: `npm install tailess@0.35`.
+  
+  On an older Node npm says `EBADENGINE` and installs tailess all the same, while Yarn 1 stops the install. tailess may go on working there, but CI no longer tries it, and a later release may use what only 22 has. The helpers that your components import have no Node in them, and run as before in a browser and on a server.
+
 ## 0.35.0
 
 ### Minor Changes
