@@ -14,44 +14,50 @@ export async function packageOf(file: string): Promise<string | undefined> {
 }
 
 /** An `exports` entry: a path, a map of conditions, or a list of fallbacks. */
-type ExportTarget = string | null | ExportTarget[] | { [condition: string]: ExportTarget };
+export type ExportTarget = string | null | ExportTarget[] | { [condition: string]: ExportTarget };
 
 /**
- * The files an `exports` entry names for a stylesheet: under the `style` condition, which is
- * what Tailwind's own resolver asks for, or under `default` — whichever comes first, since
- * conditions match in the order the package wrote them.
+ * The files an `exports` entry names under the conditions that `takes` says are met: the first
+ * of those that has any, since conditions match in the order the package wrote them.
  */
-function styleTargets(target: ExportTarget | undefined): string[] {
+function filesUnder(
+  target: ExportTarget | undefined,
+  takes: (condition: string) => boolean,
+): string[] {
   if (typeof target === "string") return [target];
-  if (Array.isArray(target)) return target.flatMap(styleTargets);
+  if (Array.isArray(target)) return target.flatMap((one) => filesUnder(one, takes));
   for (const [condition, value] of Object.entries(target ?? {})) {
-    if (condition !== "style" && condition !== "default") continue;
-    const found = styleTargets(value);
+    const found = takes(condition) ? filesUnder(value, takes) : [];
     if (found.length > 0) return found;
   }
   return [];
 }
 
+/** The conditions of a stylesheet: Tailwind's own resolver asks for `style`. */
+const forStyles = (condition: string): boolean => condition === "style" || condition === "default";
+
 /**
  * The files that the `exports` of a `package.json` have under `key`, or its `imports`: `.`,
  * `#theme.css`, or `./theme`, which a `./*` stands for as well.
  */
-function targetsOf(key: string, exports: ExportTarget): string[] {
+export function targetsOf(key: string, exports: ExportTarget, takes = forStyles): string[] {
   // `exports` is either a map of subpaths or, for a single-entry package, the conditions for
   // "." directly.
   const map =
     exports !== null && typeof exports === "object" && !Array.isArray(exports) ? exports : {};
   const names = Object.keys(map);
-  if (!names.some((name) => /^[.#]/.test(name))) return key === "." ? styleTargets(exports) : [];
-  if (key in map) return styleTargets(map[key]);
-  // The most specific pattern is the one with the most in front of its star.
-  names.sort((a, b) => b.indexOf("*") - a.indexOf("*"));
+  if (!names.some((name) => /^[.#]/.test(name))) {
+    return key === "." ? filesUnder(exports, takes) : [];
+  }
+  if (key in map) return filesUnder(map[key], takes);
+  // The most specific pattern is the one with the most in front of its star, and then the longest.
+  names.sort((a, b) => b.indexOf("*") - a.indexOf("*") || b.length - a.length);
   for (const name of names) {
     const [before = "", after] = name.split("*");
     if (after === undefined || key.length < name.length) continue;
     if (!key.startsWith(before) || !key.endsWith(after)) continue;
     const star = key.slice(before.length, key.length - after.length);
-    return styleTargets(map[name]).map((target) => target.replaceAll("*", () => star));
+    return filesUnder(map[name], takes).map((target) => target.replaceAll("*", () => star));
   }
   return [];
 }

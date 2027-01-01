@@ -371,6 +371,10 @@ describe("tailess doctor --json", () => {
   const onPostcss = { host: "postcss", file: "postcss.config.js" };
   const onWebpack = { host: "webpack", file: "webpack.config.js" };
   const onNamed = { through: "config/postcss.config.js" };
+  const preset = {
+    "node_modules/@acme/preset/package.json": `{ "type": "module", "main": "./index.js", "dependencies": { "tailess": "*" } }\n`,
+    "vite.config.js": `import preset from "@acme/preset";\nexport default { plugins: [preset()] };\n`,
+  };
   const apart = `module.exports.module.rules.push({ use: ["@tailwindcss/webpack"] });\n`;
 
   const cases: Case[] = [
@@ -386,6 +390,16 @@ describe("tailess doctor --json", () => {
       0,
       { ...onVite, wired: true, via: "plugins.js" },
     ],
+    [
+      "it is in a package",
+      {
+        ...preset,
+        "node_modules/@acme/preset/index.js": `import tailess from "tailess/vite";\nimport tailwindcss from "@tailwindcss/vite";\nexport default () => [tailess(), tailwindcss()];\n`,
+      },
+      "doctor",
+      0,
+      { ...onVite, wired: true, via: "@acme/preset" },
+    ],
     ["it is not", bareVite, "doctor", 1, { ...onVite, wired: false, fixable: true }],
     [
       "nothing loads Tailwind either",
@@ -400,6 +414,13 @@ describe("tailess doctor --json", () => {
       "doctor",
       0,
       { ...onVite, wired: null, unread: "./plugins.js" },
+    ],
+    [
+      "it cannot tell what a package does",
+      preset,
+      "doctor",
+      0,
+      { ...onVite, wired: null, unread: "@acme/preset" },
     ],
     [
       "PostCSS has it, in a Vite project",

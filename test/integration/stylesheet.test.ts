@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { importRulesIn } from "../../src/integration/css.js";
-import { readImport } from "../../src/integration/stylesheet.js";
+import { type ExportTarget, readImport, targetsOf } from "../../src/integration/stylesheet.js";
 
 /**
  * The file an `@import` names, held against the one that Tailwind loads for it. Where the two
@@ -176,6 +176,12 @@ describe("the file an @import names is the one Tailwind loads", () => {
       `${ui}/css/dark/theme.css`,
     ],
     [
+      "an export by the longer of two patterns that start the same",
+      pkg({ exports: { "./*": { style: "./none/*" }, "./*.css": { style: "./css/*.css" } } }),
+      "@acme/ui/theme.css",
+      `${ui}/css/theme.css`,
+    ],
+    [
       "an import of the project's own package",
       { "package.json": { imports: { "#theme.css": "./css/theme.css" } }, "css/theme.css": "" },
       "#theme.css",
@@ -225,6 +231,44 @@ describe("the file an @import names is the one Tailwind loads", () => {
     const expected = file === undefined ? undefined : [file];
     expect(await loaded(specifier)).toEqual(expected);
     expect(await found(specifier)).toEqual(expected);
+  });
+});
+
+/** The plugin list of a build config can come from a package, which is a script that Node finds. */
+describe("the file that a package exports is the one Node finds", () => {
+  const conditions = ["node", "node-addons", "module-sync", "require", "default"];
+
+  it.each<[exports: ExportTarget, path: string]>([
+    ["./index.js", "."],
+    ["./index.js", "./vite"],
+    [{ require: "./own.js", default: "./index.js" }, "."],
+    [{ import: "./own.js", default: "./index.js" }, "."],
+    [{ import: "./own.js" }, "."],
+    [{ ".": "./index.js", "./*": "./all/*.js" }, "."],
+    [{ ".": "./index.js", "./*": "./all/*.js" }, "./vite"],
+    [{ "./vite": { import: "./own.js" }, "./*": "./all/*.js" }, "./vite"],
+    [{ "./vite": { node: { require: "./own.js" } }, "./*": "./all/*.js" }, "./vite"],
+    [{ "./*": "./all/*.js", "./vite/*": "./own/*.js" }, "./vite"],
+    [{ "./*": "./all/*.js", "./vite/*": "./own/*.js" }, "./vite/app"],
+    [{ "./*": "./all/*.js", "./own/*": null }, "./own/app"],
+    [{ "./*": "./all/*.js", "./*.css": "./css/*.css" }, "./vite"],
+    [{ "./*": "./all/*.js", "./*.js": "./own/*.js" }, "./vite.js"],
+    // The longest name is not the closest, and the closest has to be one for it.
+    [{ "./*/config/vite": "./all/*.js", "./own/*": "./own/*.js" }, "./own/config/vite"],
+    [{ "./*": "./all/*.js", "./own/*": "./own/*.js" }, "./vite/app"],
+    [{ "./*": "./all/*.js", "./*.css": "./css/*.css" }, "./postcss"],
+    [{ "./v*e": "./own/*.js" }, "./vite"],
+    // What stands for the star is never nothing, nor are both ends the same letter.
+    [{ "./v*e": "./own/*.js" }, "./ve"],
+    [{ "./v*v": "./own/*.js" }, "./v"],
+  ])("with %j, for %s", async (exports, path) => {
+    const all = targetsOf(path, exports, (condition) => conditions.includes(condition));
+    await put({ [`${ui}/package.json`]: { name: "@acme/ui", exports } });
+    for (const target of all) await put({ [`${ui}/${target}`]: "" });
+    const { resolve } = createRequire(join(dir, "vite.config.js"));
+    const specifier = `@acme/ui${path.slice(1)}`;
+    if (all.length === 0) expect(() => resolve(specifier)).toThrow("exports");
+    else expect(posix(resolve(specifier))).toBe(posix(join(dir, ui, all[0] ?? "")));
   });
 });
 
