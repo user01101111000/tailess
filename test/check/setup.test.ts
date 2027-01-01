@@ -8,6 +8,7 @@ import {
   findHost,
   planEdit,
   pluginFor,
+  readWiring,
   runDoctor,
   runInit,
   wired,
@@ -222,6 +223,18 @@ export default defineConfig({ plugins: [] });`),
       ).toBe("unwired");
     });
 
+    it("does not count the plugin for Vite", () => {
+      expect(
+        postcss(`import tailess from "tailess/vite";\nexport default { plugins: [tailess()] };`),
+      ).toBe("unwired");
+    });
+
+    it("does not count one that a message names", () => {
+      expect(
+        postcss('console.warn(`Put "tailess/postcss" first.`);\nexport default { plugins: [] };'),
+      ).toBe("unwired");
+    });
+
     it("does not count a plugin switched off with false", () => {
       expect(
         postcss(
@@ -246,6 +259,19 @@ export default defineConfig({ plugins: [] });`),
           `import tailess from "tailess/postcss";\nimport tailwindcss from "@tailwindcss/postcss";\nexport default { plugins: [tailwindcss(), tailess()] };`,
         ),
       ).toBe("misordered");
+    });
+
+    it.each([
+      `import tailwindcss from "@tailwindcss/postcss";\nimport tailess from "tailess/postcss";`,
+      `const tailwindcss = require("@tailwindcss/postcss");\nconst tailess = require("tailess/postcss");`,
+      `const { default: tailwindcss } = await import("@tailwindcss/postcss");\nconst { default: tailess } = await import("tailess/postcss");`,
+    ])("takes the order from the list, and not from where each is loaded:\n%s", (loaded) => {
+      expect(postcss(`${loaded}\nexport default { plugins: [tailess(), tailwindcss()] };`)).toBe(
+        "wired",
+      );
+      expect(postcss(`${loaded}\nexport default { plugins: [tailwindcss(), tailess()] };`)).toBe(
+        "misordered",
+      );
     });
   });
 });
@@ -458,7 +484,7 @@ describe("a plugin list built in another file", () => {
     );
     const doctor = await capture(() => runDoctor(dir));
     expect(doctor.code).toBe(0);
-    expect(doctor.output).toContain("could not read");
+    expect(doctor.output).toContain("loads ./presets/vite, which doctor could not follow");
     expect((await capture(() => runInit(dir, true))).code).toBe(2);
   });
 
@@ -469,6 +495,37 @@ describe("a plugin list built in another file", () => {
       `import pkg from "./package.json" with { type: "json" };\nexport default { plugins: [] };\n`,
     );
     expect((await capture(() => runDoctor(dir))).code).toBe(1);
+  });
+});
+
+describe("a config that answers for itself", () => {
+  // One of its other imports can be a file that a build writes first, and tells nothing then.
+  it.each([
+    [
+      "vite.config.ts",
+      `import tailess from "tailess/vite";\nimport { routes } from "./routes.gen";\nexport default { plugins: [tailess(), routes()] };\n`,
+      { state: "wired" },
+    ],
+    [
+      "postcss.config.mjs",
+      `import tokens from "./tokens.gen.mjs";\nexport default { plugins: ["@tailwindcss/postcss", "tailess/postcss", tokens] };\n`,
+      { state: "misordered" },
+    ],
+  ] as const)("needs nothing of what else a %s imports", async (name, source, state) => {
+    const kind = pluginFor(name) as "vite" | "postcss";
+    const { sources, ...reading } = await readWiring({ kind, file: join(dir, name), source });
+    expect(reading).toEqual(state);
+  });
+
+  it("is all that is read, when it has Tailwind's plugin too", async () => {
+    // Most have both, and one of their other imports can be megabytes of code.
+    await writeFile(join(dir, "routes.ts"), "export const routes = () => [];\n");
+    const { sources } = await readWiring({
+      kind: "vite",
+      file: join(dir, "vite.config.ts"),
+      source: `import tailwindcss from "@tailwindcss/vite";\nimport tailess from "tailess/vite";\nimport { routes } from "./routes";\nexport default { plugins: [routes(), tailwindcss(), tailess()] };\n`,
+    });
+    expect(sources).toHaveLength(1);
   });
 });
 
@@ -486,6 +543,14 @@ describe("a Vite project that gets Tailwind from PostCSS", () => {
     await writeFile(join(dir, "vite.config.ts"), vite);
     await writeFile(join(dir, "postcss.config.mjs"), postcss);
   };
+
+  it("passes it where an import of Tailwind's Vite plugin was left behind", async () => {
+    // Built for real, the page has its classes: nothing runs a plugin that no list has.
+    await project(wiredPostcss, `import tailwindcss from "@tailwindcss/vite";\n${viteConfig}`);
+    expect((await capture(() => runDoctor(dir))).code).toBe(0);
+    await project(misordered, `import tailwindcss from "@tailwindcss/vite";\n${viteConfig}`);
+    expect((await capture(() => runDoctor(dir))).code).toBe(1);
+  });
 
   it("passes tailess/postcss there, and says what it misses in dev", async () => {
     // Every build has its classes, and the README advised this setup, so failing it would
@@ -541,7 +606,9 @@ describe("a Vite project that gets Tailwind from PostCSS", () => {
     expect(doctor.output).toContain(`import tailess from "tailess/vite";\n  plugins: [tailess()]`);
     expect(doctor.output).not.toContain("note:");
 
-    expect((await capture(() => runInit(dir, true))).code).toBe(0);
+    const init = await capture(() => runInit(dir, true));
+    expect(init.code).toBe(0);
+    expect(init.output).not.toContain("could not follow");
     expect(await readFile(join(dir, "vite.config.ts"), "utf8")).toContain("[tailess(), react()]");
     expect(await readFile(join(dir, "postcss.config.mjs"), "utf8")).toBe(tailwindOnly);
   });
@@ -595,7 +662,7 @@ describe("a Vite project that gets Tailwind from PostCSS", () => {
     const doctor = await capture(() => runDoctor(dir));
     expect(doctor.code).toBe(0);
     expect(doctor.output).toContain(
-      "postcss.config.mjs, where Tailwind comes from, imports ./postcss.preset.js",
+      "postcss.config.mjs, where Tailwind comes from, loads ./postcss.preset.js",
     );
     const init = await capture(() => runInit(dir, true));
     expect(init.code).toBe(0);
@@ -631,7 +698,7 @@ describe("a Vite project that gets Tailwind from PostCSS", () => {
       fixable: false,
     });
     const prose = await capture(() => runDoctor(dir));
-    expect(prose.output).toContain("imports ./shared-config, which doctor could not read");
+    expect(prose.output).toContain("loads ./shared-config, which doctor could not follow");
     expect(prose.output).not.toContain("no variant class on the page has CSS");
     expect(prose.output).not.toContain("npx tailess init");
 
@@ -826,6 +893,19 @@ describe("a config with no Tailwind plugin at all", () => {
     await writeFile(
       join(dir, "vite.config.ts"),
       `import tailwindcss from "@tailwindcss/vite";\nimport tailess from "tailess/vite";\nexport default { plugins: [tailwindcss(), tailess()] };\n`,
+    );
+    const { output } = await capture(() => runDoctor(dir));
+    expect(output).not.toContain("note:");
+  });
+
+  it("is quiet when a file of the project's has it in the PostCSS plugins", async () => {
+    await writeFile(
+      join(dir, "vite.config.ts"),
+      `import tailess from "tailess/vite";\nimport { postcss } from "./postcss";\nexport default { plugins: [tailess()], css: { postcss } };\n`,
+    );
+    await writeFile(
+      join(dir, "postcss.ts"),
+      `import tailwindcss from "@tailwindcss/postcss";\nexport const postcss = { plugins: [tailwindcss()] };\n`,
     );
     const { output } = await capture(() => runDoctor(dir));
     expect(output).not.toContain("note:");
@@ -1634,7 +1714,7 @@ describe("a build that lists its PostCSS plugins in its own config", () => {
     );
     const { code, output } = await capture(() => runDoctor(dir));
     expect(code).toBe(0);
-    expect(output).toContain("which doctor could not read");
+    expect(output).toContain("loads ./missing.js, which doctor could not follow");
   });
 
   it("points a loader that compiles Tailwind itself at what the build wrote", async () => {

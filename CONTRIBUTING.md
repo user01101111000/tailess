@@ -60,9 +60,11 @@ src/
                 # reads what a build wrote, list.ts the file `tailess emit` wrote, and
                 # imports.ts says where CSS ignores an @import of it. aliases.ts tells
                 # which file an alias in a stylesheet means. watch.ts is `emit --watch`,
-                # and setup.ts is `doctor` and `init`. cli.ts finds the stylesheets that
-                # Tailwind's CLI alone compiles, from what buildfiles.ts reads around
-                # them, and read.ts and result.ts serve them all
+                # and setup.ts is `doctor` and `init`. modules.ts reads what a config
+                # takes from other files and packages, and nuxt.ts knows what Nuxt loads
+                # beside those. cli.ts finds the stylesheets that Tailwind's CLI alone
+                # compiles, from what buildfiles.ts reads around them, and read.ts and
+                # result.ts serve them all
   vite/         # the Vite plugin
   postcss/      # the PostCSS plugin
   build.ts      # the `tailess/build` entry — the scanner, as a library

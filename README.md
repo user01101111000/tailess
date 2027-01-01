@@ -230,14 +230,30 @@ npx does not load it, so `npx tailess check` cannot find your project's Tailwind
 
 Both read the file your build loads: `vite.config.*` in Vite's own order, the `vite` key of
 an Astro, Nuxt or SolidStart config, and a PostCSS config wherever postcss-load-config
-looks for one — `package.json` and every `.postcssrc` spelling included. They follow a
-plugin list into a local preset (`plugins: sharedPlugins()` from `./vite.shared`), and a
-PostCSS entry counts only when it is listed, not `false`, and ahead of
-`@tailwindcss/postcss`. A Vite project is asked for the Vite plugin even when Tailwind
-comes from its `postcss.config`; one already wired there with `tailess/postcss` passes,
-with a note about [what that misses](#vite). That takes a `vite.config` that a
-`package.json` script runs, or that calls `tailess()`: one kept only for Vitest — beside a
-Next.js app, which reads nothing but its `postcss.config` — is left alone.
+looks for one — `package.json` and every `.postcssrc` spelling included. A PostCSS entry
+counts only when it is listed, not `false`, and ahead of `@tailwindcss/postcss`. A Vite
+project is asked for the Vite plugin even when Tailwind comes from its `postcss.config`; one
+already wired there with `tailess/postcss` passes, with a note about
+[what that misses](#vite). That takes a `vite.config` that a `package.json` script runs, or
+that calls `tailess()`: one kept only for Vitest — beside a Next.js app, which reads nothing
+but its `postcss.config` — is left alone.
+
+The plugin list can come from elsewhere, and both follow it there:
+
+- into a file of yours: `plugins: sharedPlugins()` from `./vite.shared`
+- into a package: one of your monorepo, or a preset from npm that depends on tailess or on
+  Tailwind's plugin
+- into what Nuxt loads on its own: the layers and modules its config names, and those in the
+  folders `layers/` and `modules/`
+
+What your config takes from there is what counts. A preset that adds the plugin in one of its
+exports does nothing for an app that takes another. The order counts too: a PostCSS config that
+adds tailess to a shared list with Tailwind's plugin in it says
+`{ "tailess/postcss": {}, ...shared.plugins }`, not the other way round.
+
+Where the code cannot be read to the end, as with a layer that Nuxt downloads, `doctor` names
+it and exits `0`, and `init` writes nothing and exits `2`: only
+[`check --dist`](#checking-your-build) can tell then.
 
 A PostCSS config counts only where your build reads it:
 
@@ -2357,7 +2373,9 @@ finding is `"list-out-of-date"`, or `"no-list"` where it imports none: the `erro
 files it may mean.
 
 The other commands answer `--json` as well, with the same first four fields. `doctor` adds the
-`host`, the `file` it read and `wired`: `true`, `false`, or `null` where it cannot tell.
+`host`, the `file` it read and `wired`: `true`, `false`, or `null` where it cannot tell. `via`
+is the file or the package it found the plugin in, where that is not the `file` itself, and
+`unread` is what it could not follow.
 `init` adds `written` and the `diff`, and `emit` the `classes`, each with its files, or their
 number once `--out` has put the list in a file.
 

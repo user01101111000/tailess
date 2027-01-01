@@ -2,7 +2,7 @@
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { asRunHere } from "../extract/packages.js";
 import { readPackage, readText } from "../extract/read.js";
@@ -18,7 +18,20 @@ import {
   entriesOf,
   manifestsAbove,
 } from "./list.js";
-import { inside, localModules, projectOf, resolveLocal } from "./read.js";
+import {
+  bracketAround,
+  configOf,
+  type Export,
+  endOfValue,
+  type Found,
+  isDefault,
+  keysAround,
+  moduleReader,
+  nameOf,
+  type Reached,
+} from "./modules.js";
+import { loadedByNuxt, type Named, nuxtConfig } from "./nuxt.js";
+import { inside, projectOf } from "./read.js";
 import { jsonResult } from "./result.js";
 
 /**
@@ -143,53 +156,10 @@ function mentions(text: string, specifier: string): boolean {
 }
 
 /**
- * The name `code` binds `specifier` to, when it imports it at all.
- *
- * `import tailess from "tailess/vite"`, `import { default as tw } from …` (the same binding
- * spelled out), `const tailess = require(…)` and TypeScript's `import tailess = require(…)`.
- */
-function bindingOf(code: string, specifier = "tailess/vite"): string | undefined {
-  const esm = new RegExp(
-    `import\\s+(?:([\\w$]+)\\s*(?:,[^\\n]*?)?|\\{\\s*default\\s+as\\s+([\\w$]+)\\s*(?:,[^}]*)?\\})\\s*from\\s*["']${specifier}["']`,
-  ).exec(code);
-  if (esm) return esm[1] ?? esm[2];
-  const cjs = new RegExp(
-    `(?:(?:const|let|var)\\s+([\\w$]+)\\s*=|import\\s+([\\w$]+)\\s*=)\\s*require\\(\\s*["']${specifier}["']`,
-  ).exec(code);
-  return cjs ? (cjs[1] ?? cjs[2]) : undefined;
-}
-
-/**
  * Goes before a name in a pattern, to find it used as itself and not as something's member:
  * `tailess(`, never `bundler.tailess(`.
- *
- * A spread uses it as itself. Its dots were read as a member's, so the way Vite's own docs
- * limit a plugin to a build, `{ ...tailess(), apply: "build" }`, failed a project whose
- * every class had its CSS.
  */
 const itself = "(?<![\\w$])(?<!(?<!\\.\\.)\\.)";
-
-/** `key:` just before an object — the object is that property's value. `? x : {` is not. */
-const propertyKey = /[{,]\s*([\w$]+|"[^"]*"|'[^']*'|\[[^\]]*\])\s*:\s*$/;
-
-/**
- * The key of each object around `at`, from the innermost out: `undefined` for one that is
- * no property's value.
- *
- * Read from the brackets in `blank` — {@link maskLiterals} with the strings blanked too, so
- * a bracket in a string is not counted.
- */
-function* keysAround(blank: string, at: number): Generator<string | undefined> {
-  let depth = 0;
-  for (let i = at - 1; i >= 0; i -= 1) {
-    const c = blank[i];
-    if (c === ")" || c === "]" || c === "}") depth += 1;
-    else if (c === "(" || c === "[" || c === "{") {
-      if (depth > 0) depth -= 1;
-      else if (c === "{") yield propertyKey.exec(blank.slice(Math.max(0, i - 200), i))?.[1];
-    }
-  }
-}
 
 /**
  * The code `source` has for the option `key` of its `parent`: `"./config"` for `postcss` of
@@ -200,15 +170,7 @@ function optionOf(source: string, parent: string, key: string): string | undefin
   for (const match of blank.matchAll(new RegExp(`(?<![\\w$.])${key}\\s*:\\s*`, "g"))) {
     if (keysAround(blank, match.index).next().value !== parent) continue;
     const start = match.index + match[0].length;
-    let depth = 0;
-    let end = start;
-    for (; end < blank.length; end += 1) {
-      const c = blank[end] as string;
-      if ("([{".includes(c)) depth += 1;
-      else if (")]}".includes(c) && --depth < 0) break;
-      else if (c === "," && depth === 0) break;
-    }
-    return source.slice(start, end).trim();
+    return source.slice(start, endOfValue(blank, start)).trim();
   }
   return undefined;
 }
@@ -232,53 +194,79 @@ function pathIn(value: string, dir: string): string | undefined {
  *
  * An object that is a property's value is an option; one passed to `defineConfig(`,
  * returned, or assigned is the config. `vite: {` is where Astro, Nuxt and SolidStart keep
- * the Vite config, so the `plugins` inside it are that config's own.
+ * the Vite config, so the `plugins` inside it are that config's own. So are those that one of
+ * Astro's or Nuxt's `hooks: {` adds to it.
  *
  * A tailess plugin in `rollupOptions.plugins` builds, but Vite ignores its dev-server hooks,
  * so every variant class is unstyled in dev with nothing printed.
  */
 function insideOption(blank: string, at: number): boolean {
-  for (const key of keysAround(blank, at)) if (key !== undefined && key !== "vite") return true;
+  for (const key of keysAround(blank, at)) {
+    if (key !== undefined && key !== "vite" && key !== "hooks") return true;
+  }
   return false;
 }
+
+/** The options that have a list of plugins which Vite doesn't run, or not in a build. */
+const otherPlugins =
+  /^(?:rollupOptions|rolldownOptions|esbuildOptions|postcss|worker|test|\$development)$/;
 
 /**
  * True when the call at `at` is spread into an object that Vite leaves out of a build:
  * `{ ...tailess(), apply: "serve" }`. In dev that styles every class, and in the build none.
  */
-function devOnly(code: string, blank: string, at: number): boolean {
-  if (!/\.\.\.\s*$/.test(blank.slice(0, at))) return false;
-  let depth = 0;
-  let open = at - 1;
-  for (; open >= 0; open -= 1) {
-    const c = blank[open];
-    if (c === ")" || c === "]" || c === "}") depth += 1;
-    else if ((c === "(" || c === "[" || c === "{") && --depth < 0) break;
-  }
+function devOnly({ code, blank }: Reached, at: number): boolean {
+  const open = bracketAround(blank, at);
   if (blank[open] !== "{") return false;
   const object = code.slice(open, open + closing(blank.slice(open)));
   return /[{,]\s*apply\s*:\s*["'`]serve["'`]/.test(object);
 }
 
 /**
- * Where the Vite plugin is called in the config, and not in an option nested inside it.
+ * Where the Vite plugin is put to use: `tailess()` by whatever name it was imported as,
+ * `require("tailess/vite")()` inline, and one handed on, as in `addVitePlugin(tailess)`.
  *
- * `tailess()` by whatever name it was imported as, or `require("tailess/vite")()` inline.
+ * Not where its name alone is in a list. Up to Vite 7, what nobody called is a plugin without
+ * hooks, so no class has CSS and nothing says so. Vite 8 ends the build over it.
  */
-function viteCalls(code: string, blank: string): number[] {
-  const name = (bindingOf(code) ?? "tailess").replace(/\$/g, "\\$");
-  const calls = new RegExp(
-    `${itself}${name}\\s*\\(|\\brequire\\s*\\(\\s*["']tailess/vite["']\\s*\\)\\s*\\(`,
-    "g",
-  );
-  return [...code.matchAll(calls)]
-    .map((call) => call.index ?? 0)
-    .filter((at) => !insideOption(blank, at));
-}
+const viteUses = ({ blank, uses }: Reached): number[] =>
+  uses
+    .filter((use) => isDefault(use, "tailess/vite"))
+    .filter(
+      ({ from, to }) =>
+        /^\s*\)*\s*(?:\?\.\s*)?\(/.test(blank.slice(to, to + 200)) ||
+        blank.startsWith("import", from) ||
+        blank[bracketAround(blank, from)] !== "[",
+    )
+    .map(({ from }) => from);
+
+/** True when that is in the config itself, and not in an option nested inside it. */
+const viteCalls = (reached: Reached): boolean =>
+  viteUses(reached).some((at) => !insideOption(reached.blank, at));
 
 /** True when the config calls the Vite plugin for a build. */
-function viteWired(code: string, blank: string): boolean {
-  return viteCalls(code, blank).some((at) => !devOnly(code, blank, at));
+const viteWired = (reached: Reached): boolean =>
+  viteUses(reached).some((at) => !insideOption(reached.blank, at) && !devOnly(reached, at));
+
+/**
+ * True where the Vite plugin is called and no import says that it is ours: `tailess()` with the
+ * name from Deno's `npm:tailess/vite` or from an alias of the package, or `jiti("tailess/vite")`.
+ */
+function calledByName(reached: Reached): boolean {
+  const { code, blank, uses } = reached;
+  // What a file of the project's has by that name has been read, and says what it is.
+  const known = uses.filter(({ specifier }) => /^(?:[.#]|tailess\/)/.test(specifier));
+  return [
+    ...blank.matchAll(new RegExp(`${itself}tailess\\s*\\(`, "g")),
+    ...code.matchAll(/\(\s*["']tailess\/vite["']/g),
+  ].some(
+    ({ index }) =>
+      // `function tailess()` calls nothing, and what a `require` asks for has been read too.
+      !/(?:function|require)\s*$/.test(blank.slice(Math.max(0, index - 200), index)) &&
+      !known.some(({ from }) => from === index) &&
+      !insideOption(blank, index) &&
+      !devOnly(reached, index),
+  );
 }
 
 /**
@@ -290,35 +278,15 @@ function viteWired(code: string, blank: string): boolean {
  * is the Vite rule too: an import a deleted `tailess()` left behind is not wiring, and
  * reading it as wiring passed `doctor` and `check --strict` on a build with no variant CSS.
  */
-function postcssUse(code: string, blank: string, specifier: string): number {
-  let first = -1;
-  const use = (at: number) => {
-    if (first === -1 || at < first) first = at;
-  };
-  for (const match of code.matchAll(new RegExp(`["']${specifier}["']`, "g"))) {
-    const at = match.index ?? 0;
-    const before = code.slice(Math.max(0, at - 200), at);
-    const into =
-      /(?:(?:const|let|var)\s+([\w$]+)\s*=|import\s+([\w$]+)\s*=)\s*require\s*\(\s*$/.exec(
-        before,
-      ) ??
-      /import\s+(?!type\s)(?:([\w$]+)|\{\s*default\s+as\s+([\w$]+)[^}]*\})[^;]*?\bfrom\s*$/.exec(
-        before,
-      );
-    if (into) {
-      const name = (into[1] ?? into[2] ?? "").replace(/\$/g, "\\$");
-      const names = [...blank.matchAll(new RegExp(`${itself}${name}(?![\\w$])`, "g"))];
-      // The declaration is the last mention before the specifier; any other is a use.
-      const declared = names.filter((m) => (m.index ?? 0) < at).pop();
-      for (const m of names) if (m !== declared) use(m.index ?? 0);
-      continue;
-    }
-    if (/\bimport\s*\(?\s*$|\bfrom\s*$/.test(before)) continue;
-    const inline = /\brequire\s*\(\s*$/.exec(before);
-    if (inline) use(at - before.length + inline.index);
-    else if (!/^\s*:\s*false\b/.test(code.slice(at + match[0].length))) use(at);
+function postcssUse({ code, uses }: Reached, specifier: string): number {
+  const at = uses.filter((use) => isDefault(use, specifier)).map(({ from }) => from);
+  for (const { 0: text, index } of code.matchAll(new RegExp(`["']${specifier}["']`, "g"))) {
+    const before = code.slice(Math.max(0, index - 200), index);
+    // One that is imported or required is used where its name is.
+    if (/\b(?:from|import\s*\(?|require\s*\()\s*$/.test(before)) continue;
+    if (!/^\s*:\s*false\b/.test(code.slice(index + text.length))) at.push(index);
   }
-  return first;
+  return at.length === 0 ? -1 : Math.min(...at);
 }
 
 /** How a config stands: wired, not wired, or — PostCSS — wired after Tailwind's plugin. */
@@ -340,15 +308,34 @@ export type Wiring = "wired" | "unwired" | "misordered";
  * that unstyles a whole application with no build error, so the check that catches it
  * must not be readable by prose.
  */
-export function wiring(text: string, kind?: "vite" | "postcss"): Wiring {
-  const code = maskLiterals(text);
-  const blank = maskLiterals(text, true);
-  if (kind !== "postcss" && viteWired(code, blank)) return "wired";
+export const wiring = (text: string, kind?: "vite" | "postcss"): Wiring =>
+  wiringIn(configOf(text), kind);
+
+/** {@link wiring} for what has been read of a config or a module already. */
+function wiringIn(reached: Reached, kind?: "vite" | "postcss"): Wiring {
+  if (kind !== "postcss" && viteWired(reached)) return "wired";
   if (kind === "vite") return "unwired";
-  const tailess = postcssUse(code, blank, "tailess/postcss");
+  const tailess = postcssUse(reached, "tailess/postcss");
   if (tailess === -1) return "unwired";
-  const tailwind = postcssUse(code, blank, "@tailwindcss/postcss");
+  const tailwind = postcssUse(reached, "@tailwindcss/postcss");
   return tailwind !== -1 && tailwind < tailess ? "misordered" : "wired";
+}
+
+/**
+ * {@link wiringIn} for a module that a config takes from. It can hand the plugin itself on, and
+ * what it calls that for can be under any key, which the config then looks up.
+ */
+function wiringFrom(reached: Reached, kind: "vite" | "postcss"): Wiring | "unknown" {
+  if (reached.passed.some((taken) => isDefault(taken, `tailess/${kind}`))) return "wired";
+  const state = wiringIn(reached, kind);
+  if (state !== "unwired" || kind === "postcss") return state;
+  const { blank } = reached;
+  const open = viteUses(reached).some((at) => {
+    if (devOnly(reached, at)) return false;
+    for (const key of keysAround(blank, at)) if (otherPlugins.test(key ?? "")) return false;
+    return true;
+  });
+  return open ? "unknown" : "unwired";
 }
 
 /** True when {@link wiring} says `text` is wired. */
@@ -379,19 +366,25 @@ export function pluginFor(name: string): "vite" | "postcss" | undefined {
  * uses `@tailwindcss/vite` — or nothing this can see.
  *
  * `postcss` is the PostCSS config Vite loads, when there is one. A Vite config that lists the
- * plugins in its own `css.postcss` answers for itself; Vite then reads no other.
+ * plugins in its own `css.postcss` answers for itself; Vite then reads no other. Each can have
+ * its list from another module: shadcn/ui's monorepo keeps one for all of its apps, and with
+ * the `postcss.config` of an app read alone, every one of them passed for having no Tailwind.
  */
-function tailwindThroughPostcss(
+async function tailwindThroughPostcss(
   host: { file: string; source: string },
   postcss: PostcssHost | undefined,
-): PostcssHost | undefined {
-  if (mentions(host.source, "@tailwindcss/vite")) return undefined;
-  if (mentions(host.source, "@tailwindcss/postcss")) {
-    return { kind: "postcss", file: host.file, source: host.source };
-  }
-  return postcss !== undefined && mentions(postcss.source, "@tailwindcss/postcss")
-    ? postcss
-    : undefined;
+): Promise<PostcssHost | undefined> {
+  // Most have it themselves, and then there is no need to read what they import.
+  if (mentions(configOf(host.source).code, "@tailwindcss/vite")) return undefined;
+  const itself: PostcssHost = { kind: "postcss", file: host.file, source: host.source };
+  const own = await readAs(itself, "postcss");
+  if (own.sources.some((text) => mentions(text, "@tailwindcss/vite"))) return undefined;
+  if (own.sources.some((text) => mentions(text, "@tailwindcss/postcss"))) return itself;
+  if (postcss === undefined) return undefined;
+  const { state, sources } = await readAs(postcss, "postcss");
+  const compiles = sources.some((text) => mentions(text, "@tailwindcss/postcss"));
+  // What could not be read may have it too.
+  return compiles || state === "unknown" ? postcss : undefined;
 }
 
 /** A Next.js config, whose presence means Next builds the app. */
@@ -476,7 +469,7 @@ export async function findHost(cwd: string): Promise<Host> {
     if (next && postcss !== undefined) return postcss;
     const config = { kind: "vite" as const, ...(await read(vite)) };
     const reads = await viteTakes(config.source);
-    const through = tailwindThroughPostcss(config, reads.postcss);
+    const through = await tailwindThroughPostcss(config, reads.postcss);
     const host: Extract<Host, { kind: "vite" }> = {
       ...config,
       ...(through ? { postcss: through } : {}),
@@ -510,7 +503,7 @@ export async function findHost(cwd: string): Promise<Host> {
       optionOf(host.source, "css", "postcss") === undefined;
     const none = "Nuxt takes PostCSS plugins from the `postcss` key of its own config";
     const reads = await viteTakes(host.source, nuxt ? none : undefined);
-    const through = tailwindThroughPostcss(host, reads.postcss);
+    const through = await tailwindThroughPostcss(host, reads.postcss);
     return {
       ...host,
       ...(through ? { postcss: through } : {}),
@@ -1120,8 +1113,8 @@ async function bundlerVerdict(
       return {
         code: 0,
         message:
-          `[tailess] ${found} does not list "tailess/postcss" itself, and imports ` +
-          `${above.unread}, which doctor could not read. If that adds it, nothing is wrong; ` +
+          `[tailess] ${found} does not list "tailess/postcss" itself, and loads ` +
+          `${above.unread}, which doctor could not follow. If that adds it, nothing is wrong; ` +
           "if it does not, no variant class on the page has CSS behind it:",
         edit: handEdit(parent),
         body: { ...own, wired: null, unread: above.unread, ...through },
@@ -1199,8 +1192,8 @@ async function bundlerVerdict(
     return {
       code: 0,
       message:
-        `[tailess] ${file} does not list "tailess/postcss" itself, and imports ` +
-        `${reading.unread}, which doctor could not read. If that adds it, nothing is wrong; ` +
+        `[tailess] ${file} does not list "tailess/postcss" itself, and loads ` +
+        `${reading.unread}, which doctor could not follow. If that adds it, nothing is wrong; ` +
         "if it does not, no variant class on the page has CSS behind it:",
       edit: handEdit(host),
       body: { ...own, wired: null, unread: reading.unread, ...compiles },
@@ -1633,7 +1626,7 @@ export function planEdit(host: Host): Edit | null {
   // written after `doctor` recommended it. The binding that is there is reused, and a
   // `tailess` that is already something else is not declared a second time.
   const nameFor = (specifier: string) => {
-    const bound = bindingOf(masked, specifier);
+    const bound = nameOf(host.source, specifier);
     if (bound) return { name: bound, bound: true };
     const taken = new RegExp(`${itself}tailess\\b`).test(blank);
     return taken ? undefined : { name: "tailess", bound: false };
@@ -1869,6 +1862,12 @@ function shortestEdit(a: string[], b: string[]): [op: "-" | "+", line: string][]
   return edits.reverse();
 }
 
+/** What to call a file for someone in `cwd`. A package goes by the name it is imported by. */
+const placeFrom =
+  (cwd: string) =>
+  (file: string): string =>
+    isAbsolute(file) ? (relative(cwd, file) || file).split(sep).join("/") : file;
+
 /**
  * `tailess doctor` — read the project and say what it needs.
  *
@@ -1879,7 +1878,7 @@ function shortestEdit(a: string[], b: string[]): [op: "-" | "+", line: string][]
  */
 export async function runDoctor(cwd: string, json = false): Promise<number> {
   const host = await findHost(cwd);
-  const where = (file: string) => (relative(cwd, file) || file).split(sep).join("/");
+  const where = placeFrom(cwd);
   const say = (message: string, error = false) => {
     if (json) return;
     if (error) console.error(asRunHere(message));
@@ -1975,8 +1974,8 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
         "server, though, does not rebuild the stylesheet for a file created after it was " +
         "built: a variant class in a new file has no CSS until another source file is saved. " +
         (unread
-          ? `${where(host.file)} imports ${unread}, which doctor could not read. If that adds ` +
-            "the Vite plugin, new files are followed too; if it does not, add it:"
+          ? `${where(host.file)} loads ${unread}, which doctor could not follow. If that adds ` +
+            "the Vite plugin, new files have their CSS too; if it does not, add it:"
           : `The Vite plugin in ${where(host.file)} follows new files too, and ` +
             '"tailess/postcss" can stay beside it.'),
       true,
@@ -2006,16 +2005,16 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
   if (state === "unknown") {
     // A plugin list built in a shared preset is the shape every monorepo has, and failing
     // it failed a working build — `check` abstains on the same shape. This says what it
-    // could not read, rather than guessing either way.
+    // could not follow, rather than guessing either way.
     say(
       reading.through
         ? `[tailess] ${where(host.file)} does not call the plugin, and ` +
-            `${where(reading.through)}, where Tailwind comes from, imports ${reading.unread}, ` +
-            'which doctor could not read. If that adds "tailess/postcss", every build has its ' +
+            `${where(reading.through)}, where Tailwind comes from, loads ${reading.unread}, ` +
+            'which doctor could not follow. If that adds "tailess/postcss", every build has its ' +
             "classes but a file created while the dev server runs does not; if it does not, " +
             "no variant class on the page has CSS behind it. The Vite plugin covers both:"
-        : `[tailess] ${where(host.file)} does not call the plugin itself, and imports ` +
-            `${reading.unread}, which doctor could not read. If that adds it, nothing is ` +
+        : `[tailess] ${where(host.file)} does not call the plugin itself, and loads ` +
+            `${reading.unread}, which doctor could not follow. If that adds it, nothing is ` +
             "wrong; if it does not, no variant class on the page has CSS behind it:",
       true,
     );
@@ -2059,8 +2058,7 @@ export async function runDoctor(cwd: string, json = false): Promise<number> {
 
   const plan = planEdit(host);
   const fallback = plan ? null : fallbackEdit(host);
-  const blank = maskLiterals(host.source, true);
-  const served = host.kind === "vite" && viteCalls(maskLiterals(host.source), blank).length > 0;
+  const served = host.kind === "vite" && viteCalls(configOf(host.source));
   say(
     `[tailess] ${where(host.file)} ` +
       (served
@@ -2124,11 +2122,15 @@ export interface Reading {
    * classes; a file created while the dev server runs does not, until another is saved.
    */
   state: Wiring | "unknown" | "postcss";
-  /** The local module the plugin was found in, when not the config itself. */
+  /**
+   * What the plugin was found in, when not the config itself: the path of a module of the
+   * project's, or the name a package is imported by.
+   */
   via?: string;
   /**
-   * The first local import that could not be read, when that left it undecided — or, for
-   * `"postcss"`, left open whether the Vite config calls `tailess()` as well.
+   * The first import of the config that could not be read, or followed to the end, when that
+   * left it undecided — or, for `"postcss"`, left open whether the Vite config calls
+   * `tailess()` as well.
    */
   unread?: string;
   /**
@@ -2136,17 +2138,19 @@ export interface Reading {
    * there: `"postcss"`, or `"misordered"` and `"unknown"` about `tailess/postcss` in it.
    */
   through?: string;
-  /** Every source read, for questions about the whole config. */
+  /** The code that was read, for questions about the whole config. */
   sources: string[];
 }
 
 /**
- * How `host` wires the plugin, following its local imports a few levels deep.
+ * How `host` wires the plugin, following what it takes from other modules.
  *
  * Reading one file answered "not wired" for a plugin list built in `./vite.shared.ts` —
- * a working build, failed, and `init` then registered the plugin a second time. A local
- * module that does not wire it either leaves the answer "unwired"; one that cannot be
- * found or read leaves it "unknown", which `doctor` says rather than guessing at.
+ * a working build, failed, and `init` then registered the plugin a second time. It did the
+ * same for one that a package has, as the apps of a company or a monorepo share theirs. A
+ * module that does not wire it either leaves the answer "unwired". One that cannot be found
+ * or read, or has the plugin under a key of its own, leaves it "unknown", which `doctor` says
+ * rather than guessing at.
  *
  * A Vite project that gets Tailwind from PostCSS needs the Vite plugin too, but one wired
  * with `tailess/postcss` — the README's advice until that missed new files — builds every
@@ -2156,7 +2160,7 @@ export interface Reading {
  * new files are followed too.
  */
 export async function readWiring(host: Exclude<Host, { kind: "unknown" }>): Promise<Reading> {
-  const own = await readAs(host, pluginFor(basename(host.file)));
+  const own = await readAs(host, host.kind);
   if (host.kind !== "vite" || host.postcss === undefined) return own;
   if (own.state !== "unwired" && own.state !== "unknown") return own;
   const through = await readAs(host.postcss, "postcss");
@@ -2172,36 +2176,120 @@ export async function readWiring(host: Exclude<Host, { kind: "unknown" }>): Prom
   return { ...own, sources };
 }
 
+/** What one module says of the plugin, and whether Tailwind's is in there as well. */
+interface Answer {
+  state: Wiring | "unknown";
+  via?: string | undefined;
+  unread?: string | undefined;
+  compiles: boolean;
+}
+
+/** Where a module has the plugin: in its own list, or in what it takes from `via`. */
+interface Place {
+  isBehind: (first: number) => boolean;
+  via?: string | undefined;
+}
+
 /** {@link readWiring} for one config, read as wiring the `kind` plugin. */
 async function readAs(
   host: Exclude<Host, { kind: "unknown" }>,
-  kind: "vite" | "postcss" | undefined,
+  kind: "vite" | "postcss",
 ): Promise<Reading> {
-  const seen = new Set<string>();
-  const read = async (file: string, source: string, depth: number): Promise<Reading> => {
-    seen.add(file);
-    const state = wiring(source, kind);
-    const sources = [source];
-    if (state !== "unwired" || ("data" in host && host.data)) return { state, sources };
-    let unread: string | undefined;
-    for (const specifier of localModules(maskLiterals(source))) {
-      const path = await resolveLocal(file, specifier);
-      if (path && seen.has(path)) continue;
-      const text = path ? await readFile(path, "utf8").catch(() => undefined) : undefined;
-      if (path === undefined || text === undefined || depth === 0) {
-        unread ??= specifier;
-        continue;
-      }
-      const inner = await read(path, text, depth - 1);
-      sources.push(...inner.sources);
-      if (inner.state === "wired" || inner.state === "misordered") {
-        return { state: inner.state, via: inner.via ?? path, sources };
-      }
-      if (inner.state === "unknown") unread ??= specifier;
+  const tailwind = `@tailwindcss/${kind}`;
+  const reader = moduleReader(host.file, tailwind);
+  const sources: string[] = [];
+  const answers = new Map<string, Answer | undefined>();
+  /** What is said by the module that `taken` is from, or nothing where none can be read. */
+  const follow = async (
+    { file, open }: Found,
+    taken: Export & { member?: string | undefined },
+  ): Promise<Answer | undefined> => {
+    if (file === undefined) return undefined;
+    const key = [file, taken.name, taken.member].join("\0");
+    if (!answers.has(key)) {
+      // Files can take from each other, and one that is being read already adds nothing.
+      answers.set(key, { state: "unwired", compiles: false });
+      const module = await reader.read(file, taken);
+      answers.set(key, module && (await read(file, module, wiringFrom(module, kind), open)));
     }
-    return unread ? { state: "unknown", unread, sources } : { state: "unwired", sources };
+    return answers.get(key);
   };
-  return read(host.file, host.source, 3);
+  const read = async (
+    file: string,
+    reached: Reached,
+    own: Wiring | "unknown",
+    open: boolean,
+  ): Promise<Answer> => {
+    sources.push(reached.code);
+    const { blank } = reached;
+    let compiles = mentions(reached.code, tailwind);
+    let unread: string | undefined;
+    // The places that have tailess, what has it behind Tailwind's plugin, and where that is.
+    const wired: Place[] = [];
+    const late: Array<Pick<Place, "via">> = own === "misordered" ? [{}] : [];
+    const compilers = [postcssUse(reached, "@tailwindcss/postcss")];
+    if (own === "wired") {
+      wired.push({ isBehind: listAt(blank, postcssUse(reached, "tailess/postcss")) });
+    }
+    const named = nuxtConfig.test(basename(file))
+      ? await loadedByNuxt(file, host.file, reached)
+      : [];
+    for (const taken of [...reached.uses, ...reached.passed, ...named]) {
+      const { specifier } = taken;
+      const at = "from" in taken ? taken.from : -1;
+      // With both of them found, what isn't ahead of tailess in its list changes nothing.
+      if (wired.length > 0 && compiles && !wired.some(({ isBehind }) => isBehind(at))) continue;
+      const places: Named["places"] = "places" in taken ? taken.places : [[specifier, file]];
+      let found: Found | undefined = { packaged: true, open: true };
+      for (const [place, from] of places) {
+        found = await reader.find(place, from, open);
+        if (found?.file) break;
+      }
+      if (found === undefined) continue;
+      const inner = await follow(found, taken);
+      if (inner?.compiles) {
+        compiles = true;
+        compilers.push(at);
+      }
+      if (inner?.state === "wired" || inner?.state === "misordered") {
+        const via = found.packaged ? specifier : (inner.via ?? (found.file as string));
+        if (inner.state === "wired") wired.push({ isBehind: listAt(blank, at), via });
+        else late.push({ via });
+      } else if (inner ? inner.state === "unknown" : found.open) unread ??= specifier;
+    }
+    // PostCSS runs its plugins in the order of the list. Vite's have an order of their own.
+    const right = wired.find(({ isBehind }) => kind === "vite" || !compilers.some(isBehind));
+    if (right) return { state: "wired", via: right.via, compiles };
+    const [behind] = [...wired, ...late];
+    if (behind) return { state: "misordered", via: behind.via, compiles };
+    if (kind === "vite" && calledByName(reached)) return { state: "wired", compiles };
+    return { state: unread === undefined ? own : "unknown", unread, compiles };
+  };
+  const config = configOf(host.source);
+  const { state, via, unread } = await read(host.file, config, wiringIn(config, kind), true);
+  return { state, ...(via ? { via } : {}), ...(unread ? { unread } : {}), sources };
+}
+
+/**
+ * What tells whether something is ahead of what is at `at` in the same list: in an array, or in
+ * an object as a key or a spread. What a block has one after another says nothing of that, and
+ * neither does `...shared.filter(…)`, which may have left Tailwind's plugin out.
+ */
+function listAt(blank: string, at: number): (first: number) => boolean {
+  const list = bracketAround(blank, at);
+  const isEntry = (place: number) =>
+    blank[list] === "[" || /[{,.]\s*$/.test(blank.slice(Math.max(list, place - 200), place));
+  const isWhole = (place: number) =>
+    !/\.\s*(?:filter|slice)\s*\((?!\s*Boolean\b)/.test(
+      blank.slice(place, endOfValue(blank, place)),
+    );
+  return (first) =>
+    first > list &&
+    first < at &&
+    bracketAround(blank, first) === list &&
+    isEntry(first) &&
+    isEntry(at) &&
+    isWhole(first);
 }
 
 /**
@@ -2217,7 +2305,7 @@ function tailwindNote(
   reading: Reading,
   where: (file: string) => string,
 ): string | undefined {
-  // A Vite project counts as getting Tailwind from PostCSS only by naming it there.
+  // A Vite project counts as getting Tailwind from PostCSS only where that has it.
   if (reading.state === "unknown" || (host.kind === "vite" && host.postcss)) return undefined;
   const wanted = host.kind === "vite" ? "@tailwindcss/vite" : "@tailwindcss/postcss";
   if (reading.sources.some((source) => mentions(source, wanted))) return undefined;
@@ -2267,7 +2355,7 @@ function handEdit(host: Exclude<Host, { kind: "unknown" }>): string {
 /** `tailess init` — write that edit, after showing it. */
 export async function runInit(cwd: string, write: boolean, json = false): Promise<number> {
   const host = await findHost(cwd);
-  const where = (file: string) => (relative(cwd, file) || file).split(sep).join("/");
+  const where = placeFrom(cwd);
   const say = (message: string, error = false) => {
     if (json) return;
     if (error) console.error(asRunHere(message));
@@ -2347,8 +2435,8 @@ export async function runInit(cwd: string, write: boolean, json = false): Promis
   if (state === "postcss" && reading.unread) {
     say(
       `[tailess] ${where(reading.via ?? reading.through ?? host.file)} runs ` +
-        `"tailess/postcss", so every build has its classes. ${where(host.file)} imports ` +
-        `${reading.unread}, which init could not read, so it cannot tell whether the Vite ` +
+        `"tailess/postcss", so every build has its classes. ${where(host.file)} loads ` +
+        `${reading.unread}, which init could not follow, so it cannot tell whether the Vite ` +
         "plugin is there too. Nothing was written; `npx tailess doctor` prints the line.",
     );
     return done(0, {
@@ -2372,11 +2460,11 @@ export async function runInit(cwd: string, write: boolean, json = false): Promis
           ? `[tailess] ${where(reading.through)} lists "tailess/postcss" after ` +
             '"@tailwindcss/postcss". The Vite plugin runs before PostCSS, whatever the order ' +
             "there:"
-          : `[tailess] ${where(reading.through)} imports ${reading.unread}, which init could ` +
-            "not read. The Vite plugin is the one to have either way:";
+          : `[tailess] ${where(reading.through)} loads ${reading.unread}, which init could ` +
+            "not follow. The Vite plugin is the one to have either way:";
   if (why === undefined && state === "unknown") {
     say(
-      `[tailess] ${where(host.file)} imports ${reading.unread}, which init could not read, ` +
+      `[tailess] ${where(host.file)} loads ${reading.unread}, which init could not follow, ` +
         "so it cannot tell whether the plugin is already there. Nothing was written. " +
         "`npx tailess doctor` prints the line to add by hand.",
       true,
