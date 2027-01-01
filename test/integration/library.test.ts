@@ -8,6 +8,7 @@ import { run } from "../../src/check/run.js";
 import { clearCache } from "../../src/extract/collect.js";
 import { clearReported } from "../../src/integration/report.js";
 import { hasRule } from "../helpers/css.js";
+import { loadVite } from "../helpers/vite.js";
 
 /**
  * The README's recipe for publishing a component library, built for real: a package
@@ -126,7 +127,7 @@ async function tailwindReads(): Promise<string> {
 async function viteReads(): Promise<string> {
   const entry = join(dir, "app.css");
   await writeFile(entry, consumerStylesheet);
-  const { build } = await import("vite");
+  const { build } = await loadVite();
   const output = await build({
     root: dir,
     configFile: false,

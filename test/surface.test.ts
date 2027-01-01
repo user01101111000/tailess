@@ -187,8 +187,11 @@ describe("the versions tailess works with", () => {
     const readme = await read("README.md");
     expect(readme).toContain("| **Tailwind CSS** | v4.1 or later ");
     expect(readme).toContain("| **Node** | 20.19+ ");
-    // `readme.test.ts` holds this one to the versions CI asks.
+    // `readme.test.ts` holds these two to the versions CI has, and `browsers.test.ts` the
+    // last one to what the runtime needs.
     expect(readme).toContain("| **TypeScript** | 5.0+ ");
+    expect(readme).toContain("| **Vite** | 5.2 or later");
+    expect(readme).toContain(": Chrome 111, Safari 16.4, Firefox 128 and later.");
   });
 });
 

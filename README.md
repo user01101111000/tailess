@@ -190,6 +190,8 @@ Add a class and it appears without restarting; delete it and it stops being emit
 | **Tailwind CSS** | v4.1 or later — the plugins inject `@source inline(…)`, which 4.0 cannot parse; v3 is not supported |
 | **Node** | 20.19+ for the build plugins and the CLI (what `engines` enforces, and what Vite 8 needs); the runtime has no Node dependency |
 | **Bundler** | anything using `@tailwindcss/vite` or `@tailwindcss/postcss` — anything else via [`tailess emit`](#tailess-emit--the-stylesheet-as-a-file) |
+| **Vite** | 5.2 or later, as for `@tailwindcss/vite`. CI builds an app and runs its dev server on 5.2, 6, 7 and 8 |
+| **Browsers** | the ones Tailwind CSS v4 is made for: Chrome 111, Safari 16.4, Firefox 128 and later. What tailess runs in them needs nothing newer |
 | **TypeScript** | 5.0+ for the types, which use `const` type parameters; 4.9 cannot read them, even with `skipLibCheck`. CI checks them on 5.0, 6 and 7. Plain JavaScript needs nothing |
 | **Dependencies** | one — `tailwind-merge` |
 
@@ -3000,7 +3002,7 @@ Each of these takes a major:
 | **Commands** | a command or a flag goes, or an [exit code](#checking-your-build) means something else |
 | **`--json`** | a field goes, or holds something else |
 | **`tailess/build`** | a name goes, or code that calls it has to change |
-| **[Requirements](#requirements)** | support ends for a version of Tailwind CSS, Node.js or TypeScript |
+| **[Requirements](#requirements)** | support ends for a version of Tailwind CSS, Vite, Node.js, TypeScript or a browser |
 
 All of them can grow in a minor. A helper, an option or a flag that is to go is deprecated in
 one first: it works until the major, and says what to use instead.
