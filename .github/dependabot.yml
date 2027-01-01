@@ -16,6 +16,13 @@ updates:
     commit-message:
       prefix: "chore"
     groups:
+      # A major of vitest comes whole. The family ships in lockstep, and `@vitest/coverage-v8`
+      # pins `vitest` to its own exact version, so one package of it alone cannot install:
+      # #103 moved `vitest` to 5.1.2 alone, and `npm ci` stopped on ERESOLVE.
+      vitest-major:
+        patterns: ["vitest", "@vitest/*"]
+        update-types: ["major"]
+
       # One PR for the toolchain, which moves together and is never interesting alone.
       #
       # A *major* is the exception, and grouping one holds the rest hostage: the
@@ -28,7 +35,8 @@ updates:
       #
       # Worth recording for whoever picks TypeScript 7 up: `tsc --noEmit` passes on both
       # `tsconfig.json` and `tsconfig.build.json` under 7.0.2, so the source is ready and
-      # the block is entirely in the `dts` step of the build.
+      # the block is entirely in the `dts` step of the build. tsup 9 stops there too, and
+      # says what it would take the API from: `@typescript/typescript6`, installed beside 7.
       dev-tooling:
         patterns: ["@biomejs/*", "vitest", "@vitest/*", "tsup", "typescript", "esbuild"]
         update-types: ["minor", "patch"]
@@ -37,31 +45,3 @@ updates:
       # surprise reformat in a dependency PR hides whatever else is in it.
       - dependency-name: "@biomejs/biome"
         update-types: ["version-update:semver-minor", "version-update:semver-patch"]
-
-      # vitest 5 runs on Node `^22.12 || ^24 || >=26`, and 4.x on `^20 || ^22 || >=24`.
-      # `engines` promises Node >= 20.19, so CI's `verify` runs the whole suite on Node 20,
-      # on Linux and on Windows, which vitest 5 does not support. So 4.x stays, and its
-      # minors and patches still come through `dev-tooling`.
-      #
-      # `@vitest/*` stays with it. The family ships in lockstep, and `@vitest/coverage-v8`
-      # pins `vitest` to its own exact version, so a major of one package alone cannot
-      # install: #103 moved `vitest` to 5.1.2 alone, and `npm ci` stopped on ERESOLVE.
-      # When Node 20 leaves `engines`, remove these two entries and move the whole family
-      # to the next major in one PR.
-      - dependency-name: "vitest"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "@vitest/*"
-        update-types: ["version-update:semver-major"]
-
-      # tsup 9 runs on Node `^22.18 || ^24.11 || >=26`, and `verify` builds on Node 20 for
-      # the reason above, so 8.x stays. tsup 9 also changes the `.d.cts` export line that
-      # `scripts/postbuild.mjs` rewrites, and the script stops on it: #137 failed there.
-      #
-      # 8.x asks for esbuild `^0.27`, and GHSA-g7r4-m6w7-qqqr covers 0.27.3 up to 0.28.1.
-      # The `overrides` entry in package.json hands tsup the esbuild this repository
-      # depends on instead. Under it the build gives the same `dist/` byte for byte, save
-      # esbuild 0.28.1's fix to its lazy-module helper: a module that throws while it
-      # initialises now throws again on the next `require`. When Node 20 leaves `engines`,
-      # remove this entry and that override together, and take tsup's next major.
-      - dependency-name: "tsup"
-        update-types: ["version-update:semver-major"]

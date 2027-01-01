@@ -182,13 +182,13 @@ describe("what can be imported", () => {
 describe("the versions tailess works with", () => {
   it("start at these, and the README says so", async () => {
     const { engines, peerDependencies } = JSON.parse(await read("package.json"));
-    expect(engines).toEqual({ node: ">=20.19" });
+    expect(engines).toEqual({ node: ">=22.12" });
     expect(peerDependencies).toEqual({ tailwindcss: "^4.1.0" });
     const readme = await read("README.md");
     expect(readme).toContain("| **Tailwind CSS** | v4.1 or later ");
-    expect(readme).toContain("| **Node** | 20.19+ ");
-    // `readme.test.ts` holds these two to the versions CI has, and `browsers.test.ts` the
+    // `readme.test.ts` holds these three to the versions CI has, and `browsers.test.ts` the
     // last one to what the runtime needs.
+    expect(readme).toContain("| **Node** | 22.12+ ");
     expect(readme).toContain("| **TypeScript** | 5.0+ ");
     expect(readme).toContain("| **Vite** | 5.2 or later");
     expect(readme).toContain(": Chrome 111, Safari 16.4, Firefox 128 and later.");

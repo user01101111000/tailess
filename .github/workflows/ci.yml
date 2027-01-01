@@ -37,23 +37,26 @@ jobs:
     # on Windows and macOS too — path separators, case sensitivity and atomic
     # renames all differ there. Windows runs on both ends of the Node range rather
     # than one, since it is the platform those differences actually live on.
+    #
+    # The range is every line of Node that still gets fixes, from the floor in `engines` up.
+    # The README names them, and `test/readme.test.ts` holds it to this list.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        node: [20, 22, 24]
+        node: [22, 24, 26]
         include:
           - os: windows-latest
-            node: 20
+            node: 22
           - os: windows-latest
-            node: 24
+            node: 26
           # An Intel Mac rather than `macos-latest`, because GitHub runs short of arm64 ones: in
           # December 2026, 38 of 167 jobs here never got one and were cancelled after 15 minutes
           # with no step run. What these tests need is macOS, not its processor.
           - os: macos-26-intel
-            node: 22
+            node: 24
     steps:
       - uses: actions/checkout@v7
 
@@ -78,7 +81,8 @@ jobs:
         run: npm run test:coverage
 
   package:
-    # Lint and the packaging checks are platform-independent, so run them once.
+    # Lint and the packaging checks are platform-independent, so run them once, on the Node
+    # that release.yml packs the package with.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -86,7 +90,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
@@ -144,9 +148,10 @@ jobs:
         run: npm test
 
   engines:
-    # The floor `engines` promises, loaded rather than asserted. It is 20.19 because
-    # that is what Vite 8 requires and what a Tailwind v4 toolchain therefore already
-    # needs — not because the code could not run lower.
+    # The floor `engines` promises, loaded rather than asserted. It is 22.12 because
+    # that is what Vite 8 asks of Node 22 and what a Tailwind v4 toolchain therefore
+    # already needs there — not because the code could not run lower. The newest 22 builds
+    # it first, since tsup asks for 22.18.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -165,7 +170,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 20.19
+          node-version: 22.12
 
       - name: Load the built package on the oldest supported Node
         run: |
@@ -308,7 +313,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -457,7 +462,7 @@ jobs:
             "devDependencies": {
               "@tailwindcss/postcss": "^4.3.3",
               "tailwindcss": "^4.3.3",
-              "@types/node": "^20.19.0",
+              "@types/node": "^22.12.0",
               "@types/react": "^19.2.0",
               "typescript": "^5.8.2"
             }

@@ -97,7 +97,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=20.19"
+    "node": ">=22.12"
   },
   "scripts": {
     "build": "tsup && node scripts/postbuild.mjs",
@@ -128,22 +128,17 @@
     "@tailwindcss/postcss": "^4.3.3",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^26.1.0",
-    "@vitest/coverage-v8": "^4.1.11",
+    "@vitest/coverage-v8": "^5.1.2",
     "clsx": "^2.1.1",
     "esbuild": "^0.28.2",
     "js-yaml": "^5.4.1",
     "postcss": "^8.5.26",
     "publint": "^0.3.21",
     "tailwindcss": "^4.3.3",
-    "tsup": "^8.5.1",
+    "tsup": "^9.0.0",
     "typescript": "^6.0.3",
     "vite": "^8.2.1",
-    "vitest": "^4.1.11"
-  },
-  "overrides": {
-    "tsup": {
-      "esbuild": "$esbuild"
-    }
+    "vitest": "^5.1.2"
   },
   "publishConfig": {
     "access": "public",
